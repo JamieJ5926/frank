@@ -181,6 +181,11 @@ impl ChatState {
         self.pick_ask_row();
     }
 
+    /// Whether the open ask's question takes several answers. `false` when no ask is open.
+    pub fn ask_is_multi(&self) -> bool {
+        self.ask.as_ref().is_some_and(|prompt| prompt.question().multi)
+    }
+
     /// A printable key pressed on the option list opens the Other editor with it, so typed text is not lost.
     /// Returns false when the question has no Other row, and the key goes to the chat draft instead.
     pub fn type_into_ask(&mut self, c: char) -> bool {

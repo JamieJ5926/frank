@@ -47,6 +47,8 @@ impl super::Ui<'_> {
             .and_then(|name| Self::edit(&self.prefs.keys, &mut self.state.input, name))
             .is_some()
         {
+        } else if typed_char(key) == Some(' ') && self.state.ask_is_multi() {
+            self.state.pick_ask_row();
         } else if let Some(c) = typed_char(key)
             && !self.state.type_into_ask(c)
         {
