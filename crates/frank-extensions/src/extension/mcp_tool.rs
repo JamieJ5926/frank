@@ -87,6 +87,10 @@ impl AgentTool for McpTool {
         &self.definition
     }
 
+    fn joins_offer(&self) -> bool {
+        false
+    }
+
     fn execute<'a>(
         &'a self,
         _call_id: &'a str,
@@ -724,6 +728,10 @@ static NO_NOTE: OnceLock<String> = OnceLock::new();
 impl AgentTool for ExtAgentTool {
     fn definition(&self) -> &Tool {
         &self.definition
+    }
+
+    fn joins_offer(&self) -> bool {
+        false
     }
 
     fn execute<'a>(

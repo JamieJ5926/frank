@@ -1934,7 +1934,7 @@ impl Chat {
     }
 
     /// The key the prompt a run on `row` sends is stored under, with the switches as they stand now.
-    fn context_key(&self, generation: &Generation, row: &ModelRow) -> String {
+    pub(super) fn context_key(&self, generation: &Generation, row: &ModelRow) -> String {
         let mut warnings = Vec::new();
         // The predicate lane_surface uses (`seat.is_none()`): no lane, or a lane naming no seat.
         let root_listed = if self.lane_seat().is_none() {
@@ -5272,6 +5272,79 @@ impl Chat {
         self.surface(generation, row, warnings, None, landed_base, &loaded_rules)
     }
 
+    /// The built-in tool names in `names`, in order: MCP and extension tools are left out.
+    fn builtin_tool_names<'a>(names: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+        names.filter(|name| crate::tool_table::lookup(name).is_some()).collect()
+    }
+
+    /// Whether a rebuild's fresh tools change what this chat's tool policy gives or refuses:
+    /// a built-in tool added or removed, or a direct tool the gate now denies. A changed schema
+    /// text, a new build that keeps the name, and a direct tool newly offered are not a policy
+    /// change, so a running chat keeps the tool list it started with.
+    pub(super) fn tool_selection_moved(
+        &self,
+        fresh: &[Box<dyn AgentTool>],
+        filter: &frank_tool_api::dispatch::ToolFilter,
+    ) -> bool {
+        let old = self.agent.offered_list();
+        // Membership only: a loaded device sits at the end of the stored wire order but at its
+        // active position in a fresh build, and that reordering alone is not a policy change.
+        let mut old_builtins = Self::builtin_tool_names(old.iter().map(|tool| tool.name.as_str()));
+        let fresh_names: Vec<String> = fresh
+            .iter()
+            .filter(|tool| tool.offered())
+            .map(|tool| tool.definition().name.clone())
+            .collect();
+        let mut fresh_builtins = Self::builtin_tool_names(fresh_names.iter().map(String::as_str));
+        old_builtins.sort_unstable();
+        fresh_builtins.sort_unstable();
+        if old_builtins != fresh_builtins {
+            return true;
+        }
+        old.iter()
+            .filter(|tool| crate::tool_table::lookup(&tool.name).is_none())
+            .any(|tool| !filter.allows_injected(&tool.name))
+    }
+
+    /// Whether any direct (MCP or extension) tool the chat currently offers is no longer offered
+    /// by a full rebuild: a revoked grant or a removed server row. A configured MCP server whose
+    /// connection timed out keeps its tools offered (as on resume), and a newly offered direct
+    /// tool does not rewrite the running list, so a late connection does not either.
+    fn direct_tool_gone(
+        old: &[frank_types::Tool],
+        fresh: &[Box<dyn AgentTool>],
+        filter: &frank_tool_api::dispatch::ToolFilter,
+        configured: &[String],
+    ) -> bool {
+        let fresh_names: Vec<&str> = fresh
+            .iter()
+            .filter(|tool| tool.offered())
+            .map(|tool| tool.definition().name.as_str())
+            .collect();
+        let configured_tool = |name: &str| {
+            configured.iter().any(|server| {
+                let prefix: String = format!("mcp__{server}__")
+                    .chars()
+                    .map(|c| {
+                        if c.is_ascii_alphanumeric() || c == '_' {
+                            c.to_string()
+                        } else {
+                            "_".repeat(c.len_utf16())
+                        }
+                    })
+                    .collect();
+                name.starts_with(&prefix)
+            })
+        };
+        old.iter()
+            .filter(|tool| crate::tool_table::lookup(&tool.name).is_none())
+            .any(|tool| {
+                !filter.allows_injected(&tool.name)
+                    || (!fresh_names.contains(&tool.name.as_str())
+                        && !configured_tool(&tool.name))
+            })
+    }
+
     /// Gives the agent the tools, the stream and the prompt `surface` built for `row`. Only an idle agent takes
     /// them, so the caller holds the turn back while a run streams.
     async fn install_surface(
@@ -5312,13 +5385,46 @@ impl Chat {
             crate::tool_table::catalog(),
         ));
         self.carry_devices(&surface.devices, &surface.definitions);
-        let tools = surface
+        let tools: Vec<Box<dyn AgentTool>> = surface
             .definitions
             .into_iter()
             .map(|definition| definition.tool)
             .chain(direct)
             .collect();
+        // Under the prompt's key, a running chat keeps the wire tool list it already offers
+        // unless its policy changed: a new build's schema text or an MCP server connecting does
+        // not rewrite its cached prefix. The list is the one in memory (the stored offer filtered
+        // for this lane's mcpExclude, or the held order when no offer is set), not the journal's.
+        let stored = self.session.borrow().frozen_prompt();
+        let same_key = stored
+            .as_ref()
+            .is_some_and(|entry| entry.context_key == self.context_key(generation, row));
+        let old = self.agent.offered_list();
+        let mcp = frank_mcp::mcp::config::load(
+            &generation.setup.agent_dir,
+            generation.setup.project_config().as_deref(),
+            &generation.setup.app.mcp,
+        );
+        let lane = self.lane.as_ref();
+        let configured: Vec<String> = mcp
+            .servers
+            .iter()
+            .filter(|server| server.config.enabled && server.config.frank.is_none())
+            .filter(|server| !lane.is_some_and(|lane| lane.mcp_exclude.contains(&server.name)))
+            .filter(|server| {
+                lane.and_then(|lane| lane.mcp.as_deref())
+                    .is_none_or(|names| names.contains(&server.name))
+            })
+            .map(|server| server.name.clone())
+            .collect();
+        let pinned = (same_key
+            && !self.tool_selection_moved(&tools, &filter)
+            && !Self::direct_tool_gone(&old, &tools, &filter, &configured))
+            .then_some(old);
         self.agent.replace_tools(tools)?;
+        if let Some(pinned) = pinned {
+            self.agent.set_offered(Some(pinned))?;
+        }
         self.warnings.borrow_mut().extend(warnings);
         self.agent.set_model(
             Rc::new(RouteStream {

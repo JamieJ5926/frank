@@ -1422,8 +1422,26 @@ impl Chat {
             .collect();
         let texts = crate::prompt::PromptTexts::load(&generation.setup.agent_dir, generation.setup.seed())?;
         crate::prompt::append_device_lines(&mut prompt, &kept, &texts);
-        let tools = definitions.into_iter().map(|definition| definition.tool).collect();
+        let tools: Vec<Box<dyn AgentTool>> =
+            definitions.into_iter().map(|definition| definition.tool).collect();
+        let (filter, _) = super::setup::tool_gate(&generation.setup, &self.overrides)?;
+        // Keep the wire list this chat already offers, as it stands now (a resumed lane's
+        // mcpExclude-filtered offer or a loaded device in its active order), unless its policy
+        // moved or the model/mode context key changed (a switched model rescales the caps).
+        let current = self.agent.offered_list();
+        let row = self.row.borrow().clone();
+        let stored_key = self
+            .session
+            .borrow()
+            .frozen_prompt()
+            .map(|entry| entry.context_key.clone());
+        let same_key = stored_key.as_deref() == Some(self.context_key(&generation, &row).as_str());
+        let pinned =
+            (same_key && !self.tool_selection_moved(&tools, &filter)).then_some(current);
         self.agent.set_tools(tools)?;
+        if let Some(pinned) = pinned {
+            self.agent.set_offered(Some(pinned))?;
+        }
         *self.devices.borrow_mut() = devices;
         self.record_applied_flags();
         self.agent.set_system_prompt(prompt.render());

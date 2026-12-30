@@ -20,9 +20,10 @@ pub fn offered_definitions(
 ) -> Vec<frank_types::Tool> {
     let mut list = match offered {
         Some(offered) => {
-            // A stored list is the freeze of an earlier request; a tool loaded since then joins it.
+            // A stored list is the freeze of an earlier request; a plain or device tool missing
+            // from it joins it, while a direct MCP or extension tool does not.
             let mut list = offered.to_vec();
-            for tool in tools.iter().filter(|tool| tool.offered()) {
+            for tool in tools.iter().filter(|tool| tool.offered() && tool.joins_offer()) {
                 let definition = tool.definition();
                 if !list.iter().any(|known| known.name == definition.name) {
                     list.push(definition.clone());
@@ -65,11 +66,14 @@ pub(crate) fn offered_units(
             continue;
         }
         if offered.is_some() {
+            if !tool.joins_offer() {
+                continue;
+            }
             let name = &tool.definition().name;
             let listed = stored.iter().any(|known| &known.name == name)
                 || tools[..index]
                     .iter()
-                    .any(|earlier| earlier.offered() && &earlier.definition().name == name);
+                    .any(|earlier| earlier.offered() && earlier.joins_offer() && &earlier.definition().name == name);
             if listed {
                 continue;
             }

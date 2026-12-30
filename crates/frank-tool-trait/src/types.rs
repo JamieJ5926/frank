@@ -93,6 +93,13 @@ pub trait AgentTool {
         true
     }
 
+    /// Whether this tool joins a session's stored offer when `offered()` is true. A plain
+    /// built-in or a device `load_tools` loaded joins it; a direct MCP or extension tool does not,
+    /// so a server connecting late does not rewrite a running chat's list.
+    fn joins_offer(&self) -> bool {
+        true
+    }
+
     /// Rewrites the raw arguments before they are validated against `definition`.
     fn prepare_arguments(&self, args: JsonObject) -> JsonObject {
         args

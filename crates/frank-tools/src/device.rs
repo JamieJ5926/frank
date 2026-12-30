@@ -320,6 +320,10 @@ impl AgentTool for DeviceRef {
         self.0.loaded.get()
     }
 
+    fn joins_offer(&self) -> bool {
+        true
+    }
+
     fn prepare_arguments(&self, args: JsonObject) -> JsonObject {
         self.0.tool.prepare_arguments(args)
     }

@@ -276,6 +276,10 @@ impl AgentTool for GatedTool {
         self.inner.offered()
     }
 
+    fn joins_offer(&self) -> bool {
+        self.inner.joins_offer()
+    }
+
     fn prepare_arguments(&self, args: JsonObject) -> JsonObject {
         self.inner.prepare_arguments(args)
     }

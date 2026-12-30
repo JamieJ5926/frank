@@ -17,6 +17,10 @@ impl AgentTool for EvalTool {
         &self.definition
     }
 
+    fn joins_offer(&self) -> bool {
+        false
+    }
+
     fn execute<'a>(
         &'a self,
         call_id: &'a str,
