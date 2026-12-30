@@ -70,23 +70,46 @@ impl super::Ui<'_> {
                 Ok(Next::Idle)
             }
             Request::Stop => {
-                if self.active_goal.is_some() {
-                    self.record_goal(chat, GoalPhase::Stopped, None).await;
-                    if let Some(stopped) = self.active_goal.take() {
-                        self.state
-                            .push_notice(goal_mode::ended_text(&stopped, None, text));
+                // A stopped goal stays on the session as `stopped`, so `/goal` reports it and
+                // `/goal resume` can continue the round it stopped, as it does after a restart.
+                let phase = self.active_goal.as_ref().map(|goal| goal.phase);
+                match phase {
+                    Some(phase) if phase.is_active() => {
+                        self.record_goal(chat, GoalPhase::Stopped, None).await;
+                        if let Some(stopped) = self.active_goal.as_ref() {
+                            let notice = goal_mode::ended_text(stopped, None, text);
+                            self.state.push_notice(notice);
+                        }
                     }
-                } else {
-                    self.state.push_notice(text.not_running_notice.clone());
+                    Some(_) => {
+                        if let Some(goal) = self.active_goal.as_ref() {
+                            // A stop queued behind the round it stopped runs after the round has
+                            // already recorded and reported the stop; report where the goal stands.
+                            let notice = fill(
+                                &text.status_notice,
+                                &[
+                                    ("phase", goal.phase.name()),
+                                    ("round", &goal.round.to_string()),
+                                    ("max", &goal.max_rounds.to_string()),
+                                    ("objective", &goal.objective),
+                                ],
+                            );
+                            self.state.push_notice(notice);
+                        }
+                    }
+                    None => self.state.push_notice(text.not_running_notice.clone()),
                 }
                 self.sync_goal_label();
                 Ok(Next::Idle)
             }
             Request::Resume => {
-                let resumable = self
-                    .active_goal
-                    .as_ref()
-                    .is_some_and(|goal| !goal.phase.is_active());
+                // A restored goal is `active` although no round is running, so `active` resumes too.
+                let resumable = self.active_goal.as_ref().is_some_and(|goal| {
+                    matches!(
+                        goal.phase,
+                        GoalPhase::Active | GoalPhase::Stopped | GoalPhase::Idle
+                    )
+                });
                 if !resumable {
                     self.state.push_notice(text.nothing_to_resume.clone());
                     return Ok(Next::Idle);
@@ -185,6 +208,12 @@ impl super::Ui<'_> {
             if next == Next::Quit {
                 return Ok(Next::Quit);
             }
+            // `/goal stop` during the turn already recorded the stop; the cancelled round has no
+            // handoff to settle and no next round starts.
+            if self.active_goal.as_ref().is_none_or(|goal| !goal.phase.is_active()) {
+                self.sync_goal_label();
+                return Ok(Next::Idle);
+            }
             if chat.running_work() > 0
                 && let Some(goal) = self.active_goal.as_mut()
             {
@@ -226,6 +255,16 @@ impl super::Ui<'_> {
             return;
         }
         let history = chat.history();
+        // A round whose closing reply failed or was cut off stops the goal naming that failure, not
+        // the missing handoff block it also left.
+        if let Some(reason) = goal::round_reply(&history)
+            .and_then(frank_headless::run::failure_text)
+        {
+            self.goal_reason = Some(reason.clone());
+            self.record_goal(chat, GoalPhase::InvalidHandoff, Some(&reason))
+                .await;
+            return;
+        }
         let reply = goal::round_reply_text(&history).unwrap_or_default();
         match goal::parse_handoff(reply) {
             Ok(handoff) => {

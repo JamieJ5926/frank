@@ -185,9 +185,21 @@ impl Goal {
         self.round + 1
     }
 
-    /// Adds one model call's tokens to the goal's total. A call with no token count adds nothing.
+    /// Adds one model call's tokens to the goal's total. A provider that sent no total counts the
+    /// parts it did send, so a cap still trips when `total_tokens` is missing.
     pub fn count_tokens(&mut self, usage: &frank_types::Usage) {
-        self.tokens += usage.total_tokens.unwrap_or(0);
+        let count = usage.total_tokens.unwrap_or_else(|| {
+            [
+                usage.input,
+                usage.output,
+                usage.cache_read,
+                usage.cache_write,
+            ]
+            .into_iter()
+            .flatten()
+            .sum::<u64>()
+        });
+        self.tokens += count;
     }
 
     /// Whether the goal has spent its token cap. Always false when `max_tokens` is 0.
@@ -424,6 +436,21 @@ pub fn last_reply_text(messages: &[Message]) -> Option<&str> {
 /// text must not read an earlier round's handoff again. The search ends at the first later prompt, the
 /// advisor's note: the advisor's reply is not the round's.
 pub fn round_reply_text(messages: &[Message]) -> Option<&str> {
+    last_reply_text(round_messages(messages))
+}
+
+/// The round's last assistant message, whether or not it carried text. A round whose closing reply
+/// failed or was cut off has one here with no text to read a handoff from.
+pub fn round_reply(messages: &[Message]) -> Option<&frank_types::AssistantMessage> {
+    round_messages(messages).iter().rev().find_map(|message| match message {
+        Message::Assistant(reply) => Some(reply),
+        _ => None,
+    })
+}
+
+/// The messages of the round that answers the newest prompt in `messages`, up to the first later
+/// prompt.
+fn round_messages(messages: &[Message]) -> &[Message] {
     let start = messages
         .iter()
         .rposition(|message| matches!(message, Message::User(_)) || message.is_ask_round())
@@ -434,7 +461,7 @@ pub fn round_reply_text(messages: &[Message]) -> Option<&str> {
         .skip(1)
         .position(Message::is_prompt)
         .map_or(round.len(), |later| later + 1);
-    last_reply_text(&round[..end])
+    &round[..end]
 }
 
 /// The prompt text for the `goal.prompt` value `rel`: the file there when it exists, else the

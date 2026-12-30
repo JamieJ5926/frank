@@ -25,6 +25,9 @@ pub struct GoalText {
     pub blocked_notice: String,
     /// Reported when a round finishes the round bound unfinished. Takes `{max}` and `{summary}`.
     pub limit_notice: String,
+    /// Reported when a round finishes over the token budget. Takes `{tokens}` and `{summary}`.
+    /// A file without it reports the limit notice instead.
+    pub budget_notice: Option<String>,
     /// Reported when rounds in a row called no tool and the goal ends as idle. Takes `{rounds}` and
     /// `{summary}`.
     pub idle_notice: String,

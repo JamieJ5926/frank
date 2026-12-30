@@ -1379,10 +1379,6 @@ impl super::Ui<'_> {
             *panel_publish_pending = false;
             *panel_draw_pending = false;
         }
-        // `/goal stop` while the round still waits for running work cancels it, so no prompt is sent.
-        if self.goal_turn_cap.is_some() && self.goal_turns == 0 && self.active_goal.is_none() {
-            token.cancel();
-        }
         if *interrupted || token.is_cancelled() {
             self.state.flush_stream();
         }
@@ -1874,6 +1870,22 @@ impl super::Ui<'_> {
     /// The timing of a built-in typed while the reply runs. A daemon without `turn_settings` applies a model,
     /// a level or a fast mode only when the reply ends, so those commands wait for it there.
     pub(super) fn line_timing(&self, chat: &Chat, command: Command, rest: &str) -> Timing {
+        // `/goal stop` while a goal round is the reply in flight stops it as Esc does, then runs
+        // once it has stopped, so the stop is recorded on an idle session and no further round
+        // starts. A restored active goal or one stopped while an ordinary reply runs keeps the
+        // command's usual timing, so the unrelated reply is not interrupted.
+        if command == Command::Goal
+            && rest.trim() == "stop"
+            && self.goal_turn_cap.is_some()
+            && self
+                .active_goal
+                .as_ref()
+                .is_some_and(|goal| goal.phase.is_active())
+        {
+            return Timing::StopsReply {
+                why: "stopping a goal stops the round its reply is running",
+            };
+        }
         entries::timing_on(command, rest, chat.turn_settings(), chat.busy_commands())
     }
 

@@ -100,13 +100,26 @@ pub fn ended_text(goal: &Goal, reason: Option<&str>, text: &GoalText) -> String 
             &text.done_notice,
             &[("round", &round), ("summary", &summary)],
         ),
+        // A goal over its token cap stopped at the budget, not at the round bound.
+        GoalPhase::LimitReached if goal.token_cap_reached() => fill(
+            text.budget_notice.as_deref().unwrap_or(&text.limit_notice),
+            &[
+                ("tokens", &goal.tokens.to_string()),
+                ("max", &goal.max_rounds.to_string()),
+                ("summary", &summary),
+            ],
+        ),
         GoalPhase::LimitReached => fill(
             &text.limit_notice,
             &[("max", &goal.max_rounds.to_string()), ("summary", &summary)],
         ),
+        // No handoff was taken, so `round` still counts the finished rounds; the failed one is next.
         GoalPhase::InvalidHandoff => fill(
             &text.invalid_handoff_notice,
-            &[("round", &round), ("reason", reason.unwrap_or_default())],
+            &[
+                ("round", &goal.next_round().to_string()),
+                ("reason", reason.unwrap_or_default()),
+            ],
         ),
         GoalPhase::Stopped => fill(&text.stopped_notice, &[("round", &round)]),
         GoalPhase::Blocked => fill(
