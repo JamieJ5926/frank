@@ -461,7 +461,11 @@ enum Advance {
     Refused(&'static str),
 }
 
-const NO_NEXT_STEP: &str = "no later step on this route, so the call stops here: retry after the limit clears, or pick another model";
+/// A route with no later step refused a move. True for every failure kind that reaches it (a refusal,
+/// an unsupported request, a stall, a spent retry budget or a 429), so it claims neither that the call
+/// stopped nor what to wait for. Logged as `model kept <model>: <cause>` in the daemon log, and shown as
+/// a chat notice while the chat holds the warning sink.
+const NO_NEXT_STEP: &str = "no later step on this route to fall back to";
 const NOT_ADMITTED: &str = "fallbackOn does not admit it";
 
 /// Whether `reply` stays in the history a later request carries. A lane that falls back moves to any later
