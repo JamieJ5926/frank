@@ -1051,6 +1051,17 @@ impl super::Ui<'_> {
         }
     }
 
+    /// Waits out a steer or follow-up whose RPC has not answered yet and lands its row into the
+    /// queue. A dequeue or Esc right after the key would otherwise find the queue without it.
+    pub(super) async fn settle_queue_jobs(&mut self, chat: &Chat) {
+        if let Some(job) = self.state.follow_job.take() {
+            self.follow_landed(job.await);
+        }
+        if let Some(job) = self.state.steer_job.take() {
+            self.steer_landed(chat, job.await, false).await;
+        }
+    }
+
     /// The promote key: starts the daemon turning its newest follow-up into a steering message beside
     /// the loop, landed by `promote_landed`. A promote already in flight makes a second press do
     /// nothing (today it waited behind the first).
@@ -1640,7 +1651,7 @@ impl super::Ui<'_> {
             // not hold the frame.
             Flow::LoadEarlier => self.start_load_earlier(chat),
             Flow::Promote => self.start_promote(chat),
-            Flow::Dequeue => self.dequeue_with_notice(chat),
+            Flow::Dequeue => self.dequeue_with_notice(chat).await,
             Flow::ReloadSettings(saved) => {
                 let super::super::cmd_settings::Saved { cycle, setup, flush } = *saved;
                 // Mid-reply the status line says `saved` at once, so the flush comes first.
@@ -1972,12 +1983,7 @@ impl super::Ui<'_> {
         // A steer/follow-up sent during a retry backoff whose job has not landed yet is not
         // in the queues the dequeue restores; await it first so it lands there, then goes
         // back to the input with the rest instead of to the session being stopped.
-        if let Some(job) = self.state.follow_job.take() {
-            self.follow_landed(job.await);
-        }
-        if let Some(job) = self.state.steer_job.take() {
-            self.steer_landed(chat, job.await, false).await;
-        }
+        self.settle_queue_jobs(chat).await;
         self.dequeue(chat).await; token.cancel();
         self.state.clear_asks();
         self.state

@@ -246,11 +246,14 @@ impl super::Ui<'_> {
     }
 
     /// The dequeue key starts the clear beside the loop and reports the count when it lands
-    /// (`clear_landed`). An empty queue says so at once; a clear in flight ignores a second press.
-    pub(super) fn dequeue_with_notice(&mut self, chat: &Chat) {
+    /// (`clear_landed`). A steer or follow-up still waiting for its answer lands first, so its row
+    /// is in the queue this press clears. An empty queue says so at once; a clear in flight
+    /// ignores a second press.
+    pub(super) async fn dequeue_with_notice(&mut self, chat: &Chat) {
         if self.state.clear_job.is_some() {
             return;
         }
+        self.settle_queue_jobs(chat).await;
         let queued = self.state.own_queued();
         if queued.is_empty() {
             self.state.push_dequeue_notice(0);

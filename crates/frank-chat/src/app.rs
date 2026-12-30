@@ -870,7 +870,7 @@ impl Ui<'_> {
                 )
             }
             Flow::Quit => return Ok(Next::Quit),
-            Flow::Dequeue => self.dequeue_with_notice(chat),
+            Flow::Dequeue => self.dequeue_with_notice(chat).await,
             Flow::Interrupt if self.restart => self.cancel_restart(),
             // The card is the only thing an interrupt can act on with no turn running.
             Flow::Interrupt if self.state.btw.is_some() => self.cancel_btw(chat).await,
