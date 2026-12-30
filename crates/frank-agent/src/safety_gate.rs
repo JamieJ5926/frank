@@ -3066,6 +3066,7 @@ impl SafetyGate {
             self.helper_session(),
             Some(&self.shown_reason(&self.rules.cwd.display().to_string())),
             self.requester.as_deref(),
+            self.asker.is_some(),
         );
         let ticket = match ticket {
             Ok(ticket) => ticket,

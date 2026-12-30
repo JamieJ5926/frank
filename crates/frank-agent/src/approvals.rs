@@ -94,8 +94,9 @@ impl TicketStore {
     ///
     /// Idempotent: the same helper session, tool name and canonical args JSON map to a
     /// deterministic id, so a repeat request returns the existing ticket
-    /// without journaling a second request line. The one exception is a ticket still pending for
-    /// another session: the caller's session is journaled in a new request line and takes it over.
+    /// without journaling a second request line. A ticket still pending for another session is taken
+    /// over only when `takeover` is set, by a requester that can ask a person; any other requester gets
+    /// that same ticket, owner unchanged.
     pub fn request(
         &mut self,
         tool_name: &str,
@@ -105,11 +106,13 @@ impl TicketStore {
         helper_session: Option<&str>,
         cwd: Option<&str>,
         requester: Option<&str>,
+        takeover: bool,
     ) -> Result<Ticket, String> {
         let id = self.slot_id(tool_name, args, helper_session)?;
         if let Some(existing) = self.tickets.get(&id)
             && existing.status != TicketStatus::Released
-            && (existing.status != TicketStatus::Pending
+            && (!takeover
+                || existing.status != TicketStatus::Pending
                 || session.is_none()
                 || existing.session.as_deref() == session)
         {
