@@ -3727,7 +3727,8 @@ pub use paths::{millis_from_iso8601,
 };
 pub use paths::jsonl_files;
 pub use paths::transcript_paths;
-pub(crate) use paths::{info_from_entries, session_timestamp_name};
+pub(crate) use parse::{read_appended, read_listed};
+pub(crate) use paths::{NO_MESSAGES, info_from_entries, session_timestamp_name};
 pub use paths::read_header;
 use paths::{session_file_path, session_files, session_files_for, session_info};
 pub use legacy_migrate::is_foreign_preamble;

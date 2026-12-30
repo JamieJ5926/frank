@@ -337,6 +337,9 @@ pub(crate) fn session_info(path: &Path, header: SessionHeader) -> Option<Session
     Some(info_from_entries(path, header, &entries, modified))
 }
 
+/// The first message of a session that holds none.
+pub(crate) const NO_MESSAGES: &str = "(no messages)";
+
 /// The row for a file already read: `entries` are its entries in file order and `modified` its
 /// mtime. Reads nothing.
 pub(crate) fn info_from_entries<'a>(
@@ -374,7 +377,7 @@ pub(crate) fn info_from_entries<'a>(
         created: header.timestamp,
         modified: modified.to_rfc3339_opts(SecondsFormat::Millis, true),
         message_count,
-        first_message: first_message.unwrap_or_else(|| "(no messages)".to_owned()),
+        first_message: first_message.unwrap_or_else(|| NO_MESSAGES.to_owned()),
         kind,
     }
 }

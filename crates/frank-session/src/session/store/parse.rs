@@ -559,6 +559,72 @@ fn split_at_newlines(bytes: &[u8], parts: usize) -> Vec<&[u8]> {
     chunks
 }
 
+/// A transcript as the session listing reads it: its header, its entries in file order, and how far
+/// a later read of the same file may start: just past the last whole line read. `end` is `None`
+/// when a later read must take the whole file again: it is compressed, holds no line after its
+/// header, or its last line parsed with no newline.
+pub(crate) struct Listed {
+    pub(crate) header: SessionHeader,
+    pub(crate) entries: Vec<SessionEntry>,
+    pub(crate) end: Option<u64>,
+}
+
+/// Reads the whole transcript at `path` for the listing, as `SessionManager::open_read_only` does.
+pub(crate) fn read_listed(path: &Path) -> Result<Listed> {
+    if PENDING.load(Ordering::Acquire) > 0 && TranscriptWriter::global().has_queued(path) {
+        TranscriptWriter::global().sync();
+    }
+    let parsed = parse_file(path, false, true, false)?;
+    let end = if parsed.terminated {
+        let entries = parsed
+            .entries
+            .iter()
+            .filter_map(|(_, span)| span.map(|span| span.offset + span.len + 1));
+        let torn = parsed
+            .tombstones
+            .iter()
+            .map(|tombstone| tombstone.start + tombstone.bytes);
+        // A compressed transcript has no spans.
+        entries.max().map(|end| torn.fold(end, u64::max))
+    } else {
+        parsed.torn_at
+    };
+    let entries = parsed
+        .entries
+        .into_iter()
+        .map(|(entry, _)| entry)
+        .filter(|entry| !SessionManager::is_session_marker(entry))
+        .collect();
+    Ok(Listed {
+        header: parsed.header,
+        entries,
+        end,
+    })
+}
+
+/// The entries of the whole lines of `file` from byte `from`, a line start, and the offset just
+/// past the last of those lines. A line still being written is left for a later read. Nothing is
+/// repaired.
+pub(crate) fn read_appended(file: &File, from: u64) -> io::Result<(Vec<SessionEntry>, u64)> {
+    let mut reader = BufReader::new(RangeReader::new(file, from, None));
+    let mut segment = Vec::new();
+    let mut entries = Vec::new();
+    let mut end = from;
+    loop {
+        segment.clear();
+        let read = reader.read_until(b'\n', &mut segment)?;
+        if segment.last() != Some(&b'\n') {
+            return Ok((entries, end));
+        }
+        if let Some(LineParse::Entry { entry, .. }) = parse_segment(&segment, end, 1)
+            && !SessionManager::is_session_marker(&entry)
+        {
+            entries.push(*entry);
+        }
+        end += read as u64;
+    }
+}
+
 /// Loads a session file. A line that is blank or does not parse as an entry is skipped and
 /// recorded as a tombstone, so a torn last line costs only that entry. A last line that is still
 /// torn at the repair is cut off so the next append starts clean. A final line with no newline
