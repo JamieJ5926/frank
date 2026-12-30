@@ -43,20 +43,47 @@ pub(super) fn carry_todo(session: &SessionManager, parent: Option<&Path>, child:
         .map(|error| format!("frank: warning: {error:#}")))
 }
 
+/// A mode switch `set_mode_running` flips: a chat-local flag, or the plan state shared with the
+/// tool-use interrupt.
+pub trait ModeFlag {
+    fn mode_on(&self) -> bool;
+    fn set_mode(&self, on: bool);
+}
+
+impl ModeFlag for Cell<bool> {
+    fn mode_on(&self) -> bool {
+        self.get()
+    }
+
+    fn set_mode(&self, on: bool) {
+        self.set(on);
+    }
+}
+
+impl ModeFlag for chat_hooks::ToolUseState {
+    fn mode_on(&self) -> bool {
+        self.get()
+    }
+
+    fn set_mode(&self, on: bool) {
+        self.set(on);
+    }
+}
+
 pub fn set_mode_running(
-    flag: &Cell<bool>,
+    flag: &impl ModeFlag,
     on: bool,
-    other: &Cell<bool>,
+    other: &impl ModeFlag,
     staged: &Cell<bool>,
 ) -> Result<()> {
-    if flag.get() == on {
+    if flag.mode_on() == on {
         return Ok(());
     }
-    if on && other.get() {
+    if on && other.mode_on() {
         anyhow::bail!("exit the other mode before entering this one");
     }
     staged.set(true);
-    flag.set(on);
+    flag.set_mode(on);
     Ok(())
 }
 
@@ -1080,6 +1107,7 @@ impl Chat {
                 .map(|definition| definition.tool.definition().name.as_str()),
             self.no_session,
             setup.run_off.print,
+            self.plan.clone(),
         );
         let hooks = main_agent_hooks(
             &self.registry,
@@ -5397,6 +5425,12 @@ impl Chat {
             crate::tool_table::catalog(),
         ));
         self.carry_devices(&surface.devices, &surface.definitions);
+        self.plan.set_offered(
+            surface
+                .definitions
+                .iter()
+                .map(|definition| definition.tool.definition().name.clone()),
+        );
         let tools: Vec<Box<dyn AgentTool>> = surface
             .definitions
             .into_iter()

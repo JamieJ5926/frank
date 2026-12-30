@@ -145,6 +145,7 @@ pub(super) struct Wiring {
     tools: ToolSurface,
     chain_name: Rc<RefCell<Option<String>>>,
     hooks: Hooks,
+    plan: chat_hooks::ToolUseState,
     direct: Vec<Box<dyn AgentTool>>,
     notices: Rc<RefCell<Vec<String>>>,
     role_warnings: command_hooks::Warnings,
@@ -1469,6 +1470,7 @@ pub(super) fn wiring(mut tools: ToolSurface, call: &Call<'_>) -> Result<Wiring> 
         &tools.setup,
         &tools.session.borrow(),
     )?;
+    let plan = chat_hooks::ToolUseState::new(flags.overrides.plan);
     let tool_use = chat_hooks::tool_use_hooks(
         &loaded.settings,
         agent_dir,
@@ -1479,6 +1481,7 @@ pub(super) fn wiring(mut tools: ToolSurface, call: &Call<'_>) -> Result<Wiring> 
             .map(|definition| definition.tool.definition().name.as_str()),
         flags.no_session,
         tools.setup.run_off.print,
+        plan.clone(),
     );
     let hooks = main_agent_hooks(
         &tools.registry,
@@ -1533,6 +1536,7 @@ pub(super) fn wiring(mut tools: ToolSurface, call: &Call<'_>) -> Result<Wiring> 
         tools,
         chain_name,
         hooks,
+        plan,
         direct,
         notices,
         role_warnings,
@@ -1547,6 +1551,7 @@ pub(super) async fn assemble(wiring: Wiring, call: Call<'_>) -> Result<Chat> {
         tools,
         chain_name,
         hooks,
+        plan,
         direct,
         notices,
         role_warnings,
@@ -1805,7 +1810,7 @@ pub(super) async fn assemble(wiring: Wiring, call: Call<'_>) -> Result<Chat> {
         overrides: flags.overrides.clone(),
         tools: app.tools,
         reload: loaded.settings.reload(),
-        plan: Cell::new(flags.overrides.plan),
+        plan,
         subagents: Cell::new(!flags.overrides.no_subagents),
         vibe: Cell::new(false),
         fast: Cell::new(false),

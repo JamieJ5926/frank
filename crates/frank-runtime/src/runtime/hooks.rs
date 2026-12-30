@@ -15,7 +15,8 @@ use frank_loader::plugins::PluginHook;
 use frank_types::hook::{PromptSource, SessionEndInput};
 use regex::Regex;
 use std::collections::BTreeMap;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// What the prompt hooks did to one prompt: the text a `Transform` replaced it with (the first one
 /// in hook order wins), and the trusted context the `Context` answers prepend.
@@ -694,6 +695,46 @@ fn off_for_print_prompt(hooks: Hooks) -> Hooks {
     }
 }
 
+/// The plan-mode switch and the tool names the chat currently offers, shared between a chat and the
+/// tool-use interrupt mounted on its agent. The hook reads it when a turn stops, so `/plan` and a
+/// rebuilt tool surface reach the already-mounted hook.
+#[derive(Clone)]
+pub(super) struct ToolUseState(Arc<ToolUseStateInner>);
+
+struct ToolUseStateInner {
+    plan: AtomicBool,
+    offered: Mutex<Vec<String>>,
+}
+
+impl ToolUseState {
+    pub(super) fn new(plan: bool) -> Self {
+        Self(Arc::new(ToolUseStateInner {
+            plan: AtomicBool::new(plan),
+            offered: Mutex::new(Vec::new()),
+        }))
+    }
+
+    /// Whether plan mode is on.
+    pub(super) fn get(&self) -> bool {
+        self.0.plan.load(Ordering::Relaxed)
+    }
+
+    /// Turns plan mode on or off for every reader of this state.
+    pub(super) fn set(&self, on: bool) {
+        self.0.plan.store(on, Ordering::Relaxed);
+    }
+
+    /// Replaces the offered tool names the interrupt routes a prompt to.
+    pub(super) fn set_offered(&self, offered: impl IntoIterator<Item = String>) {
+        *self.0.offered.lock().unwrap_or_else(|error| error.into_inner()) = offered.into_iter().collect();
+    }
+
+    /// The offered tool names, in the order the chat offers them.
+    fn offered(&self) -> Vec<String> {
+        self.0.offered.lock().unwrap_or_else(|error| error.into_inner()).clone()
+    }
+}
+
 /// The tool-use interrupt: a root turn whose prompt asked for work and whose reply called no tool gets
 /// one `<system-interrupt>` naming the tool the request routes to, and the run goes on.
 ///
@@ -701,8 +742,8 @@ fn off_for_print_prompt(hooks: Hooks) -> Hooks {
 /// packages/coding-agent/src/session/stream-guards.ts:223-269 at the reference repository. The interrupt text and its
 /// one-attempt cap are lifted; the reference watches the stream and this reads the turn that ended.
 struct ToolUseInterrupt {
-    /// The tool names this chat offers, in its own order.
-    offered: Vec<String>,
+    /// The plan switch and offered tool names, read at each stop so a toggle reaches this hook.
+    state: ToolUseState,
     /// The longest prompt, in lines, that is read as typed (`tools.redirectMaxLines`).
     max_lines: usize,
     /// The most words a prompt read as typed may have (`tools.redirectMaxWords`).
@@ -725,7 +766,9 @@ struct ToolUseInterrupt {
 
 /// The tool-use interrupt for one turn's stop: on when `tools.redirectWithoutTool` is set, the chat
 /// offers at least one tool and the run saves a session. `offered` is the tool names the request lists.
-/// `print` is an in-process print run, which never gets it.
+/// `print` is an in-process print run, which never gets it. `state` carries the live plan switch and
+/// offered tool names, read when the hook runs: plan mode's text-only plan is the reply it is meant
+/// to give, so it gets no interrupt.
 pub(super) fn tool_use_hooks<'a>(
     settings: &frank_settings::Settings,
     agent_dir: &Path,
@@ -733,6 +776,7 @@ pub(super) fn tool_use_hooks<'a>(
     offered: impl IntoIterator<Item = &'a str>,
     no_session: bool,
     print: bool,
+    state: ToolUseState,
 ) -> Hooks {
     let tools = settings.get::<ToolsSettings>();
     if !tools.redirect_without_tool || no_session || print {
@@ -742,9 +786,10 @@ pub(super) fn tool_use_hooks<'a>(
     if offered.is_empty() {
         return Hooks::default();
     }
+    state.set_offered(offered);
     Hooks {
         stop: Arc::from([Arc::new(ToolUseInterrupt {
-            offered,
+            state,
             max_lines: tools.redirect_max_lines,
             max_words: tools.redirect_max_words,
             decision: settings.get::<DecisionSettings>().clone(),
@@ -766,21 +811,27 @@ impl ToolUseInterrupt {
         let words = request_words(ask);
         // The row of the earliest work word wins, so "just list what you'd remove, and don't delete
         // anything" routes to `read`, the tool the request names first, not to a table row's order.
+        let offered = self.state.offered();
         ROUTES
             .iter()
-            .filter(|(_, tool)| self.offered.iter().any(|offered| offered == tool))
+            .filter(|(_, tool)| offered.iter().any(|offered| offered == tool))
             .filter_map(|(keys, tool)| first_key(&words, keys).map(|at| (at, *tool)))
             .min_by_key(|(at, _)| *at)
             .map(|(_, tool)| tool)
             .or_else(|| {
                 PLAIN_TOOLS
                     .iter()
-                    .find(|tool| self.offered.iter().any(|offered| offered == *tool))
+                    .find(|tool| offered.iter().any(|offered| offered == *tool))
                     .copied()
             })
     }
 
     async fn verdict(&self, end: &StopView<'_>) -> StopVerdict {
+        // G0: plan mode's text-only plan is the reply it is meant to give, read live so a `/plan`
+        // toggle reaches the hook mounted at agent build.
+        if self.state.get() {
+            return StopVerdict::Stop;
+        }
         // G1: only a normal stop. A yield, an error, an abort or a refusal is not a turn that forgot a tool.
         if end.reason != StopReason::Stop {
             return StopVerdict::Stop;

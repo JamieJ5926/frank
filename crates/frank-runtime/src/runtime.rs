@@ -445,8 +445,9 @@ pub struct Chat {
     /// re-applies the higher of it and `asked`, so a row that offers it gets it back.
     /// `None` outside a lift.
     lift: Cell<Option<Lift>>,
-    /// Whether plan mode is on. The tool set and the prompt read it, so a change reinstalls the agent.
-    plan: Cell<bool>,
+    /// Whether plan mode is on, shared with the tool-use interrupt mounted on the agent. The tool
+    /// set and the prompt read it, so a change reinstalls the agent.
+    plan: chat_hooks::ToolUseState,
     vibe: Cell<bool>,
     /// The `/freeze` directory, shared with every sandbox this chat builds. Each session open reads it from the log.
     write_limit: frank_sandbox::WriteLimit,
