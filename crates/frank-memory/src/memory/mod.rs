@@ -53,7 +53,7 @@ impl Kind {
 
 /// Who an entry is about. A `project` entry belongs to the project it was written in; a `user`
 /// entry holds for every project.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Scope {
     #[default]

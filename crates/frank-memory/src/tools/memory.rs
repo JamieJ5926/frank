@@ -12,7 +12,7 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 use crate::memory::import::take_in_old_lessons;
-use crate::memory::{Kind, MemoryEntry, MemoryStore, Saved, dir};
+use crate::memory::{Kind, MemoryEntry, MemoryStore, Saved, dir, project_name};
 use frank_settings::memory::MemorySettings;
 use frank_tool_api::output::text_result;
 use frank_types::ToolName;
@@ -34,7 +34,7 @@ fn build<C: AsRef<MemorySettings>, H>(
     env: &ToolEnv<'_, C, H>,
 ) -> anyhow::Result<Option<ToolDefinition>> {
     Ok(Some(ToolDefinition {
-        tool: Box::new(MemoryTool::new(env.agent_dir, env.config.as_ref())?),
+        tool: Box::new(MemoryTool::new(env.agent_dir, env.config.as_ref(), env.cwd)?),
         prompt_snippet: Some(PROMPT_SNIPPET),
     }))
 }
@@ -45,6 +45,7 @@ pub const PROMPT_SNIPPET: &str =
 pub struct MemoryTool {
     agent_dir: PathBuf,
     store: MemoryStore,
+    project: Option<String>,
 
     recall_limit: usize,
     resume_entries: usize,
@@ -53,11 +54,12 @@ pub struct MemoryTool {
 }
 
 impl MemoryTool {
-    pub fn new(agent_dir: &Path, settings: &MemorySettings) -> Result<Self> {
+    pub fn new(agent_dir: &Path, settings: &MemorySettings, cwd: &Path) -> Result<Self> {
         let dir = dir(agent_dir, settings)?;
         Ok(Self {
             agent_dir: agent_dir.to_path_buf(),
             store: MemoryStore::new(&dir),
+            project: project_name(cwd),
             recall_limit: settings.recall_limit,
             resume_entries: settings.resume_entries,
             dedupe_overlap: settings.dedupe_overlap,
@@ -110,7 +112,13 @@ impl MemoryTool {
     }
 
     fn remember_one(&self, kind: Kind, text: &str) -> Result<String> {
-        let (entry, saved) = self.store.remember(kind, text, self.dedupe_overlap, &[])?;
+        let (entry, saved) = self.store.remember(
+            kind,
+            text,
+            self.project.as_deref(),
+            self.dedupe_overlap,
+            &[],
+        )?;
         Ok(match saved {
             Saved::Added => format!(
                 "Remembered {}: {} (id: {})",
@@ -135,9 +143,13 @@ impl MemoryTool {
         let (mut added, mut updated, mut unchanged) = (0usize, 0usize, 0usize);
         for item in items {
             let text = with_context(&item.text, item.context.as_deref());
-            let (entry, saved) = self
-                .store
-                .remember(Kind::Fact, &text, self.dedupe_overlap, &saved_ids)?;
+            let (entry, saved) = self.store.remember(
+                Kind::Fact,
+                &text,
+                self.project.as_deref(),
+                self.dedupe_overlap,
+                &saved_ids,
+            )?;
             match saved {
                 Saved::Added => added += 1,
                 Saved::MergedExisting => updated += 1,

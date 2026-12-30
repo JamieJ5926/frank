@@ -114,6 +114,7 @@ impl MemoryStore {
         &self,
         kind: Kind,
         text: &str,
+        project: Option<&str>,
         dedupe_overlap: f32,
         keep: &[String],
     ) -> Result<(MemoryEntry, Saved)> {
@@ -124,7 +125,7 @@ impl MemoryStore {
                 text: text.to_owned(),
                 time: 0,
                 scope: Scope::Project,
-                project: None,
+                project: project.map(str::to_owned),
                 importance: IMPORTANCE_DEFAULT,
             },
             dedupe_overlap,
@@ -145,10 +146,12 @@ impl MemoryStore {
         let _lock = lock_store(&self.file)?;
         let bytes = read(&self.file)?;
         let entries = parse(&bytes, &self.file)?;
-        if let Some(hit) = entries
-            .iter()
-            .find(|e| e.kind == entry.kind && e.text == entry.text)
-        {
+        if let Some(hit) = entries.iter().find(|e| {
+            e.kind == entry.kind
+                && e.text == entry.text
+                && e.scope == entry.scope
+                && e.project == entry.project
+        }) {
             return Ok((hit.clone(), Saved::Unchanged));
         }
         if dedupe_overlap > 0.0
@@ -577,13 +580,20 @@ pub fn apply_ops(
                 importance,
             } => {
                 let text = text.trim();
-                if text.is_empty() || entries.iter().any(|e| e.kind == kind && e.text == text) {
-                    continue;
-                }
                 let stamped = match scope {
                     Scope::Project => project,
                     Scope::User => None,
                 };
+                if text.is_empty()
+                    || entries.iter().any(|e| {
+                        e.kind == kind
+                            && e.text == text
+                            && e.scope == scope
+                            && e.project.as_deref() == stamped
+                    })
+                {
+                    continue;
+                }
                 if dedupe_overlap > 0.0
                     && let Some(index) = near_hit(entries, text, scope, stamped, dedupe_overlap, &[])
                 {
@@ -680,14 +690,16 @@ fn push_key_char(out: &mut String, space: &mut bool, alphanumeric: bool, ch: cha
     }
 }
 
-/// One entry per key: the newest text wins, the highest importance and the wider scope are kept,
-/// and the survivor takes the earliest position of its group.
+/// One entry per normalized text within one visibility bucket: the same text saved for two
+/// projects, or once for every project and once for one, stays two entries. The newest text wins,
+/// the highest importance is kept, and the survivor takes the earliest position of its group.
 fn dedupe(entries: Vec<MemoryEntry>) -> Vec<MemoryEntry> {
-    let mut kept: BTreeMap<String, MemoryEntry> = BTreeMap::new();
-    let mut order: Vec<String> = Vec::new();
+    type Group = (Scope, Option<String>, String);
+    let mut kept: BTreeMap<Group, MemoryEntry> = BTreeMap::new();
+    let mut order: Vec<Group> = Vec::new();
     for entry in entries {
-        let key = key(&entry.text);
-        match kept.get_mut(&key) {
+        let group = (entry.scope, entry.project.clone(), key(&entry.text));
+        match kept.get_mut(&group) {
             Some(existing) => {
                 if (entry.time, entry.importance) > (existing.time, existing.importance) {
                     existing.text = entry.text;
@@ -696,14 +708,10 @@ fn dedupe(entries: Vec<MemoryEntry>) -> Vec<MemoryEntry> {
                     existing.id = entry.id;
                 }
                 existing.importance = existing.importance.max(entry.importance);
-                if entry.scope == Scope::User {
-                    existing.scope = Scope::User;
-                    existing.project = None;
-                }
             }
             None => {
-                order.push(key.clone());
-                kept.insert(key, entry);
+                order.push(group.clone());
+                kept.insert(group, entry);
             }
         }
     }
