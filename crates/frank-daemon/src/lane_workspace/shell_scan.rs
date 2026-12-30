@@ -193,6 +193,11 @@ fn scan(src: &[char], out: &mut ScopedSegments, scope: usize) {
                 }
                 i += 1;
             }
+            '$' if src.get(i + 1) == Some(&'\'') => {
+                let end = ansi_quoted_end(src, i + 1);
+                cur.extend(src[i..end].iter());
+                i = end;
+            }
             '\'' => {
                 let end = single_quoted_end(src, i);
                 cur.extend(src[i..end].iter());
@@ -407,6 +412,20 @@ fn single_quoted_end(src: &[char], open: usize) -> usize {
             return i + 1;
         }
         i += 1;
+    }
+    src.len()
+}
+
+/// Index just past the `'` closing the `$'...'` text whose opening `'` is at `open`: bash takes a
+/// backslash's next character as data, so `\'` does not close it.
+fn ansi_quoted_end(src: &[char], open: usize) -> usize {
+    let mut i = open + 1;
+    while i < src.len() {
+        match src[i] {
+            '\\' => i += 2,
+            '\'' => return i + 1,
+            _ => i += 1,
+        }
     }
     src.len()
 }
