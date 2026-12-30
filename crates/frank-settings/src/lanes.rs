@@ -582,7 +582,7 @@ pub const ROWS: &[SettingMeta] = &[
         category: Category::Lanes,
         ty: SettingTy::Str,
         default: "",
-        doc: "The script the daemon runs with `python3` each time a lane settles with a transcript, as `<script> --settled --lane <id> --lanes <daemon lanes.tsv>`. A relative path resolves against the update worktree (`update.worktreeDir`, kept at the installed build commit by `frank update`) when the file exists there, else against the daemon's project directory, the --cwd it was started with; an absolute path is unchanged. Empty, the default, runs no script. Global layer only.",
+        doc: "The script the daemon runs with `python3` for each lane that settles with a transcript. It collects the lanes that settle over about a minute and runs them as one batch, as `<script> --settled --lane <id> ... --lanes <daemon lanes.tsv>`; the run skips a lane whose ledger row already exists. A relative path resolves against the update worktree (`update.worktreeDir`, kept at the installed build commit by `frank update`) when the file exists there, else against the daemon's project directory, the --cwd it was started with; an absolute path is unchanged. Empty, the default, runs no script. Global layer only.",
         project_settable: false,
         apply: Apply::Live,
         scope: Scope::Machine,

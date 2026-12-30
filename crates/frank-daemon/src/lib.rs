@@ -711,8 +711,9 @@ impl Daemon {
     }
 
     /// Nothing the idle tick's fast path serves is pending: no turn or lane in flight, no queued
-    /// refill, no schedule holding the daemon and no owed wake. The idle tick then waits for the
-    /// heartbeat instead of `daemon.idleTickMs`.
+    /// refill, no schedule holding the daemon, no owed wake and no lane retro waiting for its collect
+    /// window or running. The idle tick then waits for the heartbeat instead of `daemon.idleTickMs`,
+    /// and the idle exit waits for the same state.
     fn idle_quiet(&self) -> bool {
         self.turns_settled() && !self.lanes.stale_batch_pending() && !self.lanes.refill_has_ready()
             && !self.lanes.schedules().holds_daemon()
@@ -720,6 +721,7 @@ impl Daemon {
             && !self.registry.owes_wake()
             && !self.registry.any_compacting()
             && !self.registry.asks_due()
+            && !crate::orch::retro_pending()
     }
 
     /// Whether the idle arm needs the short `daemon.idleTickMs` period: the daemon is not quiet, or

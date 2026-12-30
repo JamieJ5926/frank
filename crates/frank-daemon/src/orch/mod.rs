@@ -44,6 +44,8 @@ use accounting::{Accounting, Spend, TokenSplit};
 use archive::{Archive, ArchivedRow};
 use budget::Budget;
 use retro::spawn_retro;
+pub(crate) use retro::resume_retros;
+pub(crate) use retro::retro_pending;
 use rows::{
     SharedRows, append_row, append_row_logged, latest_rows, lock, new_shared, queue_fold,
     write_next_id,
@@ -411,6 +413,21 @@ impl Orch {
         // see it before the store is rebuilt.
         orch_writer().flush();
         let path = store.join(LANES_FILE);
+        if let Some(generation) = resolver.generation() {
+            let settings = generation.settings();
+            let lanes = settings.get::<LanesSettings>();
+            if lanes.retro_auto
+                && !generation
+                    .setup
+                    .global_only
+                    .settings
+                    .get::<frank_settings::daemon::DaemonSettings>()
+                    .lanes_elsewhere()
+            {
+                let ledger = frank_settings::gate::derived_value(settings, "lanes.retroLedger");
+                resume_retros(lanes, &ledger, &path, &cwd, retro_tree.as_deref());
+            }
+        }
         let shared = new_shared();
         let mut archive = Archive::open(&store, Arc::clone(&shared));
         let text = match fs::read_to_string(&path) {

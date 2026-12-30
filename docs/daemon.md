@@ -865,7 +865,7 @@ A run succeeds when its exit code is 0 or one of the row's `okExit` codes (`ok_e
 
 `frank schedule list` appends `command exit <code>: <last output line>` to a row's text line once it has a `lastResult`. The code is `timeout` or `signal` when the run has no exit code.
 
-The lane retro (`lanes.retroScript`) runs when a lane settles: a relative path resolves against the update worktree (`update.worktreeDir`, kept at the installed build commit by `frank update`) when the file exists there, else against the daemon's `--cwd`; an absolute path is unchanged.
+The lane retro (`lanes.retroScript`) runs when a lane settles: a relative path resolves against the update worktree (`update.worktreeDir`, kept at the installed build commit by `frank update`) when the file exists there, else against the daemon's `--cwd`; an absolute path is unchanged. The daemon collects the lanes that settle over about a minute and runs the script once for all of them; a lane that settles while a run is in flight joins the next batch, and a lane still waiting is kept in a `retro-pending-<16 hex>.txt` sidecar beside `lanes.tsv`, so a restart finishes it.
 
 A schedule is changed with `frank schedule add`, `frank schedule remove` or `frank schedule sync`, never by editing `schedules.json` under a running daemon.
 
