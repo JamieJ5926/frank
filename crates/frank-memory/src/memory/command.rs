@@ -34,7 +34,11 @@ pub fn run(
             if keyword.is_empty() {
                 bail!("usage: /memory search <keyword>");
             }
-            Ok(list(&store.recall(&keyword, settings.recall_limit)?, 0))
+            let found = store.recall(&keyword, settings.recall_limit)?;
+            if found.is_empty() {
+                return Ok(format!("No memory matches {keyword}."));
+            }
+            Ok(list(&found, 0))
         }
         Some("edit") => {
             let prefix = words.next().ok_or_else(|| usage("edit <id> <text>"))?;

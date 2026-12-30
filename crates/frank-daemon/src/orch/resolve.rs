@@ -236,8 +236,11 @@ impl Resolver {
         }
         if inputs.default_model.is_empty() {
             let text =
-                match frank_runtime::runtime::no_credential(&live.generation.setup.agent_dir, None)
-                {
+                match frank_runtime::runtime::no_credential(
+                    &live.generation.setup.agent_dir,
+                    None,
+                    &live.generation.setup.person_disabled_providers,
+                ) {
                     Ok(text) => text,
                     Err(error) => format!("{error:#}"),
                 };

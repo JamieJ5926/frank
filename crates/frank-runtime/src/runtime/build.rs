@@ -353,6 +353,7 @@ pub(super) fn route_choice(launch: Launch, call: &Call<'_>) -> Result<RouteChoic
         loaded,
         global_only,
         kept_providers: _,
+        person_disabled_providers: _,
         ..
     } = &*setup;
     // A bad `prewalk.*` setting fails the run before its model or level is recorded.
@@ -888,6 +889,7 @@ pub(super) async fn tool_surface(
         agent_dir,
         loaded,
         kept_providers: _,
+        person_disabled_providers: _,
         ..
     } = &*setup;
     let callers: Rc<Callers> = Rc::default();
@@ -1360,6 +1362,7 @@ pub(super) fn wiring(mut tools: ToolSurface, call: &Call<'_>) -> Result<Wiring> 
         loaded,
         app,
         kept_providers: _,
+        person_disabled_providers: _,
         ..
     } = &*tools.setup;
     let texts = tools.setup.prompt_texts()?;
@@ -1610,6 +1613,7 @@ pub(super) async fn assemble(wiring: Wiring, call: Call<'_>) -> Result<Chat> {
         agent_dir,
         loaded,
         kept_providers: _,
+        person_disabled_providers: _,
         ..
     } = &*setup;
     let Call {

@@ -7802,7 +7802,11 @@ pub(crate) fn default_model_for_run(
                 Some(row) => Ok(row),
                 None => {
                     let wanted = default_model_opt(loaded, app, catalog)?.map(|row| row.model.provider);
-                    bail!(no_credential(&setup.agent_dir, wanted.as_deref())?)
+                    bail!(no_credential(
+                        &setup.agent_dir,
+                        wanted.as_deref(),
+                        &setup.person_disabled_providers,
+                    )?)
                 }
             },
         },

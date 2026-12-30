@@ -112,7 +112,11 @@ impl Setup {
         {
             return refused;
         }
-        match no_credential(&self.agent_dir, Some(provider.id.as_str())) {
+        match no_credential(
+            &self.agent_dir,
+            Some(provider.id.as_str()),
+            &self.person_disabled_providers,
+        ) {
             Ok(text) => anyhow::anyhow!(text),
             Err(_) => refused,
         }

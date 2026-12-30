@@ -949,7 +949,11 @@ async fn build_dump(
     // disabled list, as before.
     let row = match runtime::default_model_opt(&setup.loaded, &setup.app, &generation.catalog)? {
         Some(row) => row,
-        None => bail!(runtime::no_credential(&setup.agent_dir, None)?),
+        None => bail!(runtime::no_credential(
+            &setup.agent_dir,
+            None,
+            &setup.person_disabled_providers,
+        )?),
     };
     let thinking = setup.loaded.settings.default_thinking_level;
     let cooldown = setup

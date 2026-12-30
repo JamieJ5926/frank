@@ -1016,6 +1016,7 @@ pub fn keep_setup(cwd: &Path, last: &Setup) -> Setup {
         pinned: last.pinned.clone(),
         run_models: last.run_models.clone(),
         kept_providers: last.kept_providers.clone(),
+        person_disabled_providers: last.person_disabled_providers.clone(),
         run_off: last.run_off,
     };
     setup.profile_watch = setup.profile_files();
@@ -1056,6 +1057,7 @@ fn reload_settings(old: &Setup, profile: Option<&str>) -> Result<(Setup, Surface
     let project_file = old.cwd.join(&app.project_config_dir).join(frank_settings::FILE);
     let settings_stamp = stamp_files(&old.global_file, &project_file);
     let global_only = frank_settings::load(&old.global_file, &project_file, false)?;
+    let person_disabled_providers = global_only.settings.disabled_providers.clone();
     // Reload only upgrades trust. A chat already trusted keeps that without reading the store, so a
     // `/trust no` or a bad store cannot revoke it mid-chat. An untrusted chat resolves again, so a
     // `/trust yes` made since the last read applies; a store read error keeps the old untrusted value.
@@ -1089,6 +1091,7 @@ fn reload_settings(old: &Setup, profile: Option<&str>) -> Result<(Setup, Surface
         pinned: profile.map_or_else(|| old.pinned.clone(), |_| None),
         run_models: old.run_models.clone(),
         kept_providers: Vec::new(),
+        person_disabled_providers,
         run_off: old.run_off,
     };
     new.profile_watch = new.profile_files();

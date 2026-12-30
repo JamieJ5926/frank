@@ -42,20 +42,28 @@ pub const ROOT_ROLE: &str = "root";
 /// The no-credential message. `named` is the provider the run's model needs (`--model`, `/model`, the
 /// `defaultModel`): its line comes first, with the variable its catalog row names, and the other
 /// providers that can sign in follow briefly. `None` (no model names a provider) lists every provider
-/// that can sign in, in catalog order.
-pub fn no_credential(agent_dir: &Path, named: Option<&str>) -> Result<String> {
+/// that can sign in, in catalog order. A provider in `disabled` (the person's `disabledProviders`) is
+/// switched off: it is never named and never listed. With no other provider to list, the line has no
+/// "other providers" tail.
+pub fn no_credential(agent_dir: &Path, named: Option<&str>, disabled: &[String]) -> Result<String> {
     let providers = frank_ai::catalog::providers(agent_dir)?;
+    let named = named.filter(|id| !disabled.iter().any(|off| off == *id));
     let ids: Vec<&str> = providers
         .iter()
         .filter(|row| row.auth != frank_ai::catalog::AuthKind::None)
+        .filter(|row| !disabled.contains(&row.id))
         .map(|row| row.id.as_str())
         .filter(|id| Some(*id) != named)
         .collect();
     let Some(id) = named else {
-        return Ok(format!(
-            "no credential: run `frank login <provider>` with one of {}",
-            ids.join(", ")
-        ));
+        return Ok(if ids.is_empty() {
+            "no credential: run `frank login <provider>`".to_owned()
+        } else {
+            format!(
+                "no credential: run `frank login <provider>` with one of {}",
+                ids.join(", ")
+            )
+        });
     };
     let env = providers
         .iter()
@@ -65,6 +73,9 @@ pub fn no_credential(agent_dir: &Path, named: Option<&str>) -> Result<String> {
         Some(env) => format!("no credential: run `frank login {id}` or set {env}"),
         None => format!("no credential: run `frank login {id}`"),
     };
+    if ids.is_empty() {
+        return Ok(first);
+    }
     Ok(format!(
         "{first}; other providers: {} (`frank login` lists them)",
         ids.join(", ")
@@ -163,6 +174,10 @@ pub struct Setup {
     /// catalog credential env vars, relay rows, and own-login model rows whose credential resolves.
     /// Empty in safe mode.
     pub kept_providers: Vec<String>,
+    /// The `disabledProviders` the settings files hold as read, before any preset default adds a
+    /// remote provider to `disabled_providers`. A message that says a provider is switched off reads
+    /// this list, since `disabled_providers` also holds the preset defaults.
+    pub person_disabled_providers: Vec<String>,
     /// The run's `--no-skills`, `--no-prompt-templates`, `--no-themes` and `--no-extensions`, held so
     /// every rebuilt setup keeps them.
     pub run_off: RunOff,
@@ -346,6 +361,7 @@ impl Setup {
         let project_file = cwd.join(&app.project_config_dir).join(frank_settings::FILE);
         let settings_stamp = crate::generation::stamp_files(&global_file, &project_file);
         let global_only = frank_settings::load(&global_file, &project_file, false)?;
+        let person_disabled_providers = global_only.settings.disabled_providers.clone();
         let (relative_ts_roots, project_hook_roots) = project_roots(&global_only, &cwd);
         let safe = safe::active();
         let trust_stamp = crate::generation::file_stamp(&agent_dir.join(STORE_FILE));
@@ -437,6 +453,7 @@ impl Setup {
             pinned: None,
             run_models: None,
             kept_providers: Vec::new(),
+            person_disabled_providers,
             run_off: RunOff::default(),
             kept: Default::default(),
         };
