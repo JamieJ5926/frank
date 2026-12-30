@@ -216,17 +216,24 @@ fn first_line_description(body: &str, max_chars: usize) -> String {
 }
 
 /// Bash-style words: whitespace separates, and a quoted run (either quote) keeps its spaces.
+/// A quote delimits only where a word starts or after `=` (`--model="a b"`), and only when a
+/// matching quote follows; in prose (`don't`, `user's`) it stays literal, as in pi's default mode.
 /// An empty word is dropped, so `""` yields nothing.
 pub fn parse_command_args(args: &str) -> Vec<String> {
     let mut parsed = Vec::new();
     let mut current = String::new();
     let mut quote: Option<char> = None;
 
-    for c in args.chars() {
+    for (at, c) in args.char_indices() {
         match quote {
             Some(open) if c == open => quote = None,
             Some(_) => current.push(c),
-            None if c == '"' || c == '\'' => quote = Some(c),
+            None if (c == '"' || c == '\'')
+                && (current.is_empty() || current.ends_with('='))
+                && args[at + c.len_utf8()..].contains(c) =>
+            {
+                quote = Some(c);
+            }
             None if is_js_space(c) => {
                 if !current.is_empty() {
                     parsed.push(std::mem::take(&mut current));
