@@ -26,7 +26,7 @@ fn table_rows(table: &PlanTable, look: &Look, ink: Ink, width: usize) -> Vec<Row
     let Some(widths) = column_widths(&header, &body, room) else {
         let head = [Span::styled(rail.clone(), fg(ink.label))];
         let paragraph = |cells: &[Cell], rest: &str| {
-            wrapped_rows(cells, &head, rest, rail_width, look, ink, width)
+            wrapped_rows(cells, &head, rest, rail_width, look, ink, width, false)
         };
         if body.is_empty() {
             return paragraph(
@@ -127,13 +127,14 @@ fn table_height(table: &PlanTable, look: &Look, width: usize) -> usize {
                 look,
                 &rail,
                 width,
+                false,
             );
         }
         let rest = format!("{rail}{RECORD_INDENT}");
         let fields: usize = body
             .iter()
             .flat_map(|row| record_fields(&header, row))
-            .map(|field| wrapped_height(&field, look, &rest, width))
+            .map(|field| wrapped_height(&field, look, &rest, width, false))
             .sum();
         return fields + body.len() - 1;
     };
@@ -300,7 +301,7 @@ fn cells_height(cells: &[Vec<Cell>], widths: &[usize]) -> usize {
     cells
         .iter()
         .zip(widths)
-        .map(|(cell, &width)| count_cells(cell, width))
+        .map(|(cell, &width)| count_cells(cell, width, false))
         .max()
         .unwrap_or(1)
 }
@@ -336,7 +337,7 @@ fn table_row(
     let wrapped: Vec<Vec<(Vec<Cell>, Join)>> = cells
         .iter()
         .zip(widths)
-        .map(|(cell, &width)| wrap_cells(cell, width))
+        .map(|(cell, &width)| wrap_cells(cell, width, false))
         .collect();
     let height = wrapped.iter().map(Vec::len).max().unwrap_or(1);
     (0..height)

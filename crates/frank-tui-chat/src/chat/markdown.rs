@@ -47,6 +47,7 @@ fn markdown_rows(
                     look,
                     heading_ink(look, ink, *level),
                     width,
+                    false,
                 ));
                 if look.theme.heading_blank_after && *blank_after {
                     lines.push(gutter_row(look, ink.label));
@@ -57,7 +58,7 @@ fn markdown_rows(
                 let start = visible_width(&head);
                 let head = [Span::styled(head, fg(ink.label))];
                 for row in rows {
-                    lines.extend(wrapped_rows(row, &head, &rest, start, look, ink, width));
+                    lines.extend(wrapped_rows(row, &head, &rest, start, look, ink, width, false));
                 }
             }
             PlanBlock::Item {
@@ -81,6 +82,7 @@ fn markdown_rows(
                         look,
                         ink,
                         width,
+                        false,
                     ));
                 }
             }
@@ -109,7 +111,7 @@ fn markdown_rows(
                         None => quote_ink,
                     };
                     lines.extend(wrapped_rows(
-                        &row.cells, &head, &rest, start, look, row_ink, width,
+                        &row.cells, &head, &rest, start, look, row_ink, width, false,
                     ));
                 }
                 if look.theme.quote_blank_after && *blank_after {

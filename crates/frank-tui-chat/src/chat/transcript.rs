@@ -285,6 +285,8 @@ enum Plan {
 struct PlanParagraph {
     bullet: bool,
     cells: Vec<Cell>,
+    /// The text is drawn as written: its spaces are kept and only an overflowing space breaks a row.
+    literal: bool,
 }
 
 /// One line of a block quote: how many `>` markers opened it, and its styled cells.
@@ -395,7 +397,11 @@ fn text_plan(text: &str, literal: bool) -> Vec<PlanParagraph> {
             } else {
                 cells(body)
             };
-            PlanParagraph { bullet, cells }
+            PlanParagraph {
+                bullet,
+                cells,
+                literal,
+            }
         })
         .collect()
 }
@@ -2353,7 +2359,18 @@ fn user_bar_rows(paragraphs: &[PlanParagraph], look: &Look, ink: Ink, width: usi
     let head = [Span::styled(bar.clone(), fg(ink.label))];
     paragraphs
         .iter()
-        .flat_map(|paragraph| wrapped_rows(&paragraph.cells, &head, &bar, start, look, ink, width))
+        .flat_map(|paragraph| {
+            wrapped_rows(
+                &paragraph.cells,
+                &head,
+                &bar,
+                start,
+                look,
+                ink,
+                width,
+                paragraph.literal,
+            )
+        })
         .collect()
 }
 
@@ -2367,7 +2384,7 @@ fn user_bar_height(paragraphs: &[PlanParagraph], look: &Look, width: usize) -> u
     let bar = user_bar_prefix(look);
     paragraphs
         .iter()
-        .map(|paragraph| wrapped_height(&paragraph.cells, look, &bar, width))
+        .map(|paragraph| wrapped_height(&paragraph.cells, look, &bar, width, paragraph.literal))
         .sum()
 }
 
@@ -2810,13 +2827,13 @@ fn markdown_height(blocks: &[PlanBlock], look: &Look, width: u16, complete: bool
             } => {
                 let marks = heading_marks(look, usize::from(*level));
                 let (_, rest) = hanging(look, &(item_indent(look, *item) + &marks));
-                wrapped_height(cells, look, &rest, width)
+                wrapped_height(cells, look, &rest, width, false)
                     + usize::from(look.theme.heading_blank_after && *blank_after)
             }
             PlanBlock::Paragraph { rows, item } => {
                 let (_, rest) = hanging(look, &item_indent(look, *item));
                 rows.iter()
-                    .map(|row| wrapped_height(row, look, &rest, width))
+                    .map(|row| wrapped_height(row, look, &rest, width, false))
                     .sum::<usize>()
             }
             PlanBlock::Item {
@@ -2828,7 +2845,7 @@ fn markdown_height(blocks: &[PlanBlock], look: &Look, width: u16, complete: bool
                 let prefix = item_prefix(look, *indent, marker, *digits);
                 let (_, rest) = hanging(look, &prefix);
                 rows.iter()
-                    .map(|row| wrapped_height(row, look, &rest, width))
+                    .map(|row| wrapped_height(row, look, &rest, width, false))
                     .sum::<usize>()
             }
             PlanBlock::Quote {
@@ -2841,7 +2858,7 @@ fn markdown_height(blocks: &[PlanBlock], look: &Look, width: u16, complete: bool
                     .iter()
                     .map(|row| {
                         let (_, rest) = quote_prefixes(look, &indent, row);
-                        wrapped_height(&row.cells, look, &rest, width)
+                        wrapped_height(&row.cells, look, &rest, width, false)
                     })
                     .sum();
                 body + usize::from(look.theme.quote_blank_after && *blank_after)
@@ -3021,11 +3038,12 @@ pub(super) fn wrapped_rows(
     look: &Look,
     ink: Ink,
     width: usize,
+    literal: bool,
 ) -> Vec<Row> {
     let cells = visible_cells(cells, look);
     let room = wrap_room(width, rest);
     let head_width: usize = head.iter().map(Span::width).sum();
-    wrap_cells(&cells, room)
+    wrap_cells(&cells, room, literal)
         .into_iter()
         .enumerate()
         .map(|(index, (row, join))| {
@@ -3045,8 +3063,14 @@ pub(super) fn wrapped_rows(
 }
 
 /// The rows `wrapped_rows` gives for `cells` at `width`, counted without building them.
-pub(super) fn wrapped_height(cells: &[Cell], look: &Look, rest: &str, width: usize) -> usize {
-    count_cells(&visible_cells(cells, look), wrap_room(width, rest))
+pub(super) fn wrapped_height(
+    cells: &[Cell],
+    look: &Look,
+    rest: &str,
+    width: usize,
+    literal: bool,
+) -> usize {
+    count_cells(&visible_cells(cells, look), wrap_room(width, rest), literal)
 }
 
 /// Width available to the text after `rest` is painted at the row start.
@@ -3107,6 +3131,7 @@ fn paragraph_height(paragraphs: &[PlanParagraph], look: &Look, width: usize) -> 
             count_cells(
                 &visible_cells(&paragraph.cells, look),
                 wrap_room(width, &rest),
+                paragraph.literal,
             )
         })
         .sum()
@@ -3121,7 +3146,7 @@ fn paragraph_rows(paragraphs: &[PlanParagraph], look: &Look, ink: Ink, width: us
             let (head, rest) = paragraph_prefixes(paragraph.bullet, look);
             let room = wrap_room(width, &rest);
             let first = visible_width(&gutter(look));
-            wrap_cells(&visible_cells(&paragraph.cells, look), room)
+            wrap_cells(&visible_cells(&paragraph.cells, look), room, paragraph.literal)
                 .into_iter()
                 .enumerate()
                 .map(|(index, (row, join))| {
@@ -3238,9 +3263,11 @@ fn closes_bold(rest: &[char]) -> bool {
 }
 
 /// Packs cells into rows no wider than `width`, greedy by word: words are separated by single
-/// spaces, a word wider than the room is broken between grapheme clusters. `emit` sees every row
+/// spaces, a word wider than the room is broken between grapheme clusters. `literal` text keeps
+/// every space as written: a run of spaces before a word stays on its row, and the row breaks at
+/// that run (its spaces dropped) only when the word would overflow it. `emit` sees every row
 /// start (with its join) and every cell kept on the row. Returns the number of rows.
-fn pack_cells(cells: &[Cell], width: usize, mut emit: impl FnMut(Emit<'_>)) -> usize {
+fn pack_cells(cells: &[Cell], width: usize, literal: bool, mut emit: impl FnMut(Emit<'_>)) -> usize {
     let mut rows = 1;
     emit(Emit::Row(Join::Line));
     let mut row_empty = true;
@@ -3248,31 +3275,64 @@ fn pack_cells(cells: &[Cell], width: usize, mut emit: impl FnMut(Emit<'_>)) -> u
     let mut index = 0;
     let sep = SEPARATOR;
     while index < cells.len() {
-        if cells[index].ch == ' ' {
+        if cells[index].ch == ' ' && !literal {
             index += 1;
             continue;
         }
         let start = index;
+        if literal {
+            let gap_end = start + cells[start..].iter().take_while(|cell| cell.ch == ' ').count();
+            let word_end =
+                gap_end + cells[gap_end..].iter().take_while(|cell| cell.ch != ' ').count();
+            let gap = &cells[start..gap_end];
+            let word_w = cells_width(&cells[gap_end..word_end]);
+            let overflows = !row_empty
+                && gap_end < word_end
+                && used + cells_width(gap) + word_w > width;
+            if overflows {
+                rows += 1;
+                emit(Emit::Row(Join::Space));
+                used = 0;
+                row_empty = true;
+            } else {
+                for (cluster, w) in clusters(gap) {
+                    if !row_empty && used + w > width {
+                        rows += 1;
+                        emit(Emit::Row(Join::Glue));
+                        used = 0;
+                    }
+                    for cell in cluster {
+                        emit(Emit::Cell(cell));
+                    }
+                    row_empty = false;
+                    used += w;
+                }
+            }
+            index = gap_end;
+        }
+        let word_start = index;
         while index < cells.len() && cells[index].ch != ' ' {
             index += 1;
         }
-        let word_w = cells_width(&cells[start..index]);
-        if !row_empty && used + 1 + word_w > width {
-            rows += 1;
-            emit(Emit::Row(Join::Space));
-            used = 0;
-            row_empty = true;
+        if !literal {
+            let word_w = cells_width(&cells[word_start..index]);
+            if !row_empty && used + 1 + word_w > width {
+                rows += 1;
+                emit(Emit::Row(Join::Space));
+                used = 0;
+                row_empty = true;
+            }
+            if !row_empty {
+                let space = cells[..word_start]
+                    .iter()
+                    .rev()
+                    .find(|cell| cell.ch == ' ')
+                    .unwrap_or(&sep);
+                emit(Emit::Cell(space));
+                used += 1;
+            }
         }
-        if !row_empty {
-            let space = cells[..start]
-                .iter()
-                .rev()
-                .find(|cell| cell.ch == ' ')
-                .unwrap_or(&sep);
-            emit(Emit::Cell(space));
-            used += 1;
-        }
-        for (cluster, w) in clusters(&cells[start..index]) {
+        for (cluster, w) in clusters(&cells[word_start..index]) {
             if !row_empty && used + w > width {
                 rows += 1;
                 emit(Emit::Row(Join::Glue));
@@ -3291,9 +3351,13 @@ fn pack_cells(cells: &[Cell], width: usize, mut emit: impl FnMut(Emit<'_>)) -> u
 /// Greedy word wrap over styled characters. Each row says how it joins the one before it: the
 /// first starts a line, one that broke between words joins with the space the break dropped,
 /// and one that broke inside a word joins glued.
-pub(super) fn wrap_cells(cells: &[Cell], width: usize) -> Vec<(Vec<Cell>, Join)> {
+pub(super) fn wrap_cells(
+    cells: &[Cell],
+    width: usize,
+    literal: bool,
+) -> Vec<(Vec<Cell>, Join)> {
     let mut rows: Vec<(Vec<Cell>, Join)> = Vec::new();
-    pack_cells(cells, width, |emit| match emit {
+    pack_cells(cells, width, literal, |emit| match emit {
         Emit::Row(join) => rows.push((Vec::new(), join)),
         Emit::Cell(cell) => {
             if let Some((row, _)) = rows.last_mut() {
@@ -3305,8 +3369,8 @@ pub(super) fn wrap_cells(cells: &[Cell], width: usize) -> Vec<(Vec<Cell>, Join)>
 }
 
 /// The number of rows [`wrap_cells`] would give, without keeping the cells.
-pub(super) fn count_cells(cells: &[Cell], width: usize) -> usize {
-    pack_cells(cells, width, |_| {})
+pub(super) fn count_cells(cells: &[Cell], width: usize, literal: bool) -> usize {
+    pack_cells(cells, width, literal, |_| {})
 }
 
 fn cell_width(c: char) -> usize {
