@@ -478,19 +478,38 @@ fn argv0<'a>(args: &[&'a str]) -> &'a str {
 /// a runtime or package runner, a path part of the script or package it runs does. Inline code
 /// (`-c`, `-e`, `-p`) runs no file, so its text never counts.
 fn is_mcp_program(args: &[&str]) -> bool {
-    const RUNNERS: [&str; 9] = [
-        "node", "nodejs", "python", "python3", "bun", "bunx", "deno", "npx", "uvx",
+    const RUNNERS: [&str; 8] = [
+        "node", "nodejs", "python", "bun", "bunx", "deno", "npx", "uvx",
     ];
     const INLINE: [&str; 5] = ["-c", "-e", "-p", "--eval", "--print"];
+    // Flags whose value is the next argument, not the script.
+    const VALUE_FLAGS: [&str; 5] = [
+        "-r",
+        "--require",
+        "--import",
+        "--loader",
+        "--experimental-loader",
+    ];
     let name = argv0(args);
-    if !RUNNERS.contains(&name) {
+    // A versioned interpreter (`python3.12`, `node18`) runs as its base name.
+    let runner = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    if !RUNNERS.contains(&runner) {
         return name.to_lowercase().contains("mcp");
     }
-    for arg in args.iter().skip(1) {
+    let mut rest = args.iter().skip(1);
+    while let Some(arg) = rest.next() {
         if INLINE.contains(arg) {
             return false;
         }
+        if VALUE_FLAGS.contains(arg) {
+            rest.next();
+            continue;
+        }
         if arg.starts_with('-') {
+            continue;
+        }
+        // `deno run SCRIPT` and `bun run SCRIPT` name the script after the subcommand.
+        if *arg == "run" && matches!(runner, "deno" | "bun") {
             continue;
         }
         return arg
