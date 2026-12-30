@@ -130,7 +130,7 @@ impl PlaybookReminder {
             custom_type: REMINDER_TYPE.to_owned(),
             content: UserMessageContent::Text(text),
             display: true,
-            details: None,
+            details: Some(serde_json::json!({"origin": "frank-harness", "customType": REMINDER_TYPE})),
             timestamp: now_ms(),
         })])
     }

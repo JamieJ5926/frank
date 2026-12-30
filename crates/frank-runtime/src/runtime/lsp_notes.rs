@@ -415,7 +415,7 @@ impl StopHooks for LspNotes {
                 custom_type: LSP_ERRORS_TYPE.to_owned(),
                 content: UserMessageContent::Text(text),
                 display: true,
-                details: None,
+                details: Some(serde_json::json!({"origin": "frank-harness", "customType": LSP_ERRORS_TYPE})),
                 timestamp: now_ms(),
             })])
         })

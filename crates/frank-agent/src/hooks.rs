@@ -622,7 +622,7 @@ impl StopHooks for FinishCheck {
                 custom_type: FINISH_CHECK_TYPE.to_owned(),
                 content: UserMessageContent::Text(self.text.clone()),
                 display: true,
-                details: None,
+                details: Some(serde_json::json!({"origin": "frank-harness", "customType": FINISH_CHECK_TYPE})),
                 timestamp: now_ms(),
             })])
         })

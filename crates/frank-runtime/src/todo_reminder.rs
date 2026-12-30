@@ -551,10 +551,10 @@ impl TodoReminder {
             content: UserMessageContent::Text(self.text(&owed, sent + 1)),
             display: true,
             // The shape the `todo` tool writes, holding only the items the text names.
-            details: match &owed {
-                Owed::Items { phases, .. } => Some(json!({ "phases": phases })),
-                Owed::List => None,
-            },
+            details: Some(match &owed {
+                Owed::Items { phases, .. } => json!({ "origin": "frank-harness", "phases": phases }),
+                Owed::List => json!({ "origin": "frank-harness" }),
+            }),
             timestamp: now_ms(),
         })])
     }

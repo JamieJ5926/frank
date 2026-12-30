@@ -244,7 +244,7 @@ pub struct CustomMessage {
 }
 
 impl CustomMessage {
-    /// Whether the agent loop appended this as a reminder of its own (`details.origin` is
+    /// Whether the harness wrote this, a reminder, notice or interrupt of its own (`details.origin` is
     /// `frank-harness`). Such a message does not start a turn.
     pub fn is_loop_reminder(&self) -> bool {
         self.details.as_ref().and_then(|details| details.get("origin")).and_then(Value::as_str) == Some("frank-harness")

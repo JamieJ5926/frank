@@ -1521,7 +1521,7 @@ impl Chat {
             custom_type: custom_type.to_owned(),
             content: UserMessageContent::Text(text.to_owned()),
             display: true,
-            details: None,
+            details: Some(json!({"origin": "frank-harness", "customType": custom_type})),
             timestamp: now_ms(),
         });
         self.session.borrow_mut().append_message(message)?;
@@ -1970,7 +1970,7 @@ impl Chat {
             custom_type: "settings".into(),
             content: UserMessageContent::Text(line),
             display: true,
-            details: None,
+            details: Some(json!({"origin": "frank-harness", "customType": "settings"})),
             timestamp: now_ms(),
         }));
         if !model_note.is_empty() {
@@ -1978,7 +1978,7 @@ impl Chat {
                 custom_type: "settings".into(),
                 content: UserMessageContent::Text(model_note),
                 display: false,
-                details: None,
+                details: Some(json!({"origin": "frank-harness", "customType": "settings"})),
                 timestamp: now_ms(),
             }));
         }
@@ -4016,7 +4016,7 @@ impl Chat {
                                 // `text NOT GLOB '<advisory*'` filters key on.
                                 content: UserMessageContent::Text(content),
                                 display: true,
-                                details: None,
+                                details: Some(json!({"origin": "frank-harness", "customType": frank_types::ADVISOR_TYPE})),
                                 timestamp: now_ms(),
                             })],
                             cancel,
@@ -4480,7 +4480,7 @@ impl Chat {
             custom_type: "compact".to_owned(),
             content: UserMessageContent::Text(note),
             display: true,
-            details: None,
+            details: Some(json!({"origin": "frank-harness", "customType": "compact"})),
             timestamp: now_ms(),
         });
         self.session.borrow_mut().append_message(message.clone())?;

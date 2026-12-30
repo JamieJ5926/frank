@@ -873,7 +873,7 @@ impl ToolUseInterrupt {
             custom_type: frank_types::RULE_INTERRUPT_TYPE.to_owned(),
             content: UserMessageContent::Text(text),
             display: true,
-            details: None,
+            details: Some(serde_json::json!({"origin": "frank-harness", "customType": frank_types::RULE_INTERRUPT_TYPE, "reason": "work_without_tool_calls"})),
             timestamp: frank_types::now_ms(),
         })])
     }
