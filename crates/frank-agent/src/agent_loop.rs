@@ -2586,7 +2586,10 @@ fn prepare<'t>(
         let suggestion = tools
             .iter()
             .map(|tool| tool.definition().name.clone())
-            .find(|name| name.eq_ignore_ascii_case(&call.name));
+            .find(|name| {
+                name.replace('-', "_")
+                    .eq_ignore_ascii_case(&call.name.replace('-', "_"))
+            });
         let message = match suggestion {
             Some(name) => format!(
                 "Tool {} not found. Did you mean \"{name}\"? Tool names are case-sensitive.",
