@@ -14,7 +14,8 @@ const SCRIPT_TIMEOUT_SECS: u64 = 60;
 /// Runs `task.readyRescueScript --head <sha> --queue` in the project of `repo_dir`, unless that
 /// project sets no such script or `task.landQueueScript`, or the land queue already holds `sha`.
 /// Blocks for up to two script timeouts. A failure, including a set script that names no file, is
-/// logged and left to the script's own timer. `agent_dir` supplies the global settings layer.
+/// logged and left to the lander's next pass, which runs the same script over the last hours and
+/// takes up what this trigger missed. `agent_dir` supplies the global settings layer.
 pub fn queue_ready_head(agent_dir: &Path, repo_dir: &Path, sha: &str) {
     if sha.is_empty() {
         return;
