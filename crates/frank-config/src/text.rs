@@ -77,7 +77,11 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use anyhow::{Context, Result};
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{
+    Deserialize, Deserializer,
+    de::{DeserializeOwned, DeserializeSeed, Error as _, MapAccess, Visitor},
+    forward_to_deserialize_any,
+};
 
 /// The `assets/text` files the table merges, in the order it lists its sections, each with the copy
 /// compiled in as its fallback. They are read from the shipped assets directory first, so an edit
@@ -191,8 +195,8 @@ const AREAS: [(&str, &str); 30] = [
     ),
 ];
 
-/// The root keys of `TextTable`. `deserialize_table` drops any other root key before it looks for
-/// a missing field, so a stray key cannot hide the missing one.
+/// The root keys of `TextTable`. `missing_section_behind_stray_root` drops any other root key
+/// before it looks for a missing field, so a stray key cannot hide the missing one.
 const TEXT_TABLE_KEYS: [&str; 17] = [
     "common",
     "config",
@@ -376,23 +380,86 @@ fn merge_tables(into: &mut toml::Table, from: toml::Table) {
     }
 }
 
-/// Deserializes a merged document into the typed table. When that fails on an unknown root key
-/// that sits beside a missing section, the missing section is named: the stray key is dropped
-/// and the document is read again. A complete table with an unknown key still fails as unknown.
+/// Deserializes a merged document into the typed table. Keys from a newer install that this
+/// program does not declare are ignored, so an older program can still read newer shipped text;
+/// a missing key still fails naming the field.
 fn deserialize_table(doc: toml::Table, origin: &str) -> Result<TextTable> {
-    let err = match TextTable::deserialize(toml::Value::Table(doc.clone())) {
-        Ok(table) => return Ok(table),
-        Err(err) => err,
-    };
-    let known: toml::Table = doc
-        .into_iter()
-        .filter(|(key, _)| TEXT_TABLE_KEYS.contains(&key.as_str()))
-        .collect();
-    match TextTable::deserialize(toml::Value::Table(known)) {
-        Err(missing) if missing.to_string().contains("missing field") => {
-            Err(missing).with_context(|| format!("text table {origin}"))
+    TextTable::deserialize(Lenient(toml::Value::Table(doc)))
+        .with_context(|| format!("text table {origin}"))
+}
+
+/// A `toml::Value` deserializer that drops keys a struct does not declare. `deny_unknown_fields`
+/// stays on the text structs so `parse_override` still reports a typo in a person's own text file;
+/// only the shipped read path uses this wrapper.
+struct Lenient(toml::Value);
+
+impl<'de> Deserializer<'de> for Lenient {
+    type Error = toml::de::Error;
+
+    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        self.0.deserialize_any(visitor)
+    }
+
+    fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        self.0.deserialize_option(visitor)
+    }
+
+    fn deserialize_struct<V: Visitor<'de>>(
+        self,
+        name: &'static str,
+        fields: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        match self.0 {
+            toml::Value::Table(table) => visitor.visit_map(LenientMap {
+                entries: table
+                    .into_iter()
+                    .filter(|(key, _)| fields.contains(&key.as_str()))
+                    .collect::<Vec<_>>()
+                    .into_iter(),
+                value: None,
+            }),
+            other => other.deserialize_struct(name, fields, visitor),
         }
-        _ => Err(err).with_context(|| format!("text table {origin}")),
+    }
+
+    forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf
+        unit unit_struct newtype_struct seq tuple tuple_struct map enum
+        identifier ignored_any
+    }
+}
+
+struct LenientMap {
+    entries: std::vec::IntoIter<(String, toml::Value)>,
+    value: Option<toml::Value>,
+}
+
+impl<'de> MapAccess<'de> for LenientMap {
+    type Error = toml::de::Error;
+
+    fn next_key_seed<K: DeserializeSeed<'de>>(
+        &mut self,
+        seed: K,
+    ) -> Result<Option<K::Value>, Self::Error> {
+        match self.entries.next() {
+            Some((key, value)) => {
+                self.value = Some(value);
+                seed.deserialize(toml::Value::String(key)).map(Some)
+            }
+            None => Ok(None),
+        }
+    }
+
+    fn next_value_seed<V: DeserializeSeed<'de>>(
+        &mut self,
+        seed: V,
+    ) -> Result<V::Value, Self::Error> {
+        let value = self
+            .value
+            .take()
+            .ok_or_else(|| toml::de::Error::custom("missing value"))?;
+        seed.deserialize(Lenient(value))
     }
 }
 
