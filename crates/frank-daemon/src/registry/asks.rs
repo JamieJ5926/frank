@@ -570,7 +570,7 @@ impl Registry {
             };
             self.raise_rewords(&entry, &chat, now);
             let phases = chat.todo_phases();
-            let plan = match PlanState::of(&phases) {
+            let mut plan = match PlanState::of(&phases) {
                 Ok(plan) => plan,
                 Err(error) => {
                     eprintln!("frank-daemon: session {} plan not read: {error:#}", entry.id());
@@ -601,6 +601,8 @@ impl Registry {
                 }
                 index
             });
+            // After the claims: they follow the list's own in-progress mark.
+            plan.hold_named(&work);
             let plan_claimed = active.and_then(|index| {
                 list.asks[index].plan.as_ref().and_then(|p| p.claimed.clone())
             });
@@ -671,12 +673,20 @@ impl Registry {
                 let stale = now - p.since_ms >= PLAN_STALL_MS && !p.named;
                 let has_stuck = !work.is_empty()
                     || !plan.running.is_empty()
+                    || !plan.held.is_empty()
                     || !plan.blocked_other.is_empty();
                 let starts = plan.starts_round(running_work, &plan_claimed);
-                let should_work = starts && !unchanged;
+                let wait = chat.plan_wait();
+                let waits = wait.as_ref().is_some_and(|wait| wait.until_ms > now && wait.mark == p.mark);
+                // A named time that has come starts a round even when no row is free: the row to
+                // check on may be the one its own job holds.
+                let woke = wait.is_some_and(|wait| wait.until_ms <= now);
+                let should_work = woke || (starts && !waits && !unchanged);
                 let should_stall = stale && has_stuck;
                 if !should_work && !should_stall {
-                    let note = if unchanged && p.last_worked {
+                    let note = if waits {
+                        "resting: waiting for running work, a message or the time the last round named"
+                    } else if unchanged && p.last_worked {
                         "resting: nothing changed in 3 rounds; waiting for a change"
                     } else if unchanged {
                         "resting: nothing changed since the last round"
@@ -702,8 +712,9 @@ impl Registry {
                         continue;
                     }
                 };
-                let block = round_block(&plan, &work, should_stall, &plan_claimed);
-                let text = start_plan_round(ask, &template, &block, now);
+                let shown = chat.plan_shown();
+                let block = round_block(&plan, &work, should_stall, &plan_claimed, shown.as_ref());
+                let text = start_plan_round(ask, &template, &block.text, now);
                 let line = round_line(ask);
                 let Some(p) = ask.plan.as_mut() else {
                     eprintln!("frank-daemon: session {} plan round not started: ask {} has no plan", entry.id(), ask.id);
@@ -715,7 +726,8 @@ impl Registry {
                 ask.phase = AskPhase::Open;
                 let ask_id = ask.id.clone();
                 self.save_ask(&entry, &chat, ask);
-                self.start(&entry, Input::Ask { ask_id, line, text });
+                chat.end_plan_wait();
+                self.start(&entry, Input::Ask { ask_id, line, text, plan: Some(block) });
                 continue;
             };
             // A round that failed at the provider rests before the next try. A paused ask starts
@@ -746,7 +758,7 @@ impl Registry {
             let line = round_line(ask);
             let ask_id = ask.id.clone();
             self.save_ask(&entry, &chat, ask);
-            self.start(&entry, Input::Ask { ask_id, line, text });
+            self.start(&entry, Input::Ask { ask_id, line, text, plan: None });
         }
     }
 
@@ -823,6 +835,7 @@ impl Registry {
                 if let Some(p) = ask.plan.as_mut() {
                     p.spawned = facts.work_running;
                 }
+                chat.set_plan_wait(facts.reply.as_deref(), now);
             }
             ask.question = None;
             dismiss.extend(ask.question_key.take());
@@ -1181,7 +1194,14 @@ fn refresh_plan(ask: &mut AskRecord, plan: &PlanState, work: &[PlanWork], now: i
     if claimed {
         // New work claims the previous in-progress item, or the item a plan round started.
         p.claimed = seen.cloned();
-        p.claimed_by = new_keys;
+        // Work the row names owns it alone: unrelated work started beside it must not keep the
+        // claim once that owner exits.
+        let named: Vec<String> = work
+            .iter()
+            .filter(|w| new_keys.contains(&w.key) && seen.is_some_and(|item| w.named_in(item)))
+            .map(|w| w.key.clone())
+            .collect();
+        p.claimed_by = if named.is_empty() { new_keys } else { named };
     }
     let seen_changed = p.in_progress.as_ref() != seen;
     if seen_changed {

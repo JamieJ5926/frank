@@ -1734,6 +1734,9 @@ pub(super) async fn assemble(wiring: Wiring, call: Call<'_>) -> Result<Chat> {
         branch,
         todo,
         asks: RefCell::new(None),
+        plan_shown: RefCell::new(None),
+        plan_sending: RefCell::new(None),
+        plan_wait: RefCell::new(None),
         todo_reminders: loaded
             .settings
             .get::<frank_settings::todo::TodoSettings>()

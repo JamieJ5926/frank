@@ -83,14 +83,18 @@ impl Chat {
             .filter(|job| job.holds_chat())
             .map(|job| {
                 let name = job.line();
-                crate::plan::PlanWork { key: job.id, name }
+                crate::plan::PlanWork { key: job.id, name, aliases: Vec::new() }
             });
         let children = self.running_child_rows().into_iter().map(|row| {
-            let key = row.lane.unwrap_or_else(|| row.id.to_string());
-            let name = format!("agent {key} {} ({})", row.label, row.seat);
+            let id = row.id.to_string();
+            let key = row.lane.unwrap_or_else(|| id.clone());
+            // A child read back from the ledger has no label: its id still carries the task name.
+            let label = if row.label.is_empty() && id != key { &id } else { &row.label };
+            let name = format!("agent {key} {label} ({})", row.seat);
             crate::plan::PlanWork {
                 key,
                 name: crate::ask::one_line(&name),
+                aliases: vec![id, row.label],
             }
         });
         jobs.chain(children).collect()

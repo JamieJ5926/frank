@@ -19,6 +19,7 @@ use std::rc::Rc;
 use frank_agent::agent::RequestHold;
 use frank_rpc::protocol::ServerMsg;
 use frank_runtime::goal::{parse_handoff, round_reply_text};
+use frank_runtime::plan::RoundBlock;
 use frank_runtime::runtime::Chat;
 use frank_runtime::templates::judged_command_name;
 use frank_tool_api::todo::{TodoPhase, TodoStatus, phases_in};
@@ -57,7 +58,7 @@ pub(super) enum Input {
     /// One goal round of an ask on a registered root chat: `text` is the round's prompt, `line` what
     /// the chat shows for it and `ask_id` the ask it belongs to. Its end is settled by
     /// `settle_round`, not by a client.
-    Ask { ask_id: String, line: String, text: String },
+    Ask { ask_id: String, line: String, text: String, plan: Option<RoundBlock> },
 }
 
 /// Marks the entry's turn parked for as long as it lives, so a hold that ends or is dropped with
@@ -569,9 +570,9 @@ impl Registry {
                     )
                     .await
                 }
-                Input::Ask { line, text, .. } => {
+                Input::Ask { line, text, plan, .. } => {
                     let sent = chat
-                        .send_round(line, text, &token, &mut on_event)
+                        .send_round(line, text, plan.clone(), &token, &mut on_event)
                         .await
                         .map(|failed| failed.map(|failed| frank_rpc::port::CompactionFailed(failed.0)));
                     frank_rpc::session::report_turn(chat.as_ref(), &sent);
@@ -653,6 +654,7 @@ impl Registry {
             if let Some(ask_id) = &asking_id {
                 self.settle_round(&entry, ask_id, &facts).await;
             } else {
+                chat.end_plan_wait();
                 self.settle_typed_turns(&entry, &facts, false).await;
             }
         }

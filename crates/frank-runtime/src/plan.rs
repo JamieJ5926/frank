@@ -2,6 +2,7 @@
 //! edit. The live on/off state and the reinstall it forces live on `Chat` in `runtime`.
 //! Separately, the chat's finish plan is its todo list, worked through by daemon ask rounds.
 
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -47,6 +48,30 @@ pub fn item_state(item: &TodoItem) -> ItemState {
 pub struct PlanWork {
     pub key: String,
     pub name: String,
+    /// The child's id and label, which a to-do row may name it by.
+    pub aliases: Vec<String>,
+}
+
+impl PlanWork {
+    /// Whether `text` names this work: by its key, or by an alias that reads as a unit's name (two
+    /// capitals or more and a small letter, so `verify` and `CI` match no ordinary word).
+    pub fn named_in(&self, text: &str) -> bool {
+        holds_word(text, &self.key)
+            || self.aliases.iter().any(|alias| {
+                alias.chars().filter(|c| c.is_uppercase()).count() >= 2
+                    && alias.chars().any(char::is_lowercase)
+                    && holds_word(text, alias)
+            })
+    }
+}
+
+/// Whether `word` stands in `text` with no letter or digit against either end.
+fn holds_word(text: &str, word: &str) -> bool {
+    !word.is_empty()
+        && text.match_indices(word).any(|(at, _)| {
+            !text[..at].ends_with(char::is_alphanumeric)
+                && !text[at + word.len()..].starts_with(char::is_alphanumeric)
+        })
 }
 
 /// The finish plan in list order within each group. The mark also sees moves between phases.
@@ -54,9 +79,13 @@ pub struct PlanWork {
 pub struct PlanState {
     pub free: Vec<String>,
     pub running: Vec<String>,
+    /// Open items whose text names running work: they are running whatever their mark says.
+    pub held: Vec<String>,
     pub waiting: Vec<(String, Option<String>)>,
     pub blocked_other: Vec<(String, Option<String>)>,
-    pub done: usize,
+    pub done: Vec<String>,
+    /// Every item in list order, across the groups above.
+    pub order: Vec<String>,
     pub mark: String,
 }
 
@@ -67,6 +96,7 @@ impl PlanState {
             ..Self::default()
         };
         for item in phases.iter().flat_map(|phase| &phase.tasks) {
+            state.order.push(item.content.clone());
             match item_state(item) {
                 ItemState::Free => state.free.push(item.content.clone()),
                 ItemState::Running => state.running.push(item.content.clone()),
@@ -76,10 +106,25 @@ impl PlanState {
                 ItemState::BlockedOther => {
                     state.blocked_other.push((item.content.clone(), item.blocker.clone()));
                 }
-                ItemState::Done => state.done += 1,
+                ItemState::Done => state.done.push(item.content.clone()),
             }
         }
         Ok(state)
+    }
+
+    /// Moves every open item that names running work to `held`. The to-do tool keeps one item in
+    /// progress, so an item started beside others reads as free while its job runs.
+    pub fn hold_named(&mut self, work: &[PlanWork]) {
+        let names = |text: &str| work.iter().any(|w| w.named_in(text));
+        self.held.extend(self.free.extract_if(.., |item| names(item)));
+        self.held.extend(self.running.extract_if(.., |item| names(item)));
+        self.held.extend(
+            self.blocked_other
+                .extract_if(.., |(item, reason)| {
+                    names(item) || reason.as_deref().is_some_and(names)
+                })
+                .map(|(item, _)| item),
+        );
     }
 
     /// An in-progress mark alone is not evidence that anyone is still working.
@@ -93,11 +138,14 @@ impl PlanState {
 
     /// Only done items and items waiting on the user may remain.
     pub fn exit_met(&self) -> bool {
-        self.free.is_empty() && self.running.is_empty() && self.blocked_other.is_empty()
+        self.free.is_empty()
+            && self.running.is_empty()
+            && self.held.is_empty()
+            && self.blocked_other.is_empty()
     }
 
     pub fn has_items(&self) -> bool {
-        !self.exit_met() || !self.waiting.is_empty() || self.done > 0
+        !self.exit_met() || !self.waiting.is_empty() || !self.done.is_empty()
     }
 
     /// A job's display line changes with elapsed time. Only its identity counts toward the mark.
@@ -108,13 +156,118 @@ impl PlanState {
     }
 }
 
-/// The current list and outstanding work for one daemon round.
+/// Where one row stands in a round's prompt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RowState {
+    Free,
+    /// Marked in progress with nothing running for it.
+    Unowned,
+    Running,
+    Waiting(Option<String>),
+    Blocked(Option<String>),
+    Done,
+}
+
+impl RowState {
+    fn label(&self) -> &'static str {
+        match self {
+            RowState::Free => "free to start",
+            RowState::Unowned => "in progress with nothing running",
+            RowState::Running => "running",
+            RowState::Waiting(_) => "waiting on the user",
+            RowState::Blocked(_) => "blocked",
+            RowState::Done => "done",
+        }
+    }
+
+    fn reason(&self) -> Option<&str> {
+        match self {
+            RowState::Waiting(reason) | RowState::Blocked(reason) => reason.as_deref(),
+            _ => None,
+        }
+    }
+}
+
+/// What one round's prompt told the model about the list and the running work.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanRows {
+    rows: Vec<(String, RowState)>,
+    order: Vec<String>,
+    work: Vec<PlanWork>,
+}
+
+impl PlanRows {
+    fn of(state: &PlanState, work: &[PlanWork], claimed: &Option<String>) -> Self {
+        let owned = |item: &&String| claimed.as_deref() == Some(item.as_str());
+        let mut rows = Vec::new();
+        rows.extend(state.free.iter().map(|item| (item.clone(), RowState::Free)));
+        rows.extend(state.running.iter().map(|item| {
+            let row = if owned(&item) { RowState::Running } else { RowState::Unowned };
+            (item.clone(), row)
+        }));
+        rows.extend(state.held.iter().map(|item| (item.clone(), RowState::Running)));
+        rows.extend(state.blocked_other.iter().map(|(item, reason)| {
+            (item.clone(), RowState::Blocked(reason.clone()))
+        }));
+        rows.extend(state.waiting.iter().map(|(item, reason)| {
+            (item.clone(), RowState::Waiting(reason.clone()))
+        }));
+        rows.extend(state.done.iter().map(|item| (item.clone(), RowState::Done)));
+        Self { rows, order: state.order.clone(), work: work.to_vec() }
+    }
+}
+
+/// A round's plan text, and what the model has been told once it is sent.
+#[derive(Debug, Clone)]
+pub struct RoundBlock {
+    pub text: String,
+    /// The whole list, when `text` holds only the changes: sent instead when a summary has since
+    /// taken the last full list out of context.
+    pub full: Option<String>,
+    pub rows: PlanRows,
+}
+
+/// A plan rests until `until_ms`, or until the list or running work differs from `mark`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanWait {
+    pub until_ms: i64,
+    pub mark: String,
+}
+
+/// The list and outstanding work for one daemon round: whole when `shown` is `None`, else what
+/// changed since `shown`.
 pub fn round_block(
     state: &PlanState,
     work: &[PlanWork],
     stalled: bool,
     claimed: &Option<String>,
-) -> String {
+    shown: Option<&PlanRows>,
+) -> RoundBlock {
+    let rows = PlanRows::of(state, work, claimed);
+    let mut tail = String::from("\n\nWhile work runs, the next round waits for a job result, a message or a list change. If a row free to start can be worked right now, add \"wait_minutes\": 0 to the json block. If a next step waits on a time, add the minutes until then as \"wait_minutes\".");
+    if stalled {
+        let names = work.iter().map(|w| w.name.as_str())
+            .chain(state.running.iter().map(String::as_str))
+            .chain(state.blocked_other.iter().map(|(item, _)| item.as_str()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if !names.is_empty() {
+            tail.push_str(&format!("\n\nNo progress for 15 minutes from: {names}. Check on it this round: stop it or fix it, or mark its item waiting on the user with the question. Do not repeat its failing command. This is said once for this standstill."));
+        }
+    }
+    let mut full = full_list(state, work, claimed);
+    full.push_str(&tail);
+    match shown {
+        None => RoundBlock { text: full, full: None, rows },
+        Some(shown) => {
+            let mut text = changes(shown, &rows);
+            text.push_str(&tail);
+            RoundBlock { text, full: Some(full), rows }
+        }
+    }
+}
+
+fn full_list(state: &PlanState, work: &[PlanWork], claimed: &Option<String>) -> String {
     let mut text = String::from("Free to start (work these in plan order):");
     for item in &state.free {
         text.push_str("\n- ");
@@ -132,6 +285,7 @@ pub fn round_block(
     text.push_str("\n\nRunning (already started; do not start again):");
     for item in state.running.iter()
         .filter(|item| claimed.as_deref() == Some(item.as_str()))
+        .chain(&state.held)
         .chain(work.iter().map(|w| &w.name))
     {
         text.push_str("\n- ");
@@ -140,16 +294,99 @@ pub fn round_block(
     text.push_str("\n\nWaiting on the user (do not start):");
     append_blocked(&mut text, &state.waiting);
     text.push_str("\n\nKeep this list true as you work: mark an item in_progress when you start it, completed when it is done with its proof, and blocked with the blocker `Waiting on the user: <question>` when it waits on the user. This list is the chat's exit condition: the plan rests only when every item is done or waiting on the user.");
-    if stalled {
-        let names = work.iter().map(|w| w.name.as_str())
-            .chain(state.running.iter().map(String::as_str))
-            .chain(state.blocked_other.iter().map(|(item, _)| item.as_str()))
-            .collect::<Vec<_>>()
-            .join(", ");
-        if !names.is_empty() {
-            text.push_str(&format!("\n\nNo progress for 15 minutes from: {names}. Check on it this round: stop it or fix it, or mark its item waiting on the user with the question. Do not repeat its failing command. This is said once for this standstill."));
+    text
+}
+
+/// What `now` holds that `before` did not, then a count of the rows that did not change.
+fn changes(before: &PlanRows, now: &PlanRows) -> String {
+    const GROUPS: [&str; 7] = [
+        "Added", "Finished", "Now free to start", "Now running", "Now in progress with nothing running",
+        "Now blocked or waiting on the user", "Removed from the list",
+    ];
+    let mut groups: [Vec<String>; 7] = Default::default();
+    let mut unchanged: Vec<&'static str> = Vec::new();
+    let old: HashMap<&str, &RowState> = before.rows.iter().map(|(item, row)| (item.as_str(), row)).collect();
+    for (item, row) in &now.rows {
+        let group = match old.get(item.as_str()) {
+            Some(was) if *was == row => {
+                unchanged.push(row.label());
+                continue;
+            }
+            None => 0,
+            Some(_) => match row {
+                RowState::Done => 1,
+                RowState::Free => 2,
+                RowState::Running => 3,
+                RowState::Unowned => 4,
+                RowState::Waiting(_) | RowState::Blocked(_) => 5,
+            },
+        };
+        let mut line = item.clone();
+        if group == 0 {
+            line.push_str(&format!(" ({})", row.label()));
+        }
+        if let Some(reason) = row.reason() {
+            line.push_str(": ");
+            line.push_str(reason);
+        }
+        groups[group].push(line);
+    }
+    let present: HashSet<&str> = now.rows.iter().map(|(item, _)| item.as_str()).collect();
+    groups[6].extend(
+        before.rows.iter().filter(|(item, _)| !present.contains(item.as_str())).map(|(item, _)| item.clone()),
+    );
+    let mut text = String::from("Changes to the to-do list since the last round's prompt:");
+    let had: HashSet<&str> = before.work.iter().map(|w| w.key.as_str()).collect();
+    let has: HashSet<&str> = now.work.iter().map(|w| w.key.as_str()).collect();
+    let started = now.work.iter().filter(|w| !had.contains(w.key.as_str())).map(|w| w.name.clone()).collect();
+    // A job's line carries its state and clock as last seen, so an ended job is named by its id; a
+    // child, which has aliases, by its line.
+    let ended = before
+        .work
+        .iter()
+        .filter(|w| !has.contains(w.key.as_str()))
+        .map(|w| if w.aliases.is_empty() { w.key.clone() } else { w.name.clone() })
+        .collect();
+    let mut any = false;
+    for (title, lines) in GROUPS.iter().copied().zip(groups)
+        .chain([("Jobs started (do not start again)", started), ("Jobs ended", ended)])
+    {
+        let lines: Vec<String> = lines;
+        if lines.is_empty() {
+            continue;
+        }
+        any = true;
+        text.push_str(&format!("\n{title}:"));
+        for line in lines {
+            text.push_str("\n- ");
+            text.push_str(&line);
         }
     }
+    let were = before.order.iter().map(String::as_str).filter(|item| present.contains(item));
+    let are = now.order.iter().map(String::as_str).filter(|item| old.contains_key(item));
+    if !were.eq(are) {
+        any = true;
+        text.push_str("\nThe order of the list changed.");
+    }
+    if !any {
+        text.push_str("\nNothing changed.");
+    }
+    let counts = [
+        RowState::Free, RowState::Unowned, RowState::Running, RowState::Blocked(None),
+        RowState::Waiting(None), RowState::Done,
+    ]
+    .iter()
+    .map(|row| row.label())
+    .filter_map(|label| {
+        let count = unchanged.iter().filter(|seen| **seen == label).count();
+        (count > 0).then(|| format!("{count} {label}"))
+    })
+    .collect::<Vec<_>>()
+    .join(", ");
+    text.push_str(&format!(
+        "\n\n{} other rows are unchanged ({counts}). Call `todo` with `view` to see the whole list.",
+        unchanged.len()
+    ));
     text
 }
 

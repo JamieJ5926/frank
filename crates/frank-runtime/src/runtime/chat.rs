@@ -3415,6 +3415,42 @@ impl Chat {
         self.send_sourced(source, text, images, None, cancel, on_event).await
     }
 
+    /// The rest the last plan round asked for.
+    pub fn plan_wait(&self) -> Option<crate::plan::PlanWait> {
+        self.plan_wait.borrow().clone()
+    }
+
+    /// Takes the rest after a finished plan round: while work runs, or until a time the reply
+    /// named, the plan rests from the list and work as the round left them, unless the reply says a
+    /// row can be worked now (`wait_minutes` 0).
+    pub fn set_plan_wait(&self, reply: Option<&str>, now_ms: i64) {
+        let minutes = reply.and_then(crate::goal::wait_minutes);
+        let work = self.running_plan_work();
+        let wait = if minutes == Some(0) || (minutes.is_none() && work.is_empty()) {
+            None
+        } else {
+            match crate::plan::PlanState::of(&self.todo_phases()) {
+                Ok(state) => Some(crate::plan::PlanWait {
+                    until_ms: minutes.map_or(i64::MAX, |minutes| {
+                        let ms = i64::try_from(minutes.saturating_mul(60_000)).unwrap_or(i64::MAX);
+                        now_ms.saturating_add(ms)
+                    }),
+                    mark: state.mark_with(&work),
+                }),
+                Err(error) => {
+                    eprintln!("frank: plan wait not taken, the list is not read: {error:#}");
+                    None
+                }
+            }
+        };
+        *self.plan_wait.borrow_mut() = wait;
+    }
+
+    /// A message or a job result has had its turn: the plan's rest is over.
+    pub fn end_plan_wait(&self) {
+        self.plan_wait.borrow_mut().take();
+    }
+
     /// Runs one round Frank starts on its own for an ask. The model reads `text` as a prompt; the
     /// session keeps it as an `ask-round` message the chat shows as `line`, never as a message the
     /// user typed.
@@ -3422,11 +3458,17 @@ impl Chat {
         &self,
         line: &str,
         text: &str,
+        plan: Option<crate::plan::RoundBlock>,
         cancel: &CancellationToken,
         on_event: &mut dyn FnMut(AgentEvent),
     ) -> Result<Option<CompactionFailed>> {
-        self.send_sourced(PromptSource::Ask, text, Vec::new(), Some(line), cancel, on_event)
-            .await
+        *self.plan_sending.borrow_mut() = plan;
+        let sent = self
+            .send_sourced(PromptSource::Ask, text, Vec::new(), Some(line), cancel, on_event)
+            .await;
+        // A send that failed before its turn leaves no block for a later one.
+        self.plan_sending.borrow_mut().take();
+        sent
     }
 
     async fn send_sourced(
@@ -4285,6 +4327,8 @@ impl Chat {
     ) -> Result<Option<CompactionFailed>> {
         let before = self.compact_if_needed(cancel, false, on_event).await;
         self.write_route_events();
+        let mut messages = messages;
+        self.note_plan_round(&mut messages)?;
         let mut armed = true;
         let mut mid_run = None;
         let mut messages = Some(messages);

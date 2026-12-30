@@ -477,6 +477,12 @@ pub struct Chat {
     /// folds the `asks` entries into closed and live asks, and a turn waiting for its settlement is
     /// read from this list, not from the stored records.
     asks: RefCell<Option<frank_session::session::ask::AskList>>,
+    /// The plan rows the last plan round's prompt left in context, and the block of the one now
+    /// being sent. Not saved: a chat loaded again is shown the whole list.
+    plan_shown: RefCell<Option<summary::PlanShown>>,
+    plan_sending: RefCell<Option<crate::plan::RoundBlock>>,
+    /// The rest the last plan round asked for. Not saved.
+    plan_wait: RefCell<Option<crate::plan::PlanWait>>,
     /// The settings a turn reads again at its start when a settings file changed. See `NextTurn`.
     next_turn: RefCell<NextTurn>,
     /// The caps the steering queue is held to, from `daemon.maxQueuedSteers` and

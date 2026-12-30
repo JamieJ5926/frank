@@ -13,7 +13,7 @@ use crate::{Message, UserMessageContent};
 pub const FENCE: &str = "```";
 
 /// The keys a hand-over block may name. A block whose first key is none of these is not one.
-const KEYS: [&str; 5] = ["done", "summary", "next_steps", "evidence", "blocked"];
+const KEYS: [&str; 6] = ["done", "summary", "next_steps", "evidence", "blocked", "wait_minutes"];
 
 /// The words a hand-over's one line quotes before it is cut.
 const LINE_WORDS: usize = 10;
@@ -53,6 +53,8 @@ struct RawHandoff {
     evidence: Option<String>,
     #[serde(default)]
     blocked: Option<String>,
+    #[serde(default)]
+    wait_minutes: Option<u64>,
 }
 
 /// A round's hand-over, read and checked. The text is trimmed; a blank `evidence` or `blocked` is absent.
@@ -63,6 +65,8 @@ pub struct Handover {
     pub next_steps: Vec<String>,
     pub evidence: Option<String>,
     pub blocked: Option<String>,
+    /// A plan round's: `0` says a row can be worked now, more is the minutes to a time it waits on.
+    pub wait_minutes: Option<u64>,
 }
 
 /// Reads the body of a hand-over block and checks it against the schema.
@@ -93,6 +97,7 @@ pub fn read(block: &str) -> Result<Handover, HandoffError> {
             .collect(),
         evidence: non_blank(raw.evidence),
         blocked: non_blank(raw.blocked),
+        wait_minutes: raw.wait_minutes,
     })
 }
 

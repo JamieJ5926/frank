@@ -68,6 +68,12 @@ pub fn parse_handoff(reply: &str) -> Result<GoalHandoff, HandoffError> {
     read(block).map(goal_handoff)
 }
 
+/// The `wait_minutes` of `reply`'s handoff: `0` says a row can be worked now.
+pub fn wait_minutes(reply: &str) -> Option<u64> {
+    let block = last_block(reply)?;
+    read(block).ok()?.wait_minutes
+}
+
 /// The session's record of a round's handoff, from the checked reader's.
 fn goal_handoff(handover: Handover) -> GoalHandoff {
     GoalHandoff {

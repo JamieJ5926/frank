@@ -39,6 +39,15 @@ fn refusal(branch: &[&SessionEntry], settings: &CompactionSettings, limits: &Com
     })
 }
 
+/// The plan rows the last plan round showed, and what tells whether the model still holds them.
+pub(super) struct PlanShown {
+    rows: crate::plan::PlanRows,
+    /// The round message's timestamp.
+    sent_at: u64,
+    /// The time of the newest summary when the round was sent.
+    compacted_at: Option<u64>,
+}
+
 /// The route one summary call runs on, cloned from the chat so that no borrow of it is held across
 /// the call's await: the current step's model and account, the hop, and the chain.
 struct SummaryRoute {
@@ -1085,6 +1094,56 @@ impl Chat {
     /// The time of the newest compaction entry on the branch, in milliseconds.
     fn latest_compaction_at(&self) -> Result<Option<u64>> {
         self.session.borrow().latest_compaction_millis()
+    }
+
+    /// The plan rows the model still holds: those of the last plan round, while its message is in
+    /// the live context and no summary has landed since. `None` after a load, a summary or a rewind.
+    pub fn plan_shown(&self) -> Option<crate::plan::PlanRows> {
+        let shown = self.plan_shown.borrow();
+        let shown = shown.as_ref()?;
+        let summary = match self.latest_compaction_at() {
+            Ok(summary) => summary,
+            Err(error) => {
+                eprintln!("frank: plan rows not trusted, the last summary is not read: {error:#}");
+                return None;
+            }
+        };
+        let held = summary == shown.compacted_at
+            && self.agent.state().messages.iter().any(|message| {
+                matches!(message, Message::Custom(custom)
+                    if custom.custom_type == frank_types::ASK_ROUND_TYPE && custom.timestamp == shown.sent_at)
+            });
+        held.then(|| shown.rows.clone())
+    }
+
+    /// Puts the whole list back into the round about to run when its changes-only block has lost
+    /// the list it builds on, then records what the model is shown.
+    pub(crate) fn note_plan_round(&self, messages: &mut [Message]) -> Result<()> {
+        let Some(block) = self.plan_sending.borrow_mut().take() else {
+            return Ok(());
+        };
+        let Some(round) = messages.iter_mut().find_map(|message| match message {
+            Message::Custom(custom) if custom.custom_type == frank_types::ASK_ROUND_TYPE => Some(custom),
+            _ => None,
+        }) else {
+            return Ok(());
+        };
+        if let Some(full) = &block.full
+            && self.plan_shown().is_none()
+            && let UserMessageContent::Text(text) = &mut round.content
+        {
+            *text = if text.contains(&block.text) {
+                text.replacen(&block.text, full, 1)
+            } else {
+                format!("{text}\n\n{full}")
+            };
+        }
+        *self.plan_shown.borrow_mut() = Some(PlanShown {
+            rows: block.rows,
+            sent_at: round.timestamp,
+            compacted_at: self.latest_compaction_at()?,
+        });
+        Ok(())
     }
 
     /// The id of the branch's newest entry, the marker an idle compaction records for the state it
