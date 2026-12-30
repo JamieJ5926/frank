@@ -339,16 +339,9 @@ pub async fn run(early: Option<frank_tui::terminal::EarlyRaw>) -> ExitCode {
     check_chat_tool_flags(&args, print_mode);
     crate::prewalk_args::check(&args, print_mode);
     check_goal_and_plan_yolo_flags(&args, print_mode, stdin.is_some());
-    let (messages, images) = if args.goal.is_none() && (print_mode || args.mode == Mode::Json) {
-        match assemble_print_messages(&args, stdin.as_deref()) {
-            Ok(assembled) => assembled,
-            Err(code) => return code,
-        }
-    } else {
-        (Vec::new(), Vec::new())
-    };
+    let assemble = args.goal.is_none() && (print_mode || args.mode == Mode::Json);
     let daemon: Arc<dyn DaemonPort> = Arc::new(CliDaemon);
-    let exit = Box::pin(run_local(&args, &messages, images, trust_override, &flags, &daemon, early)).await;
+    let exit = Box::pin(run_local(&args, stdin.as_deref(), assemble, trust_override, &flags, &daemon, early)).await;
     frank_proc::process_groups::kill_all();
     exit
 }
@@ -661,18 +654,12 @@ fn export_arm(export: &[PathBuf]) -> ExitCode {
 /// Assembles print turns: element 0 is the first message with `@file` args and piped stdin; each further positional is its own turn; blank turns are dropped. The images of the `@file` args ride with the first turn.
 fn assemble_print_messages(
     args: &Args,
+    setup: &Setup,
     stdin: Option<&str>,
 ) -> Result<(Vec<String>, Vec<frank_types::ImageContent>), ExitCode> {
     let mut candidates: Vec<String> = args.print.iter().filter(|print| !print.is_empty()).cloned().collect();
     candidates.extend(args.messages.iter().cloned());
     let (file_args, messages) = split_messages(&candidates);
-    let setup = match frank_runtime::runtime::setup::Setup::load(args.trust_override()) {
-        Ok(setup) => setup,
-        Err(error) => {
-            eprintln!("frank: {error:#}");
-            return Err(ExitCode::FAILURE);
-        }
-    };
     let read = setup.loaded.settings.get::<frank_settings::tool_tuning::ReadToolSettings>();
     let assembled = match frank_headless::run::assemble_message(
         messages.first().copied(),
@@ -695,8 +682,8 @@ fn assemble_print_messages(
 // The print and json runs run the chat here, inside a LocalSet.
 async fn run_local(
     args: &Args,
-    messages: &[String],
-    images: Vec<frank_types::ImageContent>,
+    stdin: Option<&str>,
+    assemble: bool,
     trust_override: Option<bool>,
     flags: &SessionFlags<'_>,
     daemon: &Arc<dyn DaemonPort>,
@@ -705,8 +692,8 @@ async fn run_local(
     tokio::task::LocalSet::new()
         .run_until(Box::pin(run_session(
             args,
-            messages,
-            images,
+            stdin,
+            assemble,
             trust_override,
             flags,
             daemon,
@@ -718,8 +705,8 @@ async fn run_local(
 /// Runs the chosen mode: the first SIGHUP/SIGINT/SIGTERM/SIGALRM cancels and waits for wind-down, a later one kills process groups at once; exit code is 128 plus the signal number.
 async fn run_session(
     args: &Args,
-    messages: &[String],
-    images: Vec<frank_types::ImageContent>,
+    stdin: Option<&str>,
+    assemble: bool,
     trust_override: Option<bool>,
     flags: &SessionFlags<'_>,
     daemon: &Arc<dyn DaemonPort>,
@@ -733,7 +720,7 @@ async fn run_session(
             return ExitCode::FAILURE;
         }
     };
-    let (argv_max_chars, plan_dial, plan_cost_model) = match Setup::load(trust_override) {
+    let (argv_max_chars, plan_dial, plan_cost_model, messages, images) = match Setup::load(trust_override) {
         Ok(setup) => {
             if args.verbose {
                 let daemon = setup.global_only.settings.get::<frank_settings::daemon::DaemonSettings>();
@@ -757,6 +744,14 @@ async fn run_session(
                 ));
             }
             let plan = setup.loaded.settings.get::<frank_settings::plan::PlanSettings>();
+            let (messages, images) = if assemble {
+                match assemble_print_messages(args, &setup, stdin) {
+                    Ok(assembled) => assembled,
+                    Err(code) => return code,
+                }
+            } else {
+                (Vec::new(), Vec::new())
+            };
             (
                 setup
                     .loaded
@@ -765,6 +760,8 @@ async fn run_session(
                     .exit_sender_argv_max_chars,
                 plan.dial.clone(),
                 plan.cost_model.clone(),
+                messages,
+                images,
             )
         }
         Err(error) => {
@@ -772,6 +769,7 @@ async fn run_session(
             return ExitCode::FAILURE;
         }
     };
+    let messages = messages.as_slice();
     let dial = args.dial.as_deref().unwrap_or(&plan_dial);
     let execution_model = match args.plan_yolo_into.as_deref() {
         Some(model) => Some(model.to_owned()),

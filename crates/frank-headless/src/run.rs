@@ -615,17 +615,34 @@ pub fn assemble_message(
             let lossy = String::from_utf8_lossy(&bytes);
             let text = lossy.strip_prefix('\u{feff}').unwrap_or(&lossy);
             let cut = frank_runtime::truncate::truncate_head(text, limits);
-            let note = if cut.truncated {
-                format!(
-                    "\n[Showing lines 1-{} of {} ({} limit). The rest is not shown; read the file for it.]",
-                    cut.output_lines,
-                    cut.total_lines,
-                    frank_runtime::truncate::format_size(limits.max_bytes)
+            let (content, note) = if cut.first_line_exceeds_limit {
+                // No whole line fits, so the start of the first line is shown, cut at a character boundary.
+                let first = text.split('\n').next().unwrap_or_default();
+                let mut end = limits.max_bytes.min(first.len());
+                while !first.is_char_boundary(end) {
+                    end -= 1;
+                }
+                (
+                    first[..end].to_owned(),
+                    format!(
+                        "\n[Showing the first {end} bytes of line 1 ({} limit). The rest is not shown; read the file for it.]",
+                        frank_runtime::truncate::format_size(limits.max_bytes)
+                    ),
+                )
+            } else if cut.truncated {
+                (
+                    cut.content,
+                    format!(
+                        "\n[Showing lines 1-{} of {} ({} limit). The rest is not shown; read the file for it.]",
+                        cut.output_lines,
+                        cut.total_lines,
+                        frank_runtime::truncate::format_size(limits.max_bytes)
+                    ),
                 )
             } else {
-                String::new()
+                (cut.content, String::new())
             };
-            parts.push(format!("<file name=\"{shown}\">\n{}{note}\n</file>", cut.content));
+            parts.push(format!("<file name=\"{shown}\">\n{content}{note}\n</file>"));
         }
     }
     parts.extend(message.filter(|text| !text.is_empty()).map(str::to_owned));

@@ -931,9 +931,9 @@ impl super::Ui<'_> {
             self.prefs.tools,
         );
         let sent = attached.text;
+        let message = Message::from_images(&text, images.clone());
         let mut images = images;
         images.extend(attached.images);
-        let message = Message::from_images(&text, images.clone());
         if kind != BusyEnter::FollowUp {
             self.state.steer_sent = Some(message);
             self.state.steer_job = Some(chat.begin_steer(&sent, images, kind == BusyEnter::Force));
@@ -960,9 +960,9 @@ impl super::Ui<'_> {
             self.prefs.tools,
         );
         let sent = attached.text;
+        let kept = images.clone();
         let mut images = images;
         images.extend(attached.images);
-        let kept = images.clone();
         let queued = match kind {
             BusyEnter::Steer | BusyEnter::Force => chat
                 .steer_images(&sent, images, kind == BusyEnter::Force)
