@@ -27,6 +27,20 @@ pub(in crate) async fn run(
     keys: &mut mpsc::UnboundedReceiver<Event>,
 ) -> Result<Next> {
     let cwd = std::env::current_dir()?;
+    match git(&cwd, &["rev-parse", "--is-inside-work-tree"]).await {
+        Ok(output) if output.status.success() => {}
+        Ok(_) => {
+            ui.state
+                .push_error("Not in a git repository: /commit works only inside one".to_owned());
+            ui.sync_model_view(chat);
+            return Ok(Next::Idle);
+        }
+        Err(error) => {
+            ui.state.push_error(format!("{error:#}"));
+            ui.sync_model_view(chat);
+            return Ok(Next::Idle);
+        }
+    }
     let status = match git(&cwd, &["--no-optional-locks", "status", "--porcelain=v1"]).await {
         Ok(output) if output.status.success() => {
             String::from_utf8_lossy(&output.stdout).into_owned()
