@@ -166,7 +166,7 @@ The verifier follows this section when the brief names a commit or a build of Fr
 
 ### Method
 
-1. Identity first, quoted; wrong build/file/deploy voids the check. Frank checkout commit: `<verify-kit> claim <sha>`; its line says if installed build holds it (squash-landed: the landed commit). Non-commit artifact: `claim: not checked, artifact is <identity>`.
+1. Identity first, quoted; wrong build/file/deploy voids the check. Frank checkout commit: `<verify-kit> claim <sha>`; its line says if installed build holds it (squash-landed: the landed commit). With VERIFY_KIT_BIN naming a receipted reused pair for `<sha>` (its `asked-sha` is `<sha>`, see Scratch kit), `claim <sha>` answers `yes` from that pair's receipts: line 1 `claim <sha> in build <built sha>: yes`, line 2 names the built-from commit. That pair is the head's artifact, not a build of another commit. Non-commit artifact: `claim: not checked, artifact is <identity>`.
    - Tools-only (`git diff --name-only origin/main...<sha>`: no `crates/`, `assets/`, `Cargo.toml`, `Cargo.lock`): artifact is parent's checkout if `git rev-parse HEAD` is `<sha>`; never make one (lane guard refuses `git worktree add`, `git archive`, `git merge-base`). First line `claim: not checked, tools-only diff at <sha>` with file list; run done-when there.
    - `no` on an unlanded head never BLOCKS or stops done-when: run it on brief's build/checkout of that head, give PASS/FAIL; first line `claim: not installed, verified on <path> at <sha>`. BLOCKED only if brief names neither, or unit landed and installed build still says `no` (name the claim; root re-spawns after install).
 2. Scratch. State-writing runs get own scratch config/home, never user's live setup: run the pair as `HOME=<scratch>/home <pair>/frank ...`. `frank config show` gives writable root (other writes denied). No sandbox `ps`: use `pgrep`. `gate.scratchRoot` empty: create nothing, report missing root, never BLOCK for it; use read-only tools and verify kit (own scratch). Plan no file elsewhere. Scratch files are evidence.
@@ -207,6 +207,7 @@ Never close on unrun check.
 Landed unit NAME installed? Run project instructions' landed-unit check from repo root; quote its line (exit 0 yes, 1 no, 2 no landing row).
 
 Scratch daemon, held lane, chat: from unit's checkout run `verify-kit.sh up NAME [--scripted] [--settings 'key=value'] [--lanes N]` (`--lanes` needs `--scripted`; unshipped project tool: if absent, stop, BLOCKED naming it). Use the export line it prints. Leave VERIFY_KIT_ROOT unset (elsewhere than gate.scratchRoot: Operation not permitted).
+- With VERIFY_KIT_BIN naming a receipted reused pair for head `<sha>` (its `asked-sha` is `<sha>`, its `full-sha` another commit), `up NAME --scripted` runs that directory as the pair of `<sha>`: `pair.path` names it, its `seed_settings.py` seeds the kit, up prints `<sha>`'s 8-char sha, and it builds nothing. Any other VERIFY_KIT_BIN keeps the cache pair of the build it names, as before.
 - Held lane N runs until `verify-kit.sh release NAME N`.
 - `verify-kit.sh tmux NAME`: persistent chat; refuses scratch dir inside checkout. Never bare `tmux`, another socket, or `kill-server` on a socket not `verify-NAME`.
 - `verify-kit.sh send NAME KEYS [PATTERN]` types KEYS, polls every 0.25 s and returns the current pane when PATTERN (ERE) appears or the screen has been unchanged for 1 s (30 s cap); check the returned pane for what you expect, never treat exit 0 alone as a match. `verify-kit.sh wait NAME LANE...` waits for lanes. Never sleep or poll after keys or lane starts.
@@ -245,7 +246,7 @@ PASS needs all items WIRED after wiring (item 1's `[n/a] 1` case excepted); else
 
 No done or PASS until report has each line as `[x] <line number>: <evidence>` or `[n/a] <line number>: <reason>`. Unticked: `[ ] <line number>: <what is missing>`, unit FAIL or BLOCKED, never PASS. Copy list, in order:
 1. Identity: artifact identity quoted; report line 1 is the `claim` line verbatim.
-2. Installed: `[x] 2: claim <sha> in build <build>: yes` if daemon's build holds head. `[x] 2: claim <sha> in build <build>: no, verified on <path> at <sha>, not the installed build` if unlanded and brief names tested build. `[n/a] 2`: tools-only diff checked in worktree at head. `[ ] 2`, BLOCKED: only step 1's BLOCKED cases.
+2. Installed: `[x] 2: claim <sha> in build <build>: yes` if daemon's build holds head, or the receipted reuse line for the head (its built-from commit named). `[x] 2: claim <sha> in build <build>: no, verified on <path> at <sha>, not the installed build` if unlanded and brief names tested build. `[n/a] 2`: tools-only diff checked in worktree at head. `[ ] 2`, BLOCKED: only step 1's BLOCKED cases.
 3. Done-when: every line run on brief's surface, quoted as Report says.
 4. Neighbouring case: the one neighbouring case ran, or `[n/a]` why not cheap.
 5. Wired: all five Wired check items `[x]` with command (item 1's `[n/a] 1` case excepted), else FAIL.
