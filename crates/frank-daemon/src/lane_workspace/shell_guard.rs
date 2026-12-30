@@ -55,7 +55,9 @@ use super::{GitError, common_git_dir};
 ///   checkouts and other lanes' worktrees resolve outside those roots. `cwd` is the directory the
 ///   call starts in, `None` when the call's git could read another repository. Any other git
 ///   line is judged as below.
-/// - A literal `git` word is judged wherever it stands, unless the whole line is [`inert`]: with
+/// - A `git` word is judged as the first git word of its segment ([`git_word_at`]), except that a
+///   program which only prints ([`only_prints`]) or is [`ARGUMENT_ONLY`] has its git words read as
+///   arguments, on a line with no pipe, input redirect or substitution. Unless the whole line is [`inert`]: with
 ///   quoted text and simple expansions [`masked`] as the shell uses them, every character is in
 ///   the small allowlist [`is_inert_char`] or is an expansion's `$`, and every command is a
 ///   literal data-only program.
@@ -86,9 +88,7 @@ pub fn shell_refusal(
     let plain = plain_command(command);
     // The word without the backslash of a line continuation glued to it: `git\<newline>` is git.
     let word = |token: &str| unquoted(token.strip_suffix('\\').unwrap_or(token));
-    let names_git = |token: &&str| {
-        last_part(token.trim_matches(['"', '\''])) == "git" || last_part(&word(token)) == "git"
-    };
+    let names_git = |token: &&str| is_git_word(token);
     // What all the git ops of this command may still read and write out.
     let mut left = MAX_WRITTEN;
     // Each looked for once, however many assignments ask.
@@ -186,7 +186,7 @@ pub fn shell_refusal(
                 }
             }
         }
-        let mut git_at = tokens.iter().position(names_git);
+        let mut git_at = git_word_at(command, segment, &tokens);
         let mut unreadable = None;
         // A `$` command word is judged before any literal `git` behind it, so a trailing `git`
         // argument does not divert the judgement to that word as if it were the command.
@@ -715,6 +715,37 @@ fn last_part(word: &str) -> &str {
 
 fn assignment(token: &str) -> Option<(&str, &str)> {
     token.split_once('=').filter(|(name, _)| is_name(name))
+}
+
+/// The programs whose words are only data to them, so a `git` word among them is an argument and
+/// runs no git. Every other program keeps the first git word of its segment as the git command, so a
+/// wrapper, keyword or option that [`command_index`] does not skip still gets judged.
+const ARGUMENT_ONLY: &[&str] = &["apt-get", "frank", "gh"];
+
+/// The index of the git word a segment is judged by: the first git word, unless the command word is
+/// one of [`DATA_ONLY`] or [`ARGUMENT_ONLY`], whose git words are arguments (`printf 'git \u{2026}'`,
+/// `frank kb map git guard`).
+fn git_word_at(command: &str, segment: &str, tokens: &[&str]) -> Option<usize> {
+    let words = shell_words(segment);
+    // A pipe, a substitution or a backtick can hand the text to a program that runs it, so the line
+    // is judged as before.
+    let handed_on = command.contains(['|', '`', '<']) || command.contains("$(");
+    let argument_only = !handed_on
+        && command_index(&words).is_some_and(|at| {
+            let name = last_part(&words[at].text);
+            only_prints(&words[at..]) || ARGUMENT_ONLY.contains(&name)
+        });
+    if argument_only {
+        None
+    } else {
+        tokens.iter().position(|token| is_git_word(token))
+    }
+}
+
+/// Whether one token of a segment is the word `git`, quoted or not.
+fn is_git_word(token: &str) -> bool {
+    last_part(token.trim_matches(['"', '\''])) == "git"
+        || last_part(&unquoted(token.strip_suffix('\\').unwrap_or(token))) == "git"
 }
 
 /// The index of the command word: the first token that is neither an assignment nor a wrapper.
