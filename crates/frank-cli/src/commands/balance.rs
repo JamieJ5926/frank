@@ -500,10 +500,11 @@ fn place_pool(args: &PlaceArgs, setup: &Setup, request: &PlaceRequest) -> Result
         };
         // The bash pid that holds the reservation, from BUILD_CLAIM_PID (an older frank ignores it).
         if let Some(pid) = std::env::var("BUILD_CLAIM_PID").ok().and_then(|pid| pid.parse::<u32>().ok()) {
-            let path = slot_dir.join(format!("place/{pid}"));
+            let place_dir = slot_dir.join("place");
+            let path = place_dir.join(pid.to_string());
             match picked_remote {
                 Some(host) => {
-                    let _ = fs::create_dir_all(path.parent().expect("place path has a parent"));
+                    let _ = fs::create_dir_all(&place_dir);
                     let _ = fs::write(&path, format!("{host}\n"));
                 }
                 None => {

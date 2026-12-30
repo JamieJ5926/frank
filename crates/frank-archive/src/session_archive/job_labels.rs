@@ -152,24 +152,26 @@ const MIXED: &str = "mixed";
 const ROUND_MS: i64 = 2_000;
 
 /// `<sha>..HEAD`, `<sha>^..<head>` and their three-dot forms, as a reviewer's brief names what to read.
-static RANGE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b([0-9a-f]{7,40}(?:\^|~[0-9]*)?)(\.\.\.?)(HEAD|[0-9a-f]{7,40})\b").expect("static pattern is valid")
-});
+static RANGE: LazyLock<Result<Regex, regex::Error>> =
+    LazyLock::new(|| Regex::new(r"\b([0-9a-f]{7,40}(?:\^|~[0-9]*)?)(\.\.\.?)(HEAD|[0-9a-f]{7,40})\b"));
 /// `base <sha>` and `against <sha>`, with a word or a colon between.
-static BASE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:base|against)\b[^\n0-9a-f]{0,24}?\b([0-9a-f]{7,40})\b").expect("static pattern is valid")
-});
-static SHOW: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\bgit show (?:--\S+ )*(HEAD|[0-9a-f]{7,40})\b").expect("static pattern is valid"));
+static BASE: LazyLock<Result<Regex, regex::Error>> =
+    LazyLock::new(|| Regex::new(r"(?i)\b(?:base|against)\b[^\n0-9a-f]{0,24}?\b([0-9a-f]{7,40})\b"));
+static SHOW: LazyLock<Result<Regex, regex::Error>> =
+    LazyLock::new(|| Regex::new(r"\bgit show (?:--\S+ )*(HEAD|[0-9a-f]{7,40})\b"));
 /// The last line of `git diff --stat`.
-static CHANGED: LazyLock<Regex> = LazyLock::new(|| {
+static CHANGED: LazyLock<Result<Regex, regex::Error>> = LazyLock::new(|| {
     Regex::new(r"\b([0-9]+) files? changed(?:, ([0-9]+) insertions?\(\+\))?(?:, ([0-9]+) deletions?\(-\))?")
-        .expect("static pattern is valid")
 });
 /// One line of `git diff --numstat`; a binary file has no counts.
-static NUMSTAT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?m)^([0-9]+|-)\t([0-9]+|-)\t\S").expect("static pattern is valid"));
-static LANE_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\blane-[0-9]+\b").expect("static pattern is valid"));
+static NUMSTAT: LazyLock<Result<Regex, regex::Error>> =
+    LazyLock::new(|| Regex::new(r"(?m)^([0-9]+|-)\t([0-9]+|-)\t\S"));
+static LANE_ID: LazyLock<Result<Regex, regex::Error>> = LazyLock::new(|| Regex::new(r"\blane-[0-9]+\b"));
+
+/// The compiled static pattern, or the reason it could not be compiled.
+fn pattern(compiled: &LazyLock<Result<Regex, regex::Error>>) -> Result<&Regex, &'static str> {
+    (&**compiled).as_ref().map_err(|_| "invalid_pattern")
+}
 
 /// What labelling a job reads besides the archive.
 pub struct LabelInputs<'a> {
@@ -1158,8 +1160,9 @@ impl Diff {
 
 /// The sum of the numstat lines in `text`: `None` when there are none, `Err` when one is a binary file's.
 fn numstat_of(text: &str) -> Option<Result<Diff, &'static str>> {
+    let Ok(numstat) = pattern(&NUMSTAT) else { return Some(Err("invalid_pattern")) };
     let mut sum: Option<Diff> = None;
-    for line in NUMSTAT.captures_iter(text) {
+    for line in numstat.captures_iter(text) {
         let (Ok(added), Ok(removed)) = (line[1].parse::<i64>(), line[2].parse::<i64>()) else {
             return Some(Err("binary_diff"));
         };
@@ -1238,11 +1241,13 @@ fn reviewed_diff(
         }
     }
     if let Some((repo, head)) = &held {
-        let range = RANGE
+        let range_re = pattern(&RANGE)?;
+        let base_re = pattern(&BASE)?;
+        let range = range_re
             .captures_iter(brief)
             .find(|found| is_head(&found[3]))
             .map(|found| format!("{}{}{head}", &found[1], &found[2]))
-            .or_else(|| BASE.captures_iter(brief).find(|found| !is_head(&found[1])).map(|found| format!("{}...{head}", &found[1])));
+            .or_else(|| base_re.captures_iter(brief).find(|found| !is_head(&found[1])).map(|found| format!("{}...{head}", &found[1])));
         if let Some(range) = range {
             match diff_of(repo, &range) {
                 Ok(diff) => return Ok(bounded(repo, head, diff).unwrap_or((diff, "range in brief"))),
@@ -1250,7 +1255,7 @@ fn reviewed_diff(
             }
         }
     }
-    if let Some(diff) = counted_by_reviewer(&review.transcript) {
+    if let Some(diff) = counted_by_reviewer(&review.transcript)? {
         return Ok((diff, "reviewer's own count"));
     }
     let Some((repo, head)) = &held else { return Err(reason) };
@@ -1263,7 +1268,7 @@ fn reviewed_diff(
     });
     let (range, basis) = if from_trunk {
         (range_from_trunk(repo, trunk, review.started_ms, head), "told to compare with main")
-    } else if SHOW.captures_iter(brief).any(|found| is_head(&found[1])) {
+    } else if pattern(&SHOW)?.captures_iter(brief).any(|found| is_head(&found[1])) {
         (Some(format!("{head}^..{head}")), "told to look at one commit")
     } else {
         return Err(reason);
@@ -1273,26 +1278,33 @@ fn reviewed_diff(
 
 /// The size a reviewer's own `git diff --stat` or `--numstat` printed. `None` when it printed none, or several that
 /// differ, since nothing says which one is the change it judged.
-fn counted_by_reviewer(transcript: &str) -> Option<Diff> {
-    let counts = read_own(transcript, |own| {
+fn counted_by_reviewer(transcript: &str) -> Result<Option<Diff>, &'static str> {
+    let Some(counts) = read_own(transcript, |own| -> Result<BTreeSet<Diff>, &'static str> {
         let mut counts = BTreeSet::new();
         for entry in own {
             let SessionEntry::Message(entry) = entry else { continue };
             let Message::ToolResult(result) = &entry.message else { continue };
             for block in &result.content {
                 let UserContent::Text(block) = block else { continue };
-                for line in CHANGED.captures_iter(&block.text) {
+                for line in pattern(&CHANGED)?.captures_iter(&block.text) {
                     let count = |at: usize| line.get(at).and_then(|found| found.as_str().parse().ok()).unwrap_or(0);
                     counts.insert(Diff { files: count(1), added: count(2), removed: count(3) });
                 }
-                if let Some(Ok(diff)) = numstat_of(&block.text) {
-                    counts.insert(diff);
+                match numstat_of(&block.text) {
+                    Some(Ok(diff)) => {
+                        counts.insert(diff);
+                    }
+                    Some(Err("invalid_pattern")) => return Err("invalid_pattern"),
+                    Some(Err(_)) | None => {}
                 }
             }
         }
-        counts
-    })?;
-    if counts.len() == 1 { counts.first().copied() } else { None }
+        Ok(counts)
+    }) else {
+        return Ok(None);
+    };
+    let counts = counts?;
+    if counts.len() == 1 { Ok(counts.first().copied()) } else { Ok(None) }
 }
 
 /// The tokens and list price of one lane's calls.
@@ -1455,11 +1467,11 @@ fn findings_of(
 }
 
 /// The lane that diagnosed the job's problem: the one diagnose lane under it or named in its brief. Several name none.
-fn diagnosis_of(conn: &Connection, tree: &[TreeLane], brief: &str) -> rusqlite::Result<Option<String>> {
+fn diagnosis_of(conn: &Connection, tree: &[TreeLane], brief: &str) -> anyhow::Result<Option<String>> {
     let diagnoses = |seat: Option<&str>| seat == Some(DIAGNOSE_SEAT);
     let mut found: BTreeSet<String> =
         tree[1..].iter().filter(|lane| diagnoses(lane.seat.as_deref())).map(|lane| lane.lane.clone()).collect();
-    for named in LANE_ID.find_iter(brief).map(|named| named.as_str()) {
+    for named in pattern(&LANE_ID).map_err(|why| anyhow::anyhow!(why))?.find_iter(brief).map(|named| named.as_str()) {
         let seat: Option<Option<String>> = conn
             .prepare_cached("SELECT seat FROM lane_runs WHERE lane = ?1")?
             .query_row(params![named], |row| row.get(0))
