@@ -527,6 +527,26 @@ pub fn write_gate(
     })
 }
 
+/// Whether `path`, already resolved through links, lies under a temp root (`/tmp`, `/private/tmp`)
+/// below its first folder and not in a reserved temp name: a folder a lane made under the temp
+/// folder. The read-only lane's git allowance uses the same roots as the temp scratch write scope.
+pub fn under_temp_folder(path: &Path) -> bool {
+    frank_tool_trait::temp_scope::TEMP_ROOTS.iter().any(|root| {
+        let Ok(root) = Path::new(root).canonicalize() else {
+            return false;
+        };
+        path.strip_prefix(&root).ok().is_some_and(|rest| {
+            matches!(
+                rest.components().next(),
+                Some(std::path::Component::Normal(name))
+                    if !frank_tool_trait::temp_scope::RESERVED_TEMP_NAMES
+                        .iter()
+                        .any(|reserved| std::ffi::OsStr::new(reserved) == name)
+            )
+        })
+    })
+}
+
 /// The shared temp folders as approval roots, so a scoped seat's direct `write` to temp scratch is
 /// not held by project-mode approval any more than its shell redirect to the same path is.
 fn temp_scratch_roots() -> Vec<PathBuf> {

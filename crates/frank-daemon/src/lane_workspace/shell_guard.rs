@@ -13,6 +13,7 @@ use super::shell_scan::{
     first_operand_at, line_reads_only, plain_words, reads_only, shell_words,
     substituted_command_at, unquoted, writes_or_runs,
 };
+use super::shell_git;
 use super::{GitError, common_git_dir};
 
 /// The refusal a read-only lane's shell answers a command line with, before it runs.
@@ -47,10 +48,13 @@ use super::{GitError, common_git_dir};
 ///   with `-`, is the value of an [`XARGS_VALUE_OPTIONS`] option, or is one of [`RUNNERS`], which
 ///   run a later word. In `xargs rg git` the `git` is rg's word, so that line is judged as any
 ///   other.
-/// - A `git init` or `git clone` whose target is `$FRANK_SCRATCH/<name>`, in the lane's scratch
-///   folder (`FRANK_SCRATCH`), is allowed when it is the only command of its line: see
-///   [`scratch_repo_segment`]. `cwd` is the directory the call starts in, `None` when the call's
-///   git could read another repository. Any other git line is judged as below.
+/// - Any git command whose repository really lies in the lane's own scratch folder (the lane's
+///   `tmp`, `FRANK_SCRATCH`) or in a folder under a temp root is allowed, decided by the resolved
+///   path of the git directory, its common dir, any linked worktree and the work tree: see
+///   [`super::shell_git::git_allowed`]. A push to a remote is always refused, and the project's
+///   checkouts and other lanes' worktrees resolve outside those roots. `cwd` is the directory the
+///   call starts in, `None` when the call's git could read another repository. Any other git
+///   line is judged as below.
 /// - A literal `git` word is judged wherever it stands, unless the whole line is [`inert`]: with
 ///   quoted text and simple expansions [`masked`] as the shell uses them, every character is in
 ///   the small allowlist [`is_inert_char`] or is an expansion's `$`, and every command is a
@@ -68,9 +72,15 @@ use super::{GitError, common_git_dir};
 /// - A variable that says what such a setting says ([`GIT_ENVIRONMENT`]) is refused where the
 ///   line assigns it ([`sets_git_environment`]) and shows git: when a command [`may_run_git`],
 ///   only a later one for an `export`.
-pub fn shell_refusal(command: &str, cwd: Option<&Path>, scratch: Option<&Path>) -> Option<String> {
+pub fn shell_refusal(
+    command: &str,
+    cwd: Option<&Path>,
+    scratch: Option<&Path>,
+    own: Option<&Path>,
+) -> Option<String> {
+    let own = own.or(cwd);
     let segments = command_segments(command);
-    let scratch_repo = scratch_repo_segment(command, &segments, cwd, scratch);
+    let mut current_dir = cwd.map(Path::to_path_buf);
     // The one test before the forms of `PRINTING_OPS` and of a lookup, which any other line is
     // refused without.
     let plain = plain_command(command);
@@ -92,9 +102,19 @@ pub fn shell_refusal(command: &str, cwd: Option<&Path>, scratch: Option<&Path>) 
                 (command.contains("<<") || command.contains('|')) && self::names_git(command)
             })
     };
+    let mut line = shell_git::Line::new();
+    // A grouped or substituted part of the line has its own directory scope: with one present no
+    // segment keeps an earlier segment's directory or the folder it noted.
+    let scope_boundary = shell_git::has_scope_boundary(command);
     for (index, segment) in segments.iter().enumerate() {
-        // The `git init` or `git clone` in the lane's scratch folder, as `scratch_repo_segment` reads it.
-        if scratch_repo == Some(index) {
+        if scope_boundary && index > 0 {
+            current_dir = cwd.map(Path::to_path_buf);
+            line = shell_git::Line::new();
+        }
+        // A segment's directory (from a preceding `cd`) and an allowed git command in the lane's
+        // own scratch repository are read before the word-based rules below.
+        shell_git::track_cwd(segment, &mut current_dir, scratch, own, &mut line);
+        if shell_git::git_allowed(segment, &current_dir, scratch, own, &mut line) {
             continue;
         }
         let tokens: Vec<&str> = segment.split_whitespace().collect();
@@ -254,138 +274,6 @@ pub fn shell_refusal(command: &str, cwd: Option<&Path>, scratch: Option<&Path>) 
     None
 }
 
-/// The options a `git init` may take in a read-only lane's scratch folder. Any other option is
-/// refused, so none that names a path, a config value or a program is reachable here.
-const INIT_OPTIONS: &[&str] = &["-q", "--quiet", "--bare"];
-
-/// The options a `git clone` may take in a read-only lane's scratch folder. `--upload-pack`, `-c`,
-/// `--template` and `--separate-git-dir` name a program, a config value or another path, so they are
-/// refused.
-const CLONE_OPTIONS: &[&str] = &[
-    "-q",
-    "--quiet",
-    "-n",
-    "--no-checkout",
-    "--bare",
-    "--single-branch",
-    "--no-single-branch",
-];
-
-/// Whether `command` is one `git init` or one `git clone` whose target is a folder in `scratch`, the
-/// lane's scratch folder (`FRANK_SCRATCH`), so a read-only lane may run it. Returns the index of that
-/// segment in `segments`, which is then the line's only one.
-///
-/// The line must be that git command alone: one segment, so no `cd`, no other command and no chaining;
-/// no `;`, `|`, `&`, `(`, `)`, backtick, `<`, `>`, newline or carriage return; and no blank or control
-/// character other than space and tab. `cwd` is the directory the call starts in. It is `None` when the
-/// call's git could read another repository (a remote call, or a `GIT_*` variable in its environment),
-/// and then nothing is allowed. The target is absolute, so the directory itself does not change where
-/// the repository lands. The scratch folder and the lane folder it sits in (its parent) must each be a
-/// real folder, not a symlink. Anything not certain is `None`, so its git op is refused as before.
-fn scratch_repo_segment(
-    command: &str,
-    segments: &[String],
-    cwd: Option<&Path>,
-    scratch: Option<&Path>,
-) -> Option<usize> {
-    let scratch = scratch?;
-    // Without a directory the call's git may read another repository, so nothing is allowed.
-    if cwd.is_none()
-        || !plain_command(command)
-        || command.contains([';', '|', '&', '(', ')', '`', '<', '>', '\n', '\r'])
-        || command
-            .contains(|c: char| (c.is_whitespace() || c.is_control()) && !matches!(c, ' ' | '\t'))
-    {
-        return None;
-    }
-    // A symlink's own metadata is not a directory's. The lane folder is checked too: a link that
-    // replaces it would lead the scratch folder outside the lane, and the scratch folder's own
-    // metadata does not show that.
-    let real_dir = |path: &Path| path.symlink_metadata().is_ok_and(|meta| meta.is_dir());
-    if !real_dir(scratch) || !scratch.parent().is_some_and(real_dir) {
-        return None;
-    }
-    let [segment] = segments else {
-        return None;
-    };
-    creates_in_scratch(segment, scratch).then_some(0)
-}
-
-/// Whether `segment` is a `git init` or a `git clone` whose words are certain and whose target is free
-/// in `scratch`. `init` takes only [`INIT_OPTIONS`] and one target, which must be absent or an empty
-/// folder ([`is_free_for_init`]). `clone` takes only [`CLONE_OPTIONS`], then one source and the target,
-/// which must be absent ([`is_absent`]). The source is one plain word. A `clone` with one operand is refused, as git would name its
-/// directory itself. The op is the word right after `git`, so `git -C <dir>` and any other option
-/// before it are refused.
-fn creates_in_scratch(segment: &str, scratch: &Path) -> bool {
-    let words: Vec<&str> = segment.split_whitespace().collect();
-    let (op, options) = match words.as_slice() {
-        ["git", "init", ..] => ("init", INIT_OPTIONS),
-        ["git", "clone", ..] => ("clone", CLONE_OPTIONS),
-        _ => return false,
-    };
-    let mut positional = Vec::new();
-    for word in &words[2..] {
-        if !word.starts_with('-') {
-            positional.push(*word);
-        } else if !options.contains(word) {
-            return false;
-        }
-    }
-    match (op, positional.as_slice()) {
-        ("init", [dir]) => {
-            scratch_target(dir, scratch).is_some_and(|target| is_free_for_init(&target))
-        }
-        ("clone", [source, dir]) => {
-            plain_word(source).is_some()
-                && scratch_target(dir, scratch).is_some_and(|target| is_absent(&target))
-        }
-        _ => false,
-    }
-}
-
-/// The path `word` names when it is `$FRANK_SCRATCH/<name>`, bare or quoted as a whole: a folder
-/// directly in `scratch`. `<name>` is one [`plain_word`] with no `/` and not `.` or `..`, so
-/// `$FRANK_SCRATCH//x` (an absolute path to `Path::join`), a trailing slash, a second part and `..`
-/// are all `None`. Any other word is `None` too.
-fn scratch_target(word: &str, scratch: &Path) -> Option<PathBuf> {
-    let text = word
-        .strip_prefix('"')
-        .and_then(|rest| rest.strip_suffix('"'))
-        .unwrap_or(word);
-    let name = plain_word(text.strip_prefix("$FRANK_SCRATCH/")?)?;
-    (!name.contains('/') && !matches!(name, "." | "..")).then(|| scratch.join(name))
-}
-
-/// `text` when the shell takes it as written: not empty, not an option, and with no quote, blank,
-/// glob, brace, `~` or `$` in it. Anything else is not certain.
-fn plain_word(text: &str) -> Option<&str> {
-    let plain = !text.is_empty()
-        && !text.starts_with('-')
-        && !text.contains(|c: char| c.is_whitespace() || "$`*?[]{}~\\\"'".contains(c));
-    plain.then_some(text)
-}
-
-/// Whether nothing at all is at `path`, not even a link to nothing.
-fn is_absent(path: &Path) -> bool {
-    matches!(
-        path.symlink_metadata(),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound
-    )
-}
-
-/// Whether `git init` may take `path`: nothing is at it, or it is a folder with no entries. A link is
-/// never a folder here, even one to an empty folder, and a dangling link is present. Any entry at all,
-/// a `.git` of any kind included, refuses it, so an init never reinitializes a repository or lands
-/// among files.
-fn is_free_for_init(path: &Path) -> bool {
-    is_absent(path)
-        || (path.symlink_metadata().is_ok_and(|meta| meta.is_dir())
-            && path
-                .read_dir()
-                .is_ok_and(|mut entries| entries.next().is_none()))
-}
-
 /// The refusal for `program`, a `$` command word of `segment` that [`certain_program`] cannot name.
 fn unreadable_refusal(program: &str, segment: &str) -> String {
     format!(
@@ -435,7 +323,7 @@ const SETTING_REFUSED: &str = "a git setting that can run a program is refused";
 /// whatever its case, or is `core.pager` with `cat` or nothing. `value_read` says that the value
 /// on the line is certainly the one git gets: `--config-env` names a variable there instead, and
 /// program text loses its quoting.
-fn harmless_setting(setting: &str, value_read: bool) -> bool {
+pub(super) fn harmless_setting(setting: &str, value_read: bool) -> bool {
     let (name, value) = match setting.split_once('=') {
         Some((name, value)) => (name, Some(value)),
         None => (setting, None),

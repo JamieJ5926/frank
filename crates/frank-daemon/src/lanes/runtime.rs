@@ -282,8 +282,12 @@ pub(super) fn shell_refuse(
         let seat = seat.to_owned();
         Rc::new(move |command: &str, cwd: Option<&Path>| {
             if !write
-                && let Some(refusal) =
-                    crate::lane_workspace::shell_refusal(command, cwd, scratch.as_deref())
+                && let Some(refusal) = crate::lane_workspace::shell_refusal(
+                    command,
+                    cwd,
+                    scratch.as_deref(),
+                    own_worktree.as_deref(),
+                )
             {
                 return Some(refusal);
             }

@@ -18,6 +18,7 @@ mod lane_roots;
 pub(crate) mod retire;
 mod settle;
 mod stash;
+mod shell_git;
 mod shell_guard;
 mod shell_scan;
 mod unsaved;
