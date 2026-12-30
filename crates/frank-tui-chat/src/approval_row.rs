@@ -11,7 +11,9 @@ use ratatui::{
 
 use crate::chat::Look;
 use frank_fmt::text::fill;
-use frank_tui::utils::{normalize_terminal_output, truncate_middle_plain, visible_width};
+use frank_tui::utils::{
+    normalize_terminal_output, truncate_middle_plain, visible_width, wrap_text_with_ansi,
+};
 
 /// Columns of indent before an argument row.
 const BODY_INDENT: &str = "  ";
@@ -171,10 +173,12 @@ pub struct ApprovalRow<'a> {
 
 impl ApprovalRow<'_> {
     /// The row's lines at `width` columns and at most `max_rows` rows: the title on one line with
-    /// the asker and the queue count, the arguments one line each (the first
-    /// `Look::approval_max_rows` of them and the room left by the window, with the omitted count on
-    /// the hint line), and the key hint on one line. Each line is cut in its middle to `width`, so
-    /// the title and the hint stay in view in a short window. Below two rows only the title is drawn.
+    /// the asker and the queue count, the arguments, and the key hint on one line. An argument
+    /// longer than the width wraps at word boundaries onto further rows. The gate's reason, the
+    /// last argument, takes its rows first and shows whole while the window has room for it; the
+    /// rows before it are cut to the room left, with the omitted count on the hint line. The title
+    /// and the hint are cut in their middle to `width`, so both stay in view in a short window.
+    /// Below two rows only the title is drawn.
     pub fn lines(&self, width: usize, max_rows: usize, look: &Look) -> Vec<Line<'static>> {
         if max_rows == 0 {
             return Vec::new();
@@ -211,48 +215,41 @@ impl ApprovalRow<'_> {
         }
 
         let body_width = width.saturating_sub(BODY_INDENT.len()).max(1);
-        let rows: Vec<String> = self
+        // Each argument as its rows, wrapped at word boundaries.
+        let groups: Vec<Vec<String>> = self
             .body
             .iter()
-            .flat_map(|line| {
+            .map(|line| {
                 show_controls(line)
                     .split('\n')
-                    .map(|row| {
-                        format!(
-                            "{BODY_INDENT}{}",
-                            truncate_middle_plain(row, body_width, CUT)
-                        )
-                    })
-                    .collect::<Vec<_>>()
+                    .flat_map(|row| wrap_text_with_ansi(row, body_width))
+                    .map(|part| format!("{BODY_INDENT}{part}"))
+                    .collect()
             })
             .collect();
         // The title and the hint take two rows of the budget; the arguments get the rest, up to the
         // theme's limit.
         let body_budget = look.theme.approval_max_rows.min(max_rows.saturating_sub(2));
         let body_style = fg(look.theme.body);
-        let total = rows.len();
+        let total: usize = groups.iter().map(Vec::len).sum();
         let more_text = |count: usize| fill(&look.theme.approval_more, &[("count", &count.to_string())]);
-        let mut omitted = 0;
-        if body_budget == 0 {
-            // Only the title and the hint fit; the count of rows left out rides on the hint line.
-            omitted = total;
-        } else if total <= body_budget {
-            lines.extend(rows.into_iter().map(|row| Line::styled(row, body_style)));
-        } else if body_budget == 1 {
-            lines.push(Line::styled(
-                format!("{BODY_INDENT}{}", more_text(total)),
-                fg(look.theme.tool_more),
-            ));
-        } else {
-            // The folder and the command come first, so in a short window the first rows stay and the
-            // count of rows left out rides on the hint line rather than taking a body slot.
-            lines.extend(
-                rows.into_iter()
-                    .take(body_budget)
-                    .map(|row| Line::styled(row, body_style)),
-            );
-            omitted = total - body_budget;
-        }
+        // The last argument is the gate's reason. Its rows take the budget first, so a long command
+        // never pushes the reason off the card; the rows before it keep the first of what is left,
+        // and the count of rows left out rides on the hint line rather than taking a body slot.
+        let (front, reason): (Vec<String>, Vec<String>) = match groups.split_last() {
+            Some((last, rest)) => (rest.concat(), last.clone()),
+            None => (Vec::new(), Vec::new()),
+        };
+        let reason_shown = reason.len().min(body_budget);
+        let front_shown = front.len().min(body_budget - reason_shown);
+        let omitted = total - front_shown - reason_shown;
+        lines.extend(
+            front
+                .into_iter()
+                .take(front_shown)
+                .chain(reason.into_iter().take(reason_shown))
+                .map(|row| Line::styled(row, body_style)),
+        );
 
         let template = if self.draft {
             &look.theme.approval_draft_hint
