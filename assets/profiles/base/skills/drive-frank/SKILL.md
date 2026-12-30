@@ -28,16 +28,11 @@ ROW=$(frank lane spawn --task "TASK TEXT" --role SEAT --write --json)
 ```
 A write lane in a git repo gets its own worktree and branch `frank/lane/<id>`. `--shared` keeps a write lane in the spawn directory with no worktree, for a report that goes under a gitignored directory. `--machine NAME` starts the lane on a `[machines]` peer from the committed HEAD, and a dirty tree is refused (`dirty_tree`). Without `--write` the lane is read-only.
 
-c. Wait. Poll in a loop, because a driver's bash tool kills a long wait. Always pass `--timeout`:
+c. Wait. Each bash call returns at about 50 s (it takes one last snapshot after the deadline), so no single call holds a long wait. Always pass `--timeout`, and run this one call:
 ```
-while true; do
-  frank lane wait "$ID" --timeout 50 --json >"${TMPDIR:-/tmp}/$ID-wait.json" 2>"${TMPDIR:-/tmp}/$ID-wait.err"
-  rc=$?
-  [ "$rc" -eq 124 ] || break
-done
-echo "exit=$rc"
+frank lane wait "$ID" --timeout 50 --json >"${TMPDIR:-/tmp}/$ID-wait.json" 2>"${TMPDIR:-/tmp}/$ID-wait.err"; echo "exit=$?"
 ```
-Exit 0 completed, 1 failed or budget, 2 cancelled, 3 unknown lane, 69 no daemon, 124 keep polling. Without `--timeout` the wait is unbounded, so do not omit it.
+Exit 0 completed, 1 failed or budget, 2 cancelled, 3 unknown lane, 69 no daemon, 124 still running: make the same call again as a new bash call. Without `--timeout` the wait is unbounded, so do not omit it.
 
 d. Read the result:
 ```
