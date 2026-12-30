@@ -224,6 +224,18 @@ pub(super) fn seed_script(row: &Machine, plan: &UpdatePlan<'_>) -> String {
     )
 }
 
+/// The seed step when the peer already runs this build and the build that would refresh `<workDir>/wt/update` was
+/// skipped: the installed generation (or flat bin dir) carries this build's assets, so `frank init --seed-from` reads
+/// them there, not from the shared holder worktree `<workDir>/wt/update`, which another build may have reset or the
+/// disk pass removed. The call is the one `install.sh --seed-only` ends with.
+pub(super) fn seed_installed_script(row: &Machine, plan: &UpdatePlan<'_>) -> String {
+    format!(
+        "BIN={bin}\nASSETS=\"$BIN/assets\"\n[ ! -e \"$BIN/.frank-install/current\" ] || ASSETS=\"$BIN/.frank-install/current/assets\"\n{init}",
+        bin = remote_dir(remote_bin_dir(row, plan)),
+        init = frank_command(row, plan, "init --seed-from \"$ASSETS\" --installed-seed"),
+    )
+}
+
 /// The `frank host backup` command the sender runs on the peer before the seed. It prints the folder it made.
 pub(super) fn backup_script(row: &Machine, plan: &UpdatePlan<'_>) -> String {
     frank_command(row, plan, "host backup")

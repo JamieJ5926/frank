@@ -64,7 +64,7 @@ use send_programs::{send_programs, send_ready};
 use status_json::{BalanceJson, DiskJson, MachineJson, StatusJson};
 use update_plan::{
     backup_script, build_args, frank_command, init_source_script, install_script, print_dry_run,
-    push_ssh_command, seed_script, start_script,
+    push_ssh_command, seed_installed_script, seed_script, start_script,
 };
 
 /// What `frank host status` and `frank daemon status` print: the pid, the build, the uptime, the
@@ -806,6 +806,24 @@ impl<'a> UpdatePlan<'a> {
     }
 }
 
+/// The peer's daemon answer and installed `frank --version` line when the peer already runs `plan.sha`: its daemon
+/// answers `daemon status` on this build on a socket, and the installed `frank` in the row's bin dir prints this
+/// commit from `--version`. `None` when either differs, is unreadable or does not answer: the update builds or sends
+/// programs and installs as before.
+fn already_running(
+    row: &Machine,
+    plan: &UpdatePlan<'_>,
+) -> Option<((String, String, Option<u64>), String)> {
+    let answer = peer_daemon(row, plan).ok().flatten()?;
+    if answer.0 != plan.sha || answer.1.is_empty() {
+        return None;
+    }
+    let version = run_remote(row, plan, &frank_command(row, plan, "--version"), None).ok()?;
+    let version = version.trim().to_owned();
+    let sha = version.rsplit_once('(').and_then(|(_, rest)| rest.strip_suffix(')'))?;
+    (sha == plan.sha).then_some((answer, version))
+}
+
 /// Update one machine: build the detached commit, install it, back up the peer's agent folder, seed it, send
 /// the agent folder, then reload the daemon the peer runs when it answers another build, or start one otherwise.
 /// With `after_land` the peer's `update.install` policy is read before the install and a held peer gets none:
@@ -818,6 +836,8 @@ impl<'a> UpdatePlan<'a> {
 /// for until it answers this build, then the build and socket it runs are read back. The result's first line
 /// is the build; each line the peer's agent folder and checkout reports follows, prefixed with the machine's
 /// name.
+/// A peer whose installed frank and answering daemon both already report this build skips the build or send and the
+/// install, so a repeat update only checks the checkout and sends the agent folder.
 fn update_machine(
     row: &Machine,
     plan: &UpdatePlan<'_>,
@@ -826,16 +846,26 @@ fn update_machine(
     after_land: Option<&Located>,
 ) -> Result<String, String> {
     let settings = &setup.global_only.settings;
-    // The build, or the send of this Mac's installed programs when the peer can take them, comes first: it takes
-    // minutes, and a daemon still starting when the update began has finished by the time the daemon is read below.
-    if send_ready(row, plan) {
-        send_programs(row, plan)?;
-    } else {
-        ship_and_build(row, plan, settings)?;
+    // A peer that already runs this build (its installed frank and answering daemon both report plan.sha) needs no
+    // build or program send and no install: the build would compile this same commit, and a second install of the
+    // same binaries only wakes the binary watcher. The backup, seed, agent folder, checkout and readiness check below
+    // still run, so a repeat update changes nothing and says so.
+    let already = already_running(row, plan);
+    if already.is_none() {
+        // The build, or the send of this Mac's installed programs when the peer can take them, comes first: it takes
+        // minutes, and a daemon still starting when the update began has finished by the time the daemon is read below.
+        if send_ready(row, plan) {
+            send_programs(row, plan)?;
+        } else {
+            ship_and_build(row, plan, settings)?;
+        }
     }
     // The peer's checkout fast-forwards to this commit on receive, so it is sent before the peer changes.
     let (source, commit) = push_build_commit(row, plan)?;
-    let mut answering = peer_daemon(row, plan)?;
+    let mut answering = match &already {
+        Some((answer, _)) => Some(answer.clone()),
+        None => peer_daemon(row, plan)?,
+    };
     if answering.is_none() {
         // One retry: a daemon still starting when the update began may answer after `ready_poll`.
         std::thread::sleep(plan.ready_poll);
@@ -872,12 +902,14 @@ fn update_machine(
         };
         due && policy_hold.is_none()
     });
-    let build = match held {
+    let build = match (&already, held) {
+        // The peer already runs this build: nothing was built or installed, and its installed frank names the build.
+        (Some((_, version)), _) => version.clone(),
         // The daemon already runs this build: a second install of it would only wake the watcher.
-        Some(_) => run_remote(row, plan, &frank_command(row, plan, "--version"), None)?
+        (None, Some(_)) => run_remote(row, plan, &frank_command(row, plan, "--version"), None)?
             .trim()
             .to_owned(),
-        None => install_built(row, plan)?,
+        (None, None) => install_built(row, plan)?,
     };
     // The backup is taken before the seed, which rewrites the peer's agent folder, so it holds what the peer had.
     let backup_dir = run_remote(row, plan, &backup_script(row, plan), None)?;
@@ -893,7 +925,13 @@ fn update_machine(
     }
     // The peer's agent directory gets the seed of the peer build and `frank init` runs there, so the
     // shipped seats are in place. `update` refuses an empty update.installScript before any peer is touched.
-    run_remote(row, plan, &seed_script(row, plan), None)?;
+    // With the build skipped (`already`), the shared holder worktree `<workDir>/wt/update` was not refreshed to this
+    // commit and may be gone or hold another build, so the seed reads the installed generation's own assets instead.
+    let seed = match &already {
+        Some(_) => seed_installed_script(row, plan),
+        None => seed_script(row, plan),
+    };
+    run_remote(row, plan, &seed, None)?;
     let agent = send_agent_folder(row, plan, outgoing, backup_folder.trim(), &source, &commit)?;
     // The reload execs at the daemon's own pid, so the service manager that runs it keeps the daemon,
     // and the exec hands its lanes to the new image. Nothing stops the daemon here. It is not forced:
