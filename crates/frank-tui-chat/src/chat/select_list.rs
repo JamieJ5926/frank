@@ -151,37 +151,30 @@ impl SelectList {
         self.step(true);
     }
 
-    /// Moves up to `rows` selectable rows in one direction, stopping at the last selectable row
-    /// instead of wrapping. The cursor stays put when no row is selectable.
+    /// Moves the selection up to `rows` drawn rows in one direction, stopping at the first or last
+    /// selectable row instead of wrapping. Header rows count toward `rows`; the cursor lands on the
+    /// nearest selectable row in that direction.
     pub fn move_page(&mut self, forward: bool, rows: usize) {
-        for _ in 0..rows {
-            if !self.step_bounded(forward) {
-                return;
-            }
-        }
-    }
-
-    /// Moves to the next selectable row in one direction without wrapping, passing over rows with
-    /// an empty value. Returns whether the cursor moved.
-    fn step_bounded(&mut self, forward: bool) -> bool {
         let len = self.filtered.len();
-        let mut position = self.selected;
-        loop {
-            let next = if forward {
-                match position.checked_add(1) {
-                    Some(next) if next < len => next,
-                    _ => return false,
-                }
-            } else {
-                match position.checked_sub(1) {
-                    Some(next) => next,
-                    None => return false,
-                }
-            };
-            position = next;
-            if self.is_selectable(position) {
+        if rows == 0 || self.selected >= len {
+            return;
+        }
+        if forward {
+            let target = self.selected.saturating_add(rows).min(len - 1);
+            let landing = (target..len)
+                .find(|&position| self.is_selectable(position))
+                .or_else(|| (0..target).rev().find(|&position| self.is_selectable(position)));
+            if let Some(position) = landing {
                 self.selected = position;
-                return true;
+            }
+        } else {
+            let target = self.selected.saturating_sub(rows);
+            let landing = (0..=target)
+                .rev()
+                .find(|&position| self.is_selectable(position))
+                .or_else(|| (target..len).find(|&position| self.is_selectable(position)));
+            if let Some(position) = landing {
+                self.selected = position;
             }
         }
     }
@@ -481,9 +474,15 @@ fn row(content: &Row<'_>, column: &Column<'_>, look: &Look) -> Line<'static> {
     if (description.is_some() || mid.is_some()) && width >= look.theme.select_description_threshold
     {
         let reserve = look.theme.select_description_min_width + look.theme.select_gap;
-        let effective = primary
-            .min(width.saturating_sub(prefix_width + 4 + reserve))
-            .max(1);
+        let leaves_room = width.saturating_sub(prefix_width + primary + 2)
+            > look.theme.select_description_min_width;
+        let effective = if leaves_room {
+            primary
+        } else {
+            primary
+                .min(width.saturating_sub(prefix_width + 4 + reserve))
+                .max(1)
+        };
         let max_primary = effective.saturating_sub(look.theme.select_gap).max(1);
         let name = cut(label, max_primary, ellipsis);
         let spacing = " ".repeat(effective.saturating_sub(visible_width(&name)).max(1));
