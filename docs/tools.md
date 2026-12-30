@@ -356,7 +356,9 @@ with no match it says `No matches found in the part searched`. Settings: `tools.
 and the tool limits in `[tools]` of `assets/config/app.toml`. When a search has a match and some paths could not be read, the result says how many and names the first three; with no match, those errors fail the call unless the read limit or the walk deadline stopped the search.
 A call whose `path` names only regular files starts at once and takes no slot; it keeps the read limit, the walk
 deadline and cancellation. Any other call, with a directory or no `path`, takes one of the `tools.walkConcurrency`
-(default 2) slots that every `find` and `grep` of the process shares, and waits while none is free. The result of a
+(default 2) slots that every `find` and `grep` of the process shares, and waits while none is free. While more
+slots are free the search uses them as helper threads that read walked files ahead (a file over 256 KiB is read
+by the search itself); it still searches the files in walk order with the same matches, read limit and deadline. The result of a
 call that waited records the wait in milliseconds as `details.walkWaitMs`, as `find`'s does. A search still running `tools.walkDeadlineSecs` (default 30) after it
 starts, across all of its `path` entries, stops, returns the matches found so far and appends
 `Walk deadline tools.walkDeadlineSecs (<n> s) reached, so results are partial. Narrow the path or glob`;

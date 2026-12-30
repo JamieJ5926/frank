@@ -13,6 +13,8 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 
 use anyhow::{Context, Result, anyhow, bail};
 use frank_tool_trait::types::{AgentTool, AgentToolResult, BoxFuture, ToolUpdate};
@@ -20,7 +22,7 @@ use frank_types::{JsonObject, Tool};
 use grep_regex::{RegexMatcher, RegexMatcherBuilder};
 use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkContext, SinkMatch};
 use ignore::WalkBuilder;
-use ignore::overrides::OverrideBuilder;
+use ignore::overrides::{Override, OverrideBuilder};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
@@ -51,6 +53,12 @@ static OVERSIZE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// The size grep-searcher's line buffer starts at. A searcher limited to this never grows, so it
 /// carries no buffer size from one file to the next.
 const SEARCHER_BUFFER_BYTES: usize = 64 * 1024;
+
+/// Files a read-ahead helper is given in one job, so one wakeup answers several files.
+const PREFETCH_BATCH: usize = 8;
+
+/// The largest file a helper reads ahead; a larger file is read by the search itself, through its budget.
+const PREFETCH_MAX_BYTES: usize = 256 * 1024;
 
 /// The most unreadable paths a result names.
 const UNREADABLE_NAMED: usize = 3;
@@ -263,11 +271,14 @@ impl GrepTool {
 }
 
 impl GrepCore {
+    /// `helpers` are the extra walk slots a walking search reads ahead with; a search that names only
+    /// files takes none.
     fn search(
         &self,
         args: &JsonObject,
         roots: &Roots,
         cancel: &CancellationToken,
+        helpers: Vec<tokio::sync::OwnedSemaphorePermit>,
     ) -> Result<AgentToolResult> {
         let pattern = args
             .get("pattern")
@@ -347,55 +358,24 @@ impl GrepCore {
             },
         };
         // How many of the roots were searched to their end: the found roots first, then the text.
-        let mut searched_roots = 0;
-        for root in &roots.found {
-            if scan.page.is_full() || scan.budget.cut {
-                break;
+        // The helpers read walked files ahead of the walk, and are told to stop when it ends.
+        let stop = &AtomicBool::new(false);
+        let mut searched_roots = std::thread::scope(|threads| {
+            let mut readers = Vec::with_capacity(helpers.len());
+            for permit in helpers {
+                let (jobs_tx, jobs_rx) = mpsc::channel();
+                let (results_tx, results_rx) = mpsc::channel();
+                let (recycle_tx, recycle_rx) = mpsc::channel();
+                threads
+                    .spawn(move || prefetch_worker(permit, jobs_rx, results_tx, recycle_rx, stop));
+                readers.push((jobs_tx, results_rx, recycle_tx));
             }
-            if crate::env::holds(self.index.as_ref(), &root.path) {
-                bail!(
-                    "`{}` is the session index database; grep does not search it",
-                    root.path.display()
-                );
-            }
-            let mut walk = WalkBuilder::new(&root.path);
-            walk.hidden(false)
-                .add_custom_ignore_filename(".rgignore")
-                .sort_by_file_name(|a, b| a.cmp(b));
-            gitignore.apply(&mut walk, &root.path);
-            let refused = crate::env::walk_holds(self.index.as_ref());
-            walk.filter_entry(move |entry| !refused(crate::env::walk_entry(entry)));
-            if let Some(overrides) = &overrides {
-                walk.overrides(overrides.clone());
-            }
-            for entry in walk.build() {
-                if cancel.is_cancelled() {
-                    bail!(self.aborted.clone());
-                }
-                if scan.budget.expire() {
-                    break;
-                }
-                let entry = match entry {
-                    Ok(entry) => entry,
-                    Err(error) => {
-                        scan.errors
-                            .push((error_path(&error).map(Path::to_path_buf), error.to_string()));
-                        continue;
-                    }
-                };
-                if !entry.file_type().is_some_and(|kind| kind.is_file()) {
-                    continue;
-                }
-                let display = self.entry_display(roots, root, entry.path());
-                scan.file(entry.path(), entry.depth() == 0, display)?;
-                if scan.page.is_full() || scan.budget.cut {
-                    break;
-                }
-            }
-            if !scan.page.is_full() && !scan.budget.cut {
-                searched_roots += 1;
-            }
-        }
+            let searched =
+                self.walk_found(&mut scan, roots, gitignore, overrides.as_ref(), &readers);
+            // Set however the walk ended, so a helper skips the files still queued to it.
+            stop.store(true, Ordering::Relaxed);
+            searched
+        })?;
         for text in &roots.text {
             if scan.page.is_full() || scan.budget.cut {
                 break;
@@ -524,6 +504,156 @@ impl GrepCore {
             result.details.get_or_insert_with(|| json!({}))["highlight"] = json!(pattern);
         }
         Ok(result)
+    }
+
+    /// Walks the found roots in order and searches each file the walk yields, in walk order. Files go
+    /// to the helpers in chunks of `PREFETCH_BATCH`, so a helper reads them while the search is still on
+    /// the files before them; with no helper, the search reads each file itself. Returns how many roots
+    /// were searched to their end.
+    fn walk_found(
+        &self,
+        scan: &mut Scan<'_>,
+        roots: &Roots,
+        gitignore: GitIgnore,
+        overrides: Option<&Override>,
+        readers: &[Helper],
+    ) -> Result<usize> {
+        // Without a helper, one item is pulled and consumed at a time, so files open one by one.
+        let window = if readers.is_empty() {
+            1
+        } else {
+            (readers.len() + 1) * PREFETCH_BATCH
+        };
+        let mut searched_roots = 0;
+        for root in &roots.found {
+            if scan.page.is_full() || scan.budget.cut {
+                break;
+            }
+            if crate::env::holds(self.index.as_ref(), &root.path) {
+                bail!(
+                    "`{}` is the session index database; grep does not search it",
+                    root.path.display()
+                );
+            }
+            let mut walk = WalkBuilder::new(&root.path);
+            walk.hidden(false)
+                .add_custom_ignore_filename(".rgignore")
+                .sort_by_file_name(|a, b| a.cmp(b));
+            gitignore.apply(&mut walk, &root.path);
+            let refused = crate::env::walk_holds(self.index.as_ref());
+            walk.filter_entry(move |entry| !refused(crate::env::walk_entry(entry)));
+            if let Some(overrides) = overrides {
+                walk.overrides(overrides.clone());
+            }
+            let mut walked = walk.build().fuse();
+            let mut pending: VecDeque<Walked> = VecDeque::new();
+            // The chunk being filled and the number of the next chunk to send; chunk `c` goes to
+            // helper `c % readers.len()`.
+            let mut open_chunk: Vec<PathBuf> = Vec::new();
+            let mut next_chunk = 0;
+            // The answers to the chunk last received, with that chunk's number.
+            let mut loaded: (usize, Vec<Prefetched>) = (usize::MAX, Vec::new());
+            loop {
+                // Pulls walk entries until `window` are pending, batching each file into its chunk.
+                let mut exhausted = false;
+                while pending.len() < window {
+                    let Some(entry) = walked.next() else {
+                        exhausted = true;
+                        break;
+                    };
+                    let item = match entry {
+                        Ok(entry) if entry.file_type().is_some_and(|kind| kind.is_file()) => {
+                            let path = entry.path().to_path_buf();
+                            let named = entry.depth() == 0;
+                            let display = self.entry_display(roots, root, entry.path());
+                            if readers.is_empty() {
+                                Walked::File {
+                                    chunk: 0,
+                                    slot: 0,
+                                    path,
+                                    named,
+                                    display,
+                                }
+                            } else {
+                                let chunk = next_chunk;
+                                let slot = open_chunk.len();
+                                open_chunk.push(path.clone());
+                                if open_chunk.len() == PREFETCH_BATCH {
+                                    send_chunk(readers, &mut next_chunk, &mut open_chunk);
+                                }
+                                Walked::File {
+                                    chunk,
+                                    slot,
+                                    path,
+                                    named,
+                                    display,
+                                }
+                            }
+                        }
+                        Ok(_) => Walked::Other,
+                        Err(error) => Walked::Error(error),
+                    };
+                    pending.push_back(item);
+                }
+                // The walk's last files go out as a short chunk. A file is consumed only once its
+                // chunk has gone out, so an open chunk goes out before the search waits on its files.
+                let front_open = match pending.front() {
+                    Some(Walked::File { chunk, .. }) => *chunk == next_chunk,
+                    _ => false,
+                };
+                if !open_chunk.is_empty() && (exhausted || front_open) {
+                    send_chunk(readers, &mut next_chunk, &mut open_chunk);
+                }
+                let Some(item) = pending.pop_front() else {
+                    break;
+                };
+                if scan.cancel.is_cancelled() {
+                    bail!(self.aborted.clone());
+                }
+                if scan.budget.expire() {
+                    break;
+                }
+                match item {
+                    Walked::Other => {}
+                    Walked::Error(error) => {
+                        scan.errors
+                            .push((error_path(&error).map(Path::to_path_buf), error.to_string()));
+                    }
+                    Walked::File {
+                        chunk,
+                        slot,
+                        path,
+                        named,
+                        display,
+                    } => {
+                        let prefetched = if readers.is_empty() {
+                            Prefetched::Skip
+                        } else {
+                            if loaded.0 != chunk {
+                                let (_, results, _) = &readers[chunk % readers.len()];
+                                let answers = results
+                                    .recv()
+                                    .expect("a read-ahead helper answers every chunk sent to it");
+                                loaded = (chunk, answers);
+                            }
+                            std::mem::replace(&mut loaded.1[slot], Prefetched::Skip)
+                        };
+                        scan.file_prefetched(&path, named, display, &prefetched)?;
+                        if let Some(buf) = prefetched.into_buffer() {
+                            // Only a helper's read has a buffer, so `readers` is not empty here.
+                            let _ = readers[chunk % readers.len()].2.send(buf);
+                        }
+                        if scan.page.is_full() || scan.budget.cut {
+                            break;
+                        }
+                    }
+                }
+            }
+            if !scan.page.is_full() && !scan.budget.cut {
+                searched_roots += 1;
+            }
+        }
+        Ok(searched_roots)
     }
 
     /// The `count` and `filesWithMatches` output: each file's matching-line count and the total, or
@@ -982,19 +1112,20 @@ impl GrepTool {
         if files_only {
             return self
                 .on_blocking(args, cancel, move |core, args, cancel| {
-                    core.search(args, &roots, cancel)
+                    core.search(args, &roots, cancel, Vec::new())
                 })
                 .await;
         }
         let Some(slot) = self.core.walk_limit.acquire(cancel).await else {
             bail!(self.core.aborted.clone())
         };
+        let helpers = self.core.walk_limit.helper_permits();
         let permit = slot.permit;
         let mut result = self
             .on_blocking(args, cancel, move |core, args, cancel| {
                 // Held by the thread: a cancelled call leaves the slot taken until the search ends.
                 let _permit = permit;
-                core.search(args, &roots, cancel)
+                core.search(args, &roots, cancel, helpers)
             })
             .await?;
         record_wait(&mut result, slot.waited);
@@ -1250,10 +1381,17 @@ struct Scan<'a> {
 }
 
 impl Scan<'_> {
-    /// Searches one file on disk. `named` when a root names it: a file handed over by name converts
+    /// Searches one walked file from the bytes a helper read ahead, or reads it itself when it did not
+    /// (see [`Prefetched::reader`]). `named` when a root names it: a file handed over by name converts
     /// a binary rather than quitting, as a walk does not.
-    fn file(&mut self, path: &Path, named: bool, display: String) -> Result<()> {
-        self.source(path, named, Some(display), || File::open(path))
+    fn file_prefetched(
+        &mut self,
+        path: &Path,
+        named: bool,
+        display: String,
+        prefetched: &Prefetched,
+    ) -> Result<()> {
+        self.source(path, named, Some(display), || prefetched.reader(path))
     }
 
     /// Searches the text an address read, under the address its results show.
@@ -1407,6 +1545,207 @@ impl Scan<'_> {
         }
         Ok(())
     }
+}
+
+/// A read-ahead helper as the search holds it: the batches sent to it, the answers it gives and the
+/// buffers the search hands back to it.
+type Helper = (
+    Sender<Vec<PathBuf>>,
+    Receiver<Vec<Prefetched>>,
+    Sender<Vec<u8>>,
+);
+
+/// A walk entry the search has pulled but not yet consumed, in walk order.
+enum Walked {
+    /// A file, with the chunk its helper answers in and its slot there.
+    File {
+        chunk: usize,
+        slot: usize,
+        path: PathBuf,
+        named: bool,
+        display: String,
+    },
+    /// An entry that is not a file: nothing to search.
+    Other,
+    /// A walk error, recorded when the search reaches it.
+    Error(ignore::Error),
+}
+
+/// What a helper read of a walked file: the bytes up to `PREFETCH_MAX_BYTES`, or why it could not be
+/// read. The search replays it in place of reading the file itself.
+enum Prefetched {
+    /// The whole file.
+    Whole(Vec<u8>),
+    /// A file over `PREFETCH_MAX_BYTES`, which the search reads itself through its budget.
+    Skip,
+    /// The file could not be opened.
+    Failed {
+        kind: io::ErrorKind,
+        message: String,
+    },
+    /// The bytes read before a read error, which ends the file.
+    Partial {
+        bytes: Vec<u8>,
+        kind: io::ErrorKind,
+        message: String,
+    },
+}
+
+impl Prefetched {
+    /// The reader the search takes the file from, for each time it is searched: the bytes replayed
+    /// from the start, then the error the read ended with; or the file itself, read as the search
+    /// always read it.
+    fn reader<'a>(&'a self, path: &Path) -> io::Result<PrefetchedReader<'a>> {
+        match self {
+            Self::Whole(bytes) => Ok(PrefetchedReader::Bytes {
+                data: bytes.as_slice(),
+                pos: 0,
+                error: None,
+            }),
+            Self::Partial {
+                bytes,
+                kind,
+                message,
+            } => Ok(PrefetchedReader::Bytes {
+                data: bytes.as_slice(),
+                pos: 0,
+                error: Some((*kind, message.clone())),
+            }),
+            Self::Skip => Ok(PrefetchedReader::File(File::open(path)?)),
+            Self::Failed { kind, message } => Err(io::Error::new(*kind, message.clone())),
+        }
+    }
+
+    /// The buffer the read left its bytes in, which the search hands back to a helper to reuse.
+    fn into_buffer(self) -> Option<Vec<u8>> {
+        match self {
+            Self::Whole(bytes) | Self::Partial { bytes, .. } => Some(bytes),
+            Self::Skip | Self::Failed { .. } => None,
+        }
+    }
+}
+
+/// The reader a search takes a walked file from: the bytes a helper read ahead, then the error that
+/// read ended with, or the file itself.
+enum PrefetchedReader<'a> {
+    Bytes {
+        data: &'a [u8],
+        pos: usize,
+        error: Option<(io::ErrorKind, String)>,
+    },
+    File(File),
+}
+
+impl Read for PrefetchedReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::File(file) => file.read(buf),
+            Self::Bytes { data, pos, error } => {
+                let rest = &data[*pos..];
+                if rest.is_empty() {
+                    return match error.take() {
+                        Some((kind, message)) => Err(io::Error::new(kind, message)),
+                        None => Ok(0),
+                    };
+                }
+                let len = rest.len().min(buf.len());
+                buf[..len].copy_from_slice(&rest[..len]);
+                *pos += len;
+                Ok(len)
+            }
+        }
+    }
+}
+
+/// Reads `path` up to `PREFETCH_MAX_BYTES` into `buf` (cleared first). Returns the outcome and,
+/// when the buffer was not taken into it, the buffer to reuse.
+fn prefetch_into(path: &Path, mut buf: Vec<u8>) -> (Prefetched, Option<Vec<u8>>) {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) => {
+            let failed = Prefetched::Failed {
+                kind: error.kind(),
+                message: error.to_string(),
+            };
+            return (failed, Some(buf));
+        }
+    };
+    // A file over the limit is skipped by its size, so none of its bytes are read here.
+    if file
+        .metadata()
+        .is_ok_and(|meta| meta.len() > PREFETCH_MAX_BYTES as u64)
+    {
+        return (Prefetched::Skip, Some(buf));
+    }
+    buf.clear();
+    // One byte past the limit tells a file over it from one that fits.
+    let read = file
+        .take(PREFETCH_MAX_BYTES as u64 + 1)
+        .read_to_end(&mut buf);
+    if buf.len() > PREFETCH_MAX_BYTES {
+        // A buffer grown past four limits is freed, not kept for reuse.
+        let keep = if buf.capacity() > 4 * PREFETCH_MAX_BYTES {
+            Vec::new()
+        } else {
+            buf
+        };
+        return (Prefetched::Skip, Some(keep));
+    }
+    match read {
+        Ok(_) => (Prefetched::Whole(buf), None),
+        Err(error) => (
+            Prefetched::Partial {
+                bytes: buf,
+                kind: error.kind(),
+                message: error.to_string(),
+            },
+            None,
+        ),
+    }
+}
+
+/// Reads the batches sent to it, in the order sent, and answers each with one outcome per file.
+/// `_permit` is the helper's walk slot, held until the helper ends. `recycle` returns the buffers
+/// the search is done with. Once `stop` is set, a batch still queued is skipped unread.
+fn prefetch_worker(
+    _permit: tokio::sync::OwnedSemaphorePermit,
+    jobs: Receiver<Vec<PathBuf>>,
+    results: Sender<Vec<Prefetched>>,
+    recycle: Receiver<Vec<u8>>,
+    stop: &AtomicBool,
+) {
+    let mut spare: Vec<Vec<u8>> = Vec::new();
+    for batch in jobs {
+        spare.extend(recycle.try_iter());
+        if stop.load(Ordering::Relaxed) {
+            continue;
+        }
+        let mut out = Vec::with_capacity(batch.len());
+        let mut stopped = false;
+        for path in &batch {
+            if stop.load(Ordering::Relaxed) {
+                stopped = true;
+                break;
+            }
+            let (prefetched, unused) = prefetch_into(path, spare.pop().unwrap_or_default());
+            out.push(prefetched);
+            if let Some(buf) = unused {
+                spare.push(buf);
+            }
+        }
+        if !stopped && results.send(out).is_err() {
+            break;
+        }
+    }
+}
+
+/// Sends the open chunk, `open`, as one job to the helper that reads chunk `next`, then moves on to
+/// the next chunk.
+fn send_chunk(readers: &[Helper], next: &mut usize, open: &mut Vec<PathBuf>) {
+    let (jobs, _, _) = &readers[*next % readers.len()];
+    jobs.send(std::mem::take(open))
+        .expect("a read-ahead helper runs until the walk ends");
+    *next += 1;
 }
 
 /// The error that ends a file the walk deadline cut.

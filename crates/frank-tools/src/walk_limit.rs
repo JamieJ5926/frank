@@ -66,6 +66,22 @@ impl WalkLimit {
         }
     }
 
+    /// Extra permits for helper threads of the walk that already holds its slot: one per free
+    /// walk slot beyond its own, up to this process's walk concurrency. They come from the same
+    /// semaphore as the walk's own slot, so helper threads never take the process past the
+    /// `tools.walkConcurrency` bound. A helper thread drops its permit when it ends.
+    pub(crate) fn helper_permits(self) -> Vec<OwnedSemaphorePermit> {
+        let walks = walks(self.concurrency);
+        let mut held = Vec::new();
+        for _ in 1..self.concurrency.get() {
+            match Arc::clone(walks).try_acquire_owned() {
+                Ok(permit) => held.push(permit),
+                Err(_) => break,
+            }
+        }
+        held
+    }
+
     /// The deadline of a walk that starts now.
     pub(crate) fn deadline(self) -> Deadline {
         Deadline(Instant::now().checked_add(Duration::from_secs(self.deadline_secs.get())))
