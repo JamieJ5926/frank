@@ -13,7 +13,7 @@
 #   rust_worktree_root, worktree_root, rolling_base, land_lock_root,
 #   land_cache_root, land_pending_root, land_lock_reap_script,
 #   land_cleanup_script, frank_target_reap_script, frank_bin_dir,
-#   poteto_playbooks_dir, frank_orch_review_store, land_pause_file,
+#   frank_orch_review_store, land_pause_file,
 #   landing_inbox_store.
 # The machine-identity keys `local_device_name`, `gate_hosts` and
 # `exclusive_host` are answered from the one device table

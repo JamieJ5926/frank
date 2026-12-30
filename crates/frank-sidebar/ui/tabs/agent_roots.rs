@@ -67,12 +67,12 @@ fn is_quick_worker(seat: &str) -> bool {
     )
 }
 
-/// Maps a seat name (for example `frank-poteto-agent-deep-native` or `⟨f·pot⟩`)
+/// Maps a seat name (for example `frank-reviewer-native` or `⟨f·pot⟩`)
 /// to its role family.
 fn role_family(seat: &str) -> RoleFamily {
     let name = base_seat_name(seat);
     let lower = name.to_lowercase();
-    if lower == "lead" || lower.contains("poteto-agent-deep") || lower.contains("deep") {
+    if lower == "lead" || lower.contains("deep") {
         RoleFamily::Deep
     } else if lower == "pot" || lower.contains("poteto") {
         RoleFamily::Pot

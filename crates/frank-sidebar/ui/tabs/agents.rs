@@ -2095,7 +2095,7 @@ pub(super) fn state_color(s: &str) -> Color {
         _ => 250,
     })
 }
-/// The key a seat is looked up by: the `frank-` prefix is dropped and the two poteto-agent names map to their roles.
+/// The key a seat is looked up by: the `frank-` prefix is dropped and the two retired unit seat names map to their roles.
 pub(super) fn seat_role(seat: &str) -> &str {
     match seat.strip_prefix("frank-").unwrap_or(seat) {
         "poteto-agent-deep" => "deep",
