@@ -25,6 +25,7 @@ use frank_runtime::ask::{
     finish_plan_round, finish_steer_turn, finish_typed_turn, holds_text, new_ask, new_plan_ask, one_line,
     repeat_target, round_line, same_text, start_ask_round, start_plan_round,
 };
+use frank_runtime::goal::parse_handoff;
 use frank_runtime::plan::{PLAN_STALL_MS, PlanState, PlanWork, round_block};
 use frank_runtime::runtime::Chat;
 use frank_session::session::entries::{AskPhase, AskRecord, GoalPhase, SessionOrigin};
@@ -760,7 +761,17 @@ impl Registry {
         ask_id: &str,
         facts: &TurnFacts,
     ) {
-        if facts.cut {
+        // A typed message cuts a plan round after its reply is complete. A cut plan reply that already
+        // ends with a valid block finished the round, so it is recorded below like an uncut one.
+        let cut_plan_done = facts.cut
+            && parse_handoff(facts.reply.as_deref().unwrap_or("")).is_ok()
+            && entry.chat().is_some_and(|chat| {
+                chat.asks()
+                    .asks
+                    .iter()
+                    .any(|ask| ask.id == ask_id && ask.plan.is_some())
+            });
+        if facts.cut && !cut_plan_done {
             // The round did not end by itself or by the user: its ask stays open and runs again.
             self.refuse_round(entry, ask_id);
             self.settle_typed_turns(entry, facts, true).await;

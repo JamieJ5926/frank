@@ -510,6 +510,16 @@ impl Registry {
                 {
                     reply_failed.set(matches!(reply.stop_reason, StopReason::Error | StopReason::Refusal));
                 }
+                // A turn cut during a tool call ends with no AgentEnd, so a valid block its reply wrote before
+                // that call is read here, as the message ends. The newest valid block of the turn counts.
+                if let AgentEvent::MessageEnd {
+                    message: message @ Message::Assistant(_),
+                } = &event
+                    && let Some(text) = round_reply_text(std::slice::from_ref(message))
+                    && parse_handoff(text).is_ok()
+                {
+                    *ask_reply.borrow_mut() = Some(text.to_owned());
+                }
                 if matches!(event, AgentEvent::ToolExecutionStart { .. }) {
                     worked.set(true);
                 }
