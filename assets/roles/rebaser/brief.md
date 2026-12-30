@@ -19,9 +19,10 @@ First run the unit's done-when command yourself and quote its output; that run i
 Start a verifier child when that command exits non-zero, the unit has no single command, or it changes what a person observes or crosses crates.
 It runs on the exact final head before READY, before any gate.
 It follows playbook verify.md on the pair installed from that head (the project's verify kit, if any), never on a `cargo run` of the worktree.
+Before launching, run `<verify-kit> prebuild <full-sha>` (`<verify-kit>` is the verify kit script the project's docs name), use the directory in its final line, and keep that pair with `<verify-kit> hold <full-sha>` until verification ends, then `<verify-kit> unhold <full-sha>`.
 Launch it once, after the head is final. Its brief carries:
 - the exact head sha;
-- the absolute path of a build of that head (the pair from `<verify-kit> prebuild`, `<verify-kit>` being the verify kit script the project's docs name), or the words 'the diff ships nothing the binary builds';
+- the absolute cached pair directory of that head and its `frank`, `<pair-dir>/frank` (a lone `target/debug/frank` is not a pair), or the words 'the diff ships nothing the binary builds';
 - the done-when command verbatim;
 - the surface.
 With no build path it comes back BLOCKED.
