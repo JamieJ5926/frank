@@ -186,6 +186,12 @@ impl ChatState {
         self.scan.cancel();
         self.overlay = Overlay::Closed;
         let found = provider.get_suggestions(&lines, row, col, &options);
+        if !drawer && found.as_ref().is_none_or(|found| found.items.is_empty()) {
+            // Main composer, nothing to complete: Tab inserts what a pasted tab inserts. The
+            // sidechat drawer's draft keeps the Tab spent, as it was.
+            input.insert_paste("\t");
+            return;
+        }
         let single = found.as_ref().is_some_and(|found| found.items.len() == 1);
         self.show_completions(found, starts_command(input), max_visible, drawer);
         if single {
