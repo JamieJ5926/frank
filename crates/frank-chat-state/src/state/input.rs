@@ -180,7 +180,8 @@ pub(super) fn pick_list(
             label: if kind == Pick::Session && session.searching {
                 texts.session_searching_text.clone()
             } else {
-                kind.empty_label(texts, all_projects).to_owned()
+                kind.empty_label(texts, all_projects, !query.trim().is_empty())
+                    .to_owned()
             },
             description: None,
         });

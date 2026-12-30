@@ -225,11 +225,13 @@ impl Pick {
         self,
         texts: &frank_theme::chat_theme::Look,
         all_projects: bool,
+        querying: bool,
     ) -> &str {
         match self {
             Pick::Model => &texts.no_matching_models,
             Pick::Thinking => &texts.no_matching_levels,
             Pick::Theme => &texts.no_matching_themes,
+            Pick::Session if querying => &texts.no_matching_sessions,
             Pick::Session if all_projects => &texts.session_empty_all_text,
             Pick::Session => &texts.session_empty_text,
             Pick::Fork => &texts.session_fork_empty,

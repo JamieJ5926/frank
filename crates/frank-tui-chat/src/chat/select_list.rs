@@ -151,6 +151,41 @@ impl SelectList {
         self.step(true);
     }
 
+    /// Moves up to `rows` selectable rows in one direction, stopping at the last selectable row
+    /// instead of wrapping. The cursor stays put when no row is selectable.
+    pub fn move_page(&mut self, forward: bool, rows: usize) {
+        for _ in 0..rows {
+            if !self.step_bounded(forward) {
+                return;
+            }
+        }
+    }
+
+    /// Moves to the next selectable row in one direction without wrapping, passing over rows with
+    /// an empty value. Returns whether the cursor moved.
+    fn step_bounded(&mut self, forward: bool) -> bool {
+        let len = self.filtered.len();
+        let mut position = self.selected;
+        loop {
+            let next = if forward {
+                match position.checked_add(1) {
+                    Some(next) if next < len => next,
+                    _ => return false,
+                }
+            } else {
+                match position.checked_sub(1) {
+                    Some(next) => next,
+                    None => return false,
+                }
+            };
+            position = next;
+            if self.is_selectable(position) {
+                self.selected = position;
+                return true;
+            }
+        }
+    }
+
     /// Moves to the next selectable row in one direction, wrapping at both ends and passing over
     /// rows with an empty value. The cursor stays put when no row is selectable.
     fn step(&mut self, forward: bool) {

@@ -1342,12 +1342,15 @@ impl super::Ui<'_> {
 
     /// Up and down move the open picker's highlight and refresh its preview.
     fn pick_move_key(&mut self, chat: &Chat, name: &str) -> Option<Flow> {
-        if matches!(name, "up" | "down") {
+        if matches!(name, "up" | "down")
+            || (self.state.session_pick_open() && matches!(name, "pageUp" | "pageDown"))
+        {
             if let Overlay::Pick { list, .. } = &mut self.state.overlay {
-                if name == "up" {
-                    list.move_up();
-                } else {
-                    list.move_down();
+                match name {
+                    "up" => list.move_up(),
+                    "down" => list.move_down(),
+                    "pageUp" => list.move_page(false, self.look.picker_max_visible),
+                    _ => list.move_page(true, self.look.picker_max_visible),
                 }
             }
             if self.state.session_pick_open() {

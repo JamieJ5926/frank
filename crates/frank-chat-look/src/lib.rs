@@ -219,6 +219,8 @@ pub struct ChatLook {
     pub no_matching_models: String = "noMatchingModels",
     /// Drawn in the thinking-level picker when no level matches the search.
     pub no_matching_levels: String = "noMatchingLevels",
+    /// Drawn in the session picker when the typed query matches no session.
+    pub no_matching_sessions: String = "noMatchingSessions",
     /// Drawn in the theme picker when no theme matches the search.
     pub no_matching_themes: String = "noMatchingThemes",
     /// The description the theme picker's `auto` row carries.

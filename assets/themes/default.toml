@@ -106,6 +106,7 @@ modelCycleOneAvailable = "Only one model available"
 modelDefaultBadge = " · default"
 noMatchingModels = "No matching models"
 noMatchingLevels = "No matching levels"
+noMatchingSessions = "No matching sessions"
 noMatchingThemes = "No matching themes"
 themeAutoDescription = "terminal background"
 themeDescriptions = ["default: the standard look", "classic: old Frank's palette", "light: for light terminals", "strip: the top bar as a strip with a second row", "bars: the top bar as bars that fill with context and usage"]
