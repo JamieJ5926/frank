@@ -1328,6 +1328,7 @@ impl ChatState {
     /// reply; otherwise an empty reply carries it.
     pub fn mark_interrupted(&mut self) {
         self.flush_stream();
+        self.settle_streaming();
         if let Some(Entry::Assistant { interrupted, .. }) = self.last_row_mut() {
             *interrupted = true;
             return;
