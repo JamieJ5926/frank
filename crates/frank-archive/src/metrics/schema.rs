@@ -247,6 +247,12 @@ pub fn ensure_wide_index(conn: &Connection) -> anyhow::Result<()> {
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS call_ts_tokens ON call (ts_ms, provider, model_served,\n         model_requested, role, lane, input_tokens, output_tokens, cache_read_tokens,\n         cache_write_tokens, reasoning_tokens, cost_nano);\n         DROP INDEX IF EXISTS call_ts;\n         CREATE INDEX IF NOT EXISTS call_rate_limit ON call (ts_ms) WHERE rate_limit LIKE '%ratelimit-unified%';",
     )?;
+    // The error-window read (`started_ms` bounds with `is_error = 1`) walked every error row: the
+    // only error index is keyed on `error_text`. This partial index holds just the error rows, about
+    // 3.8% of `tool_call`, so the window visits only its own rows.
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS tool_call_error_started ON tool_call (started_ms) WHERE is_error = 1;",
+    )?;
     widen_call_account_index(conn)?;
     mark_aborted(conn)?;
     fill_refused(conn)?;
