@@ -22,7 +22,8 @@ use frank_types::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::prompt::{PromptTexts, Text};
+use crate::prompt::Text;
+use crate::runtime::setup::Setup;
 use frank_session::session::store::{SessionManager, SessionReader};
 use frank_session::session::todo::{TodoList, is_open};
 use frank_settings::todo::TodoSettings;
@@ -224,8 +225,8 @@ struct TodoStart {
     /// The same cap as the stop reminders: most progress nudges one prompt gets.
     max: usize,
     list: TodoList,
-    start_template: String,
-    progress_template: String,
+    /// Read at send time, so a changed texts file reaches an agent that is already running.
+    setup: Arc<Setup>,
     progress: Mutex<Seed>,
 }
 
@@ -262,7 +263,7 @@ pub(crate) fn mount(
     settings: &TodoSettings,
     todo_offered: bool,
     list: TodoList,
-    texts: &PromptTexts,
+    setup: &Arc<Setup>,
     session: &SessionManager,
 ) -> anyhow::Result<Mounted> {
     if !settings.reminders || !todo_offered {
@@ -274,8 +275,7 @@ pub(crate) fn mount(
         after: settings.start_after_calls,
         max: settings.reminders_max,
         list,
-        start_template: texts.get(Text::TodoStartReminder).to_owned(),
-        progress_template: texts.get(Text::TodoCompactionNote).to_owned(),
+        setup: Arc::clone(setup),
         progress: Mutex::new(Seed {
             progress: Progress::default(),
             journal: Some(reader),
@@ -422,7 +422,12 @@ impl TodoStart {
             Due::Start => (
                 START_TYPE,
                 fill(
-                    self.start_template.trim_end(),
+                    // A texts load that fails after mount sends no reminder this time.
+                    self.setup
+                        .prompt_texts()
+                        .ok()?
+                        .get(Text::TodoStartReminder)
+                        .trim_end(),
                     &[("count", &progress.calls.to_string())],
                 ),
                 None,
@@ -437,8 +442,11 @@ impl TodoStart {
                 {
                     return None;
                 }
-                let text =
-                    crate::todo_reminder::compaction_note(&self.list, &self.progress_template)?;
+                let texts = self.setup.prompt_texts().ok()?;
+                let text = crate::todo_reminder::compaction_note(
+                    &self.list,
+                    texts.get(Text::TodoCompactionNote),
+                )?;
                 if progress.sync_phases(self.list.phases()) {
                     return None;
                 }
@@ -449,7 +457,9 @@ impl TodoStart {
                 (
                     PROGRESS_TYPE,
                     text,
-                    Some(serde_json::json!({ "phases": &progress.phases, "origin": "frank-harness" })),
+                    Some(
+                        serde_json::json!({ "phases": &progress.phases, "origin": "frank-harness" }),
+                    ),
                 )
             }
         };

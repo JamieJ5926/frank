@@ -1466,7 +1466,7 @@ pub(super) fn wiring(mut tools: ToolSurface, call: &Call<'_>) -> Result<Wiring> 
         loaded.settings.get::<frank_settings::todo::TodoSettings>(),
         tools.todo_offered && !flags.overrides.print,
         tools.todo.clone(),
-        &texts,
+        &tools.setup,
         &tools.session.borrow(),
     )?;
     let tool_use = chat_hooks::tool_use_hooks(

@@ -183,7 +183,7 @@ fn progress_text(rows: &[ChildProgress], look: &Look) -> String {
         .filter(|row| row.result.status != ChildStatus::Running)
         .count();
     let header = render(
-        progress_template("header"),
+        task_progress_line("header"),
         &[
             ("done", finished.to_string().as_str()),
             ("total", rows.len().to_string().as_str()),
@@ -200,7 +200,7 @@ pub(super) fn child_line(row: &ChildProgress, look: &Look) -> String {
     let tools = result.tool_count.to_string();
     let usage = usage_text(&result.usage, look);
     render(
-        progress_template("child"),
+        task_progress_line("child"),
         &[
             ("agent", result.agent.as_str()),
             ("name", result.name.as_deref().unwrap_or("")),
@@ -234,7 +234,7 @@ fn usage_text(usage: &Usage, look: &Look) -> String {
         })
         .unwrap_or_default();
     render(
-        progress_template("usage"),
+        task_progress_line("usage"),
         &[
             ("input", input.as_str()),
             ("output", output.as_str()),
@@ -258,7 +258,7 @@ pub(super) fn display_word(status: ChildStatus, look: &Look) -> &str {
 
 /// The line of `task_progress.md` whose key is `key`. A missing key renders empty rather than
 /// panicking in the middle of a run.
-fn progress_template(key: &str) -> &'static str {
+fn task_progress_line(key: &str) -> &'static str {
     TASK_PROGRESS
         .lines()
         .find_map(|line| line.strip_prefix(key)?.strip_prefix(": "))

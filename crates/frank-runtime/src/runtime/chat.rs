@@ -1068,7 +1068,7 @@ impl Chat {
             todos,
             todo_offered && !self.overrides.print,
             self.todo.clone(),
-            &texts,
+            &generation.setup,
             &self.session.borrow(),
         )?;
         let tool_use = chat_hooks::tool_use_hooks(
