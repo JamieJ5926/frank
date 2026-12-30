@@ -7,6 +7,7 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
+use sha2::{Digest, Sha256};
 
 use crate::prompt::{PromptSections, PromptTexts, Text};
 use frank_fs::path_utils::resolve_to_cwd;
@@ -149,10 +150,12 @@ impl PlanState {
     }
 
     /// A job's display line changes with elapsed time. Only its identity counts toward the mark.
+    /// The mark is only ever compared, and every save of the plan ask holds it twice, so it is a
+    /// digest and not the list.
     pub fn mark_with(&self, work: &[PlanWork]) -> String {
         let mut keys: Vec<_> = work.iter().map(|w| w.key.as_str()).collect();
         keys.sort_unstable();
-        format!("{}\n{keys:?}", self.mark)
+        format!("{:x}", Sha256::digest(format!("{}\n{keys:?}", self.mark).as_bytes()))
     }
 }
 
