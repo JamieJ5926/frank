@@ -286,8 +286,8 @@ impl ChatState {
         self.answer_approval(action != CardAction::Deny);
     }
 
-    /// Denies this turn's own holds. Helpers can outlive the turn, so keep their prompts open.
-    /// Drop unowned and foreign rows without deciding them.
+    /// Releases this turn's own holds with no verdict, so nobody's deny is journaled. Helpers can outlive the
+    /// turn, so keep their prompts open. Drop unowned and foreign rows without deciding them.
     pub fn clear_approvals(&mut self, session: Option<&str>) {
         let (raised, helpers) = self.raised_tickets(session);
         let open = self.approval.take().map(|prompt| prompt.notice);
@@ -302,12 +302,27 @@ impl ChatState {
                 }
             } else if helpers.contains(&notice.ticket_id) {
                 self.approvals.push_back(notice);
-            } else if raised.contains(&notice.ticket_id) {
-                self.record_verdict(&notice.ticket_id, false);
+            } else if raised.contains(&notice.ticket_id)
+                && let Some(session) = session
+            {
+                self.release_verdict(&notice.ticket_id, session);
             }
         }
         self.open_next_approval();
         self.set_current_tab_state();
+    }
+
+    /// Ends a held ticket with no verdict, as the cancelled source, so a later identical call asks again.
+    fn release_verdict(&mut self, ticket_id: &str, session: &str) {
+        let Some(dir) = self.approvals_dir.clone() else {
+            return;
+        };
+        let result = TicketStore::open(&dir).and_then(|mut store| {
+            store.release(ticket_id, session, TicketSource::Cancelled, None)
+        });
+        if let Err(error) = result {
+            self.push_warning(format!("approval {ticket_id}: {error}"));
+        }
     }
 
     /// Pending tickets routed to this chat, split between the chat itself and its helpers.
