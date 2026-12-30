@@ -461,7 +461,9 @@ fn lane_state_filter(word: &str) -> Result<LaneState, &str> {
 }
 
 /// `frank lane list`: one row per lane the daemon holds, or the rows as one JSON value. `state`
-/// keeps lanes in that state (case-insensitive) and `seat` keeps lanes with that exact seat.
+/// keeps lanes in that state (case-insensitive) and `seat` keeps lanes with that exact seat. The table leaves out
+/// a row a later lane resumed (its `successor`, a restart or revive under a new id): that is the same helper,
+/// and `frank lane show` still answers for it. `--json` keeps every row, since its roster names each lane id.
 /// `project` keeps lanes whose `project` is the main checkout of that directory; a daemon older than
 /// the `lane_project` capability refuses it. Rows are ordered with running lanes first, then newest
 /// first, and bounded by `limit` (defaulting to `lanes.listPageSize`; `0` prints all) and `offset`.
@@ -524,6 +526,7 @@ pub async fn list(
         .filter(|row| state.is_none_or(|state| row.state == state))
         .filter(|row| seat.is_none_or(|seat| row.seat == seat))
         .filter(|row| row.listed)
+        .filter(|row| json || row.successor.is_none())
         .collect();
     sort_lanes_newest_first(&mut filtered);
     let total = filtered.len();
