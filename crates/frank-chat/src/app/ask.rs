@@ -43,15 +43,22 @@ impl super::Ui<'_> {
             self.state.move_ask_cursor(false);
         } else if id == Some("down") {
             self.state.move_ask_cursor(true);
+        } else if let Some(c) = typed_char(key)
+            && !self.state.type_into_ask(c)
+        {
+            self.state.input.insert_char(c);
         }
         Flow::Continue
     }
 
     /// The answer an approve or deny key gives the open ask's preview card: `approved` or `rejected`.
-    /// `None` when the open ask shows no preview or the key is neither.
+    /// `None` when the open ask shows no preview, the chat box holds a draft (its keys are text), or the key is neither.
     fn preview_verdict(&self, key: &KeyEvent, id: Option<&str>) -> Option<&'static str> {
         let prompt = self.state.ask.as_ref()?;
         prompt.request.preview.as_ref()?;
+        if !self.state.input.lines().iter().all(String::is_empty) {
+            return None;
+        }
         let data = crate::keys::key_data(key);
         let pressed = |action| {
             self.prefs.keys.matches(action, id)

@@ -181,6 +181,24 @@ impl ChatState {
         self.pick_ask_row();
     }
 
+    /// A printable key pressed on the option list opens the Other editor with it, so typed text is not lost.
+    /// Returns false when the question has no Other row, and the key goes to the chat draft instead.
+    pub fn type_into_ask(&mut self, c: char) -> bool {
+        let paste = (self.paste_marker_lines, self.paste_marker_chars);
+        let Some(prompt) = self.ask.as_mut() else {
+            return false;
+        };
+        if !prompt.has_other() {
+            return false;
+        }
+        let mut editor = InputBuffer::default();
+        editor.set_paste_marker(paste.0, paste.1);
+        editor.insert_char(c);
+        prompt.cursor = prompt.question().options.len();
+        prompt.editor = Some(editor);
+        true
+    }
+
     /// The open answer editor, for an edit Tern sent to it. `None` while the option list is open.
     pub fn ask_editor_mut(&mut self) -> Option<&mut InputBuffer> {
         self.ask.as_mut()?.editor.as_mut()
