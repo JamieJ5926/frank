@@ -143,6 +143,8 @@ pub struct Setup {
     pub(crate) settings_stamp: (SystemTime, SystemTime),
     /// The trust store's stamp, taken before trust was resolved.
     pub(crate) trust_stamp: Option<crate::generation::FileStamp>,
+    /// The `--approve` or `--no-approve` choice this setup was read under, so a reload resolves trust the same way.
+    pub(crate) trust_override: Option<bool>,
     /// The profile files' stamps, taken before this setup read a profile.
     pub(crate) profile_watch: crate::generation::Watched,
     pub trusted: bool,
@@ -188,6 +190,63 @@ pub struct RunOff {
     /// A print run that leases no daemon session turns off later delivery of job results: its jobs
     /// die with its process, so a job's start notice says to wait for it. `launch` sets it.
     pub print: bool,
+}
+
+/// The project's relative extension roots and its project-scoped hook roots, read from the global layer.
+pub(crate) fn project_roots(global_only: &Loaded, cwd: &Path) -> (Vec<String>, Vec<String>) {
+    let relative_ts_roots: Vec<String> = global_only
+        .settings
+        .get::<ExtensionsSettings>()
+        .ts_roots
+        .iter()
+        .filter(|entry| !Path::new(entry).is_absolute())
+        .cloned()
+        .collect();
+    let project_hook_roots: Vec<String> = global_only
+        .settings
+        .get::<ExtensionsSettings>()
+        .hook_roots
+        .iter()
+        .filter(|entry| {
+            resolve_to_cwd(entry, cwd)
+                .map(|resolved| resolved.starts_with(cwd))
+                .unwrap_or(false)
+        })
+        .cloned()
+        .collect();
+    (relative_ts_roots, project_hook_roots)
+}
+
+/// Whether the project's files load in a run from `cwd`, decided now from the trust store and the global
+/// settings. `read_in` and a settings reload both call it, so a `/trust yes` made after a load applies to the next one.
+pub(crate) fn resolve_trust(
+    app: &AppDoc,
+    cwd: &Path,
+    agent_dir: &Path,
+    global_only: &Loaded,
+    trust_override: Option<bool>,
+) -> Result<bool> {
+    if safe::active() {
+        return Ok(false);
+    }
+    let (relative_ts_roots, project_hook_roots) = project_roots(global_only, cwd);
+    crate::trust::resolve(&ProjectTrust {
+        cwd,
+        agent_dir,
+        config_dir_name: &app.project_config_dir,
+        mcp_file: &app.mcp.config_file,
+        resource_dirs: &[
+            &app.skills.dir_name,
+            &app.prompt_templates.dir_name,
+            &app.agents_dir_name,
+            &app.playbooks_dir_name,
+            &global_only.settings.roles_dir,
+        ],
+        extension_roots: &relative_ts_roots,
+        hook_roots: &project_hook_roots,
+        trust_override,
+        default: global_only.settings.default_project_trust,
+    })
 }
 
 impl Setup {
@@ -287,46 +346,10 @@ impl Setup {
         let project_file = cwd.join(&app.project_config_dir).join(frank_settings::FILE);
         let settings_stamp = crate::generation::stamp_files(&global_file, &project_file);
         let global_only = frank_settings::load(&global_file, &project_file, false)?;
-        let relative_ts_roots: Vec<String> = global_only
-            .settings
-            .get::<ExtensionsSettings>()
-            .ts_roots
-            .iter()
-            .filter(|entry| !Path::new(entry).is_absolute())
-            .cloned()
-            .collect();
-        let project_hook_roots: Vec<String> = global_only
-            .settings
-            .get::<ExtensionsSettings>()
-            .hook_roots
-            .iter()
-            .filter(|entry| {
-                resolve_to_cwd(entry, &cwd)
-                    .map(|resolved| resolved.starts_with(&cwd))
-                    .unwrap_or(false)
-            })
-            .cloned()
-            .collect();
+        let (relative_ts_roots, project_hook_roots) = project_roots(&global_only, &cwd);
         let safe = safe::active();
         let trust_stamp = crate::generation::file_stamp(&agent_dir.join(STORE_FILE));
-        let trusted = !safe
-            && crate::trust::resolve(&ProjectTrust {
-                cwd: &cwd,
-                agent_dir: &agent_dir,
-                config_dir_name: &app.project_config_dir,
-                mcp_file: &app.mcp.config_file,
-                resource_dirs: &[
-                    &app.skills.dir_name,
-                    &app.prompt_templates.dir_name,
-                    &app.agents_dir_name,
-                    &app.playbooks_dir_name,
-                    &global_only.settings.roles_dir,
-                ],
-                extension_roots: &relative_ts_roots,
-                hook_roots: &project_hook_roots,
-                trust_override,
-                default: global_only.settings.default_project_trust,
-            })?;
+        let trusted = resolve_trust(&app, &cwd, &agent_dir, &global_only, trust_override)?;
         // An untrusted project adds no layer, so the global-only load is the whole load. A trusted one
         // merges the project layer over the global layers already read, so no `!command` runs twice.
         let mut loaded = if trusted {
@@ -405,6 +428,7 @@ impl Setup {
             global_file,
             settings_stamp,
             trust_stamp,
+            trust_override,
             profile_watch: Default::default(),
             trusted,
             loaded: Box::new(loaded),

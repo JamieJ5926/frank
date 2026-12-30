@@ -999,6 +999,7 @@ pub fn keep_setup(cwd: &Path, last: &Setup) -> Setup {
         // The stamps stay those of the last good read, so the files read as moved until one loads again.
         settings_stamp: last.settings_stamp,
         trust_stamp: last.trust_stamp,
+        trust_override: last.trust_override,
         profile_watch: Default::default(),
         kept: KeptReads::default(),
         cwd: cwd.to_path_buf(),
@@ -1055,7 +1056,18 @@ fn reload_settings(old: &Setup, profile: Option<&str>) -> Result<(Setup, Surface
     let project_file = old.cwd.join(&app.project_config_dir).join(frank_settings::FILE);
     let settings_stamp = stamp_files(&old.global_file, &project_file);
     let global_only = frank_settings::load(&old.global_file, &project_file, false)?;
-    let loaded = frank_settings::load(&old.global_file, &project_file, old.trusted)?;
+    // Reload only upgrades trust. A chat already trusted keeps that without reading the store, so a
+    // `/trust no` or a bad store cannot revoke it mid-chat. An untrusted chat resolves again, so a
+    // `/trust yes` made since the last read applies; a store read error keeps the old untrusted value.
+    let (trusted, trust_stamp) = if old.trusted {
+        (true, old.trust_stamp)
+    } else {
+        match crate::runtime::setup::resolve_trust(&app, &old.cwd, &old.agent_dir, &global_only, old.trust_override) {
+            Ok(trusted) => (trusted, file_stamp(&old.agent_dir.join(crate::trust::STORE_FILE))),
+            Err(_) => (false, old.trust_stamp),
+        }
+    };
+    let loaded = frank_settings::load(&old.global_file, &project_file, trusted)?;
     let seed_dir = frank_settings::assets::seed_dir(&loaded.settings)?;
     let mut new = Setup {
         kept: KeptReads::default(),
@@ -1067,10 +1079,10 @@ fn reload_settings(old: &Setup, profile: Option<&str>) -> Result<(Setup, Surface
         seed_dir,
         global_file: old.global_file.clone(),
         settings_stamp,
-        // Trust is not resolved again here, so the stamp stays the one `old.trusted` was read under.
-        trust_stamp: old.trust_stamp,
+        trust_stamp,
+        trust_override: old.trust_override,
         profile_watch: Watched::default(),
-        trusted: old.trusted,
+        trusted,
         loaded: Box::new(loaded),
         global_only: Box::new(global_only),
         profile_override: None,
