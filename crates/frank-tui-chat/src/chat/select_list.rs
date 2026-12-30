@@ -443,8 +443,12 @@ fn row(content: &Row<'_>, column: &Column<'_>, look: &Look) -> Line<'static> {
                     false,
                 )
             }));
-    if (description.is_some() || mid.is_some()) && width > look.theme.select_description_threshold {
-        let effective = primary.min(width.saturating_sub(prefix_width + 4)).max(1);
+    if (description.is_some() || mid.is_some()) && width >= look.theme.select_description_threshold
+    {
+        let reserve = look.theme.select_description_min_width + look.theme.select_gap;
+        let effective = primary
+            .min(width.saturating_sub(prefix_width + 4 + reserve))
+            .max(1);
         let max_primary = effective.saturating_sub(look.theme.select_gap).max(1);
         let name = cut(label, max_primary, ellipsis);
         let spacing = " ".repeat(effective.saturating_sub(visible_width(&name)).max(1));
