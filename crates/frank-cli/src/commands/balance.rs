@@ -549,32 +549,42 @@ fn pool_probe(answer: &str) -> PoolProbe {
     }
 }
 
-/// The `remote` host of every live claim in `slot_dir`'s numbered slot directories, plus the
-/// `place/<pid>` reservations of live pids that are not this process and not already counted by a
-/// slot dir, `own_slot` left out.
+/// The `remote` host of every live claim in `slot_dir`'s numbered slot directories that has sent its
+/// build (no `remote-wait` marker), plus the `place/<pid>` reservations of live pids that are not this
+/// process and have no slot dir, `own_slot` left out.
 fn live_remote_hosts(slot_dir: &Path, own_slot: Option<&Path>) -> Vec<String> {
     let Ok(entries) = fs::read_dir(slot_dir) else {
         return Vec::new();
     };
     let current_pid = std::process::id();
-    let mut counted_pids = Vec::new();
-    let mut hosts: Vec<String> = entries
-        .flatten()
-        .filter_map(|entry| {
-            entry.file_name().to_str()?.parse::<u32>().ok()?;
-            let slot = entry.path();
-            if own_slot == Some(slot.as_path()) {
-                return None;
-            }
-            let host = fs::read_to_string(slot.join("remote")).ok()?;
-            let pid = fs::read_to_string(slot.join("pid")).ok()?;
-            let pid = pid.trim().parse::<i32>().ok()?;
-            frank_proc::process_groups::process_alive(pid).then(|| {
-                counted_pids.push(pid);
-                host.trim().to_owned()
-            })
-        })
-        .collect();
+    let mut claim_pids = Vec::new();
+    let mut hosts = Vec::new();
+    for entry in entries.flatten() {
+        if entry.file_name().to_str().and_then(|name| name.parse::<u32>().ok()).is_none() {
+            continue;
+        }
+        let slot = entry.path();
+        if own_slot == Some(slot.as_path()) {
+            continue;
+        }
+        let Some(pid) = fs::read_to_string(slot.join("pid"))
+            .ok()
+            .and_then(|pid| pid.trim().parse::<i32>().ok())
+        else {
+            continue;
+        };
+        if !frank_proc::process_groups::process_alive(pid) {
+            continue;
+        }
+        claim_pids.push(pid);
+        // A claim still queued for a remote slot has sent no build yet, so it holds no place.
+        if slot.join("remote-wait").exists() {
+            continue;
+        }
+        if let Ok(host) = fs::read_to_string(slot.join("remote")) {
+            hosts.push(host.trim().to_owned());
+        }
+    }
     let Ok(places) = fs::read_dir(slot_dir.join("place")) else {
         return hosts;
     };
@@ -585,7 +595,7 @@ fn live_remote_hosts(slot_dir: &Path, own_slot: Option<&Path>) -> Vec<String> {
         };
         if !entry.path().is_file()
             || pid == current_pid as i32
-            || counted_pids.contains(&pid)
+            || claim_pids.contains(&pid)
             || !frank_proc::process_groups::process_alive(pid)
         {
             continue;
