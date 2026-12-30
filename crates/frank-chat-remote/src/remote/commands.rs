@@ -902,6 +902,7 @@ impl super::ChatInner {
         });
         let host = self.host()?;
         let mut running = std::pin::pin!(self.rpc(line));
+        let mut aborted = false;
         loop {
             tokio::select! {
                 reply = &mut running => {
@@ -919,9 +920,11 @@ impl super::ChatInner {
                     None => return Err(anyhow!("the daemon closed the connection")),
                     Some(other) => self.parked.borrow_mut().push_back(other),
                 },
-                () = cancel.cancelled() => {
+                // A stop ends the daemon's run, which answers with its record (cancelled, no exit
+                // code): the reply arm returns that, so a stopped command is not a failure.
+                () = cancel.cancelled(), if !aborted => {
+                    aborted = true;
                     let _ = self.rpc(RpcCommand::AbortBash(AbortBash {})).await;
-                    return Err(anyhow!("the run was cancelled"));
                 }
             }
         }
