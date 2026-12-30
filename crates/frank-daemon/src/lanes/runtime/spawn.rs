@@ -1868,12 +1868,13 @@ impl LaneRuntime {
         let agent_dir = self.agent_dir().to_path_buf();
         let settings = self.settings().clone();
         let repo = cwd.clone();
-        let last = self.last_settings(&repo);
+        let (read_settings, daemon) = self.last_settings_source();
         let text = request.task.clone();
         let goal = request.goal.clone();
         let owner = request.parent.clone();
         let now = i64::try_from(now_ms()).unwrap_or(i64::MAX);
         let refusal = tokio::task::spawn_blocking(move || {
+            let last = super::last_good::last_in(&read_settings, Some(&daemon), &repo);
             // `gate.cargoRunner` is the repository's own; the daemon's settings are the global layer.
             let cargo_runner = if write {
                 let setup = or_last(frank_runtime::runtime::setup::Setup::read_in(repo.clone(), None), &repo, last.as_deref())

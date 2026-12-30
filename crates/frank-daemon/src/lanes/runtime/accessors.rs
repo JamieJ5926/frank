@@ -197,7 +197,7 @@ impl LaneRuntime {
         // Only an untrusted read is kept for a later start's fallback: a trusted project's settings must not
         // stand in for an untrusted load of the same folder.
         if let (Some(read), None) = (read, trust) {
-            self.keep_read(cwd, read);
+            super::last_good::keep_read(&self.read_settings, cwd, read);
         }
         self.hosts.borrow_mut().insert(key, (stamp, Arc::clone(&shared), Instant::now()));
         Ok(shared)
@@ -231,14 +231,20 @@ impl LaneRuntime {
             .borrow_mut()
             .insert(key.clone(), Rc::clone(&pending.done));
         let loading = key.clone();
-        let last = self.last_settings(cwd);
-        let loaded = tokio::task::spawn_blocking(move || load_host(&loading, last.as_deref())).await;
+        let (read_settings, daemon) = self.last_settings_source();
+        let loaded = tokio::task::spawn_blocking(move || {
+            // The checkout walk and the keep sweep stat files, so both run here, not on the runtime thread.
+            let last = super::last_good::last_in(&read_settings, Some(&daemon), &loading.0);
+            let (stamp, shared, read) = load_host(&loading, last.as_deref())?;
+            // Only an untrusted read is kept for a later start's fallback (see `host_shared`).
+            if let (Some(read), None) = (read, loading.2) {
+                super::last_good::keep_read(&read_settings, &loading.0, read);
+            }
+            anyhow::Ok((stamp, shared))
+        })
+        .await;
         drop(pending);
-        let (stamp, shared, read) = loaded??;
-        // Only an untrusted read is kept for a later start's fallback (see `host_shared`).
-        if let (Some(read), None) = (read, trust) {
-            self.keep_read(cwd, read);
-        }
+        let (stamp, shared) = loaded??;
         self.hosts.borrow_mut().insert(key, (stamp, Arc::clone(&shared), Instant::now()));
         Ok((stamp, shared))
     }

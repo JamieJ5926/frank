@@ -57,7 +57,7 @@ pub(super) fn reread_moved(read: &ReadSettings) {
 /// The settings last read for `cwd`'s project: those of `cwd` itself, else those of the same
 /// directory in another checkout of its repository, the main checkout first. `daemon`, the
 /// daemon's own generation, counts as a read of its directory.
-fn last_in(read: &ReadSettings, daemon: Option<&Arc<Setup>>, cwd: &Path) -> Option<Arc<Setup>> {
+pub(super) fn last_in(read: &ReadSettings, daemon: Option<&Arc<Setup>>, cwd: &Path) -> Option<Arc<Setup>> {
     // Copied out: the checkout walk reads files, and a start must not wait for it.
     let mut known: Vec<(PathBuf, Arc<Setup>)> =
         lock(read).iter().map(|(dir, held)| (dir.clone(), Arc::clone(&held.setup))).collect();
@@ -125,14 +125,16 @@ fn checkout_of(dir: &Path) -> Option<Checkout> {
     Some(Checkout { common: worktrees.parent()?.to_path_buf(), inside, main: false })
 }
 
-impl LaneRuntime {
-    /// Keeps `setup`, read from `cwd`'s files just now, for a later start while a file does not load.
-    pub(super) fn keep_read(&self, cwd: &Path, setup: Arc<Setup>) {
-        let mut read = lock(&self.read_settings);
-        read.retain(|dir, _| dir.is_dir());
-        read.insert(cwd.to_path_buf(), Read { setup, stamp: None });
-    }
+/// Keeps `setup`, read from `cwd`'s files just now, for a later start while a file does not load.
+/// It stats every kept directory, so a caller on the runtime thread must not run it on a slow volume:
+/// the start paths run it on a blocking thread.
+pub(super) fn keep_read(read: &ReadSettings, cwd: &Path, setup: Arc<Setup>) {
+    let mut read = lock(read);
+    read.retain(|dir, _| dir.is_dir());
+    read.insert(cwd.to_path_buf(), Read { setup, stamp: None });
+}
 
+impl LaneRuntime {
     /// Drop the settings last read for `cwd` once the lane that ran there has ended. The next
     /// start in that directory reads its files again (`keep_read`), and `last_in` still finds
     /// another checkout of the same repository or the daemon's own generation.
@@ -140,11 +142,19 @@ impl LaneRuntime {
         lock(&self.read_settings).remove(cwd);
     }
 
-    /// `last_in` with the daemon's own generation as it stands. `None` when the daemon never read
-    /// the project.
-    pub(super) fn last_settings(&self, cwd: &Path) -> Option<Arc<Setup>> {
+    /// The settings map and the daemon's own generation, copied out so `last_in` walks the checkouts
+    /// on a blocking thread instead of the one that answers clients.
+    pub(super) fn last_settings_source(&self) -> (ReadSettings, Arc<Setup>) {
         let daemon = self.held_generation().unwrap_or_else(|| self.cached_held_generation());
-        last_in(&self.read_settings, Some(&daemon.setup), cwd)
+        (Arc::clone(&self.read_settings), Arc::clone(&daemon.setup))
+    }
+
+    /// `last_in` with the daemon's own generation as it stands. `None` when the daemon never read
+    /// the project. It walks the checkouts on the calling thread: a start on the runtime thread takes
+    /// `last_settings_source` into its blocking thread instead.
+    pub(super) fn last_settings(&self, cwd: &Path) -> Option<Arc<Setup>> {
+        let (read, daemon) = self.last_settings_source();
+        last_in(&read, Some(&daemon), cwd)
     }
 
     /// Refuses a start in `cwd` while a settings file does not load and the daemon never read this
@@ -159,7 +169,7 @@ impl LaneRuntime {
             message: format!("the child did not start: reading the settings of {}: {error:#}", cwd.display()),
             refused: false,
         })?;
-        self.keep_read(cwd, Arc::new(setup));
+        keep_read(&self.read_settings, cwd, Arc::new(setup));
         Ok(())
     }
 }
