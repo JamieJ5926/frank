@@ -700,15 +700,21 @@ fn answer_for(item: &InboxItem, text: &str) -> Answer {
     }
 }
 
-/// The answer a stored answer text of a folded question is. A multi-select's text is its labels joined with `, `: when
-/// every piece is one of its labels, they are the picked labels; otherwise the text is answered as [`answer_for`] takes it.
+/// The answer a stored answer text of a folded question is. A multi-select's text is its picked labels, then its Other
+/// text, joined with `, ` (see [`answer_text`]). The leading pieces that are labels are the picks; the rest, which may
+/// itself contain `, `, is the Other text. Text with no leading label is answered as [`answer_for`] takes it.
 fn recorded_answer(item: &InboxItem, stored: &str) -> Answer {
     if item.multi {
-        let labels: Vec<String> = stored.split(", ").map(str::to_owned).collect();
-        if labels.iter().all(|label| item.options.iter().any(|option| option.label == *label)) {
+        let pieces: Vec<&str> = stored.split(", ").collect();
+        let picks = pieces
+            .iter()
+            .take_while(|piece| item.options.iter().any(|option| option.label == **piece))
+            .count();
+        if picks > 0 {
+            let other = pieces[picks..].join(", ");
             return Answer {
-                selected: labels,
-                custom: None,
+                selected: pieces[..picks].iter().map(|piece| (*piece).to_owned()).collect(),
+                custom: (!other.is_empty()).then_some(other),
             };
         }
     }
