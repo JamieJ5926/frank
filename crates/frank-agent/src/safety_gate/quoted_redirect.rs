@@ -168,14 +168,36 @@ fn print_redirect(word: &str) -> bool {
 /// (an option such as `-cmd`) or a `.read` anywhere else could hand the database's position to code, so it keeps
 /// the word refused; a command with no SQL argument may read its SQL from stdin, so it keeps it too.
 fn sqlite_database(words: &[String], at: usize) -> bool {
-    at == 1
-        && words.len() >= 3
-        && words.first().is_some_and(|program| basename(program) == "sqlite3")
-        && !words[1].starts_with('-')
+    words.first().is_some_and(|program| basename(program) == "sqlite3")
+        && sqlite_database_index(words) == Some(at)
+        && !words[at].starts_with('-')
         && words
             .iter()
-            .enumerate()
-            .all(|(index, word)| index == 1 || (!word.starts_with('-') && !word.contains(".read")))
+            .skip(at + 1)
+            .all(|word| !word.starts_with('-') && !word.contains(".read"))
+}
+
+/// The options that change only how `sqlite3` prints or separates output: a flag, or one that takes the value
+/// after it. Neither runs code, so the database word follows them. `-cmd`, `-init` and the rest keep the word refused.
+const SQLITE_FLAGS: [&str; 12] = [
+    "-header", "-noheader", "-csv", "-json", "-list", "-line", "-column", "-html", "-bail", "-batch", "-readonly",
+    "-echo",
+];
+const SQLITE_VALUE_FLAGS: [&str; 3] = ["-separator", "-nullvalue", "-newline"];
+
+/// The index of the database word: the first word after the program that is not one of those options.
+fn sqlite_database_index(words: &[String]) -> Option<usize> {
+    let mut at = 1;
+    while let Some(word) = words.get(at) {
+        if SQLITE_FLAGS.contains(&word.as_str()) {
+            at += 1;
+        } else if SQLITE_VALUE_FLAGS.contains(&word.as_str()) {
+            at += 2;
+        } else {
+            break;
+        }
+    }
+    (at + 1 < words.len()).then_some(at)
 }
 
 /// Whether `word` reads a `$` variable that is not visibly single-quoted in `text`: an interpreter may run
