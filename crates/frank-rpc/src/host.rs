@@ -803,6 +803,11 @@ fn route(
         ServerMsg::RefreshBuild => return deliver(Broadcast::RefreshBuild),
         ServerMsg::LookChanged => return deliver(Broadcast::LookChanged),
         ServerMsg::Resync { missed } => {
+            // One pending resync already covers every event the daemon dropped; a flood of output
+            // sends a resync before each message, and each extra marker would cost a reattach.
+            if resync_pending.load(Ordering::Relaxed) > 0 {
+                return true;
+            }
             resync_pending.fetch_add(1, Ordering::Relaxed);
             let marker = Marker {
                 missed: Some(*missed),
