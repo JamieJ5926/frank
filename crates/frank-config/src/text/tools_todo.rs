@@ -15,7 +15,6 @@ pub struct TodoText {
     pub left_out_by_new_list: String,
     pub duplicate_phase: String,
     pub duplicate_task: String,
-    pub missing_phase: String,
     pub missing_items: String,
     pub task_exists: String,
     pub missing_task: String,

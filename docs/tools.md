@@ -619,8 +619,9 @@ Tracks the run's phased checklist. One op per call. Input: `op` (required; `init
 the one an op targets), `reason` (the note for `block` or `drop`, and for an agent's `rm`). Trip: an
 `append` with an omitted or empty `phase` adds to the phase holding the in-progress task, or to the
 last phase when no task is in progress, and the successful reply names the inferred phase. An explicit
-`phase` is unchanged. With no phase to inherit, the call is refused with "Missing phase name for append
-operation". `block` or `unblock` naming one task
+`phase` is unchanged. With no phase to inherit (an empty list), an `items` append goes to the default phase, as a
+bare `items` init does. An `append` with only `task` adds that one item; an `append` with `list` adds each entry's
+items to its named phase. A call refused by the live apply adds nothing, on a reopened chat's rebuild too. `block` or `unblock` naming one task
 whose status the op does not apply to (a completed or abandoned task for `block`, anything but blocked
 for `unblock`) is refused with `Cannot {op} "{task}": it is {status}.` and changes nothing; a call
 naming a phase skips those tasks and still succeeds; a call naming neither task nor phase is refused.

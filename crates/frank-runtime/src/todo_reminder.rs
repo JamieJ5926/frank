@@ -121,7 +121,7 @@ pub(crate) async fn owed(
     // At a hand-in the report step is the hand-in itself: it is finished by the accepted result, not owed.
     let owes = |task: &TodoItem| {
         (is_open(task.status) && !passed && !(hand_in && is_hand_in_step(&task.content)))
-            || (why.is_some() && is_skipped(task.status))
+            || (why.is_some() && is_skipped(task.status) && !(hand_in && is_hand_in_step(&task.content)))
     };
     let unfinished: Vec<TodoPhase> = phases
         .into_iter()

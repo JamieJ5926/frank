@@ -173,7 +173,7 @@ impl TodoTool {
     pub fn with_persist_workspace(mut self, persist: bool) -> Self { self.persist_workspace = persist; self }
 
     async fn run(&self, args: &JsonObject) -> AgentToolResult {
-        let params = match TodoParams::deserialize(args) {
+        let params = match call_params(args) {
             Ok(params) => params,
             Err(error) => {
                 let error = error.to_string();
@@ -550,22 +550,28 @@ pub fn own_phases<M: std::borrow::Borrow<Message>, E>(
     newest_first: impl Iterator<Item = Result<M, E>>,
 ) -> Result<Vec<TodoPhase>, E> {
     let mut named = HashSet::new();
+    // Newest first, so a call's result is seen before the call itself. A call whose result is an
+    // error was refused by the live apply, so it names nothing.
+    let mut refused = HashSet::new();
     for message in newest_first {
         let message = message?;
-        if let Message::Assistant(reply) = std::borrow::Borrow::borrow(&message) {
-            for block in &reply.content {
-                if let AssistantContent::ToolCall(call) = block
-                    && call.name == NAME.as_str()
-                {
-                    let items = call.arguments.get("items").and_then(Value::as_array).into_iter().flatten();
-                    named.extend(items.filter_map(Value::as_str).map(str::to_owned));
-                    let list = call.arguments.get("list").and_then(Value::as_array).into_iter().flatten();
-                    for entry in list {
-                        let items = entry.get("items").and_then(Value::as_array).into_iter().flatten();
-                        named.extend(items.filter_map(Value::as_str).map(str::to_owned));
+        match std::borrow::Borrow::borrow(&message) {
+            Message::ToolResult(result) if result.is_error => {
+                refused.insert(result.tool_call_id.clone());
+            }
+            Message::Assistant(reply) => {
+                for block in &reply.content {
+                    if let AssistantContent::ToolCall(call) = block
+                        && call.name == NAME.as_str()
+                        && !refused.contains(&call.id)
+                        && let Ok(params) = call_params(&call.arguments)
+                    {
+                        named.extend(params.items.into_iter().flatten());
+                        named.extend(params.list.into_iter().flatten().flat_map(|entry| entry.items));
                     }
                 }
             }
+            _ => {}
         }
     }
     Ok(committed
@@ -712,7 +718,14 @@ fn apply_entry(
                 }
             }
         }
-        TodoOp::Append => append_items(phases, &params, errors, text),
+        TodoOp::Append => match &params.list {
+            Some(list) => {
+                for entry in list {
+                    append_named(phases, &entry.phase, &entry.items, errors, text);
+                }
+            }
+            None => append_items(phases, &params, errors, text),
+        },
         TodoOp::View => {}
     }
 }
@@ -789,20 +802,48 @@ fn inferred_append_phase(phases: &[TodoPhase]) -> Option<String> {
         .map(|phase| phase.name.clone())
 }
 
+/// The `intent` key the loop keeps in a call's transcript; `strip_intent` removes it from the arguments
+/// before run, so the stored call still carries it.
+const INTENT_KEY: &str = "intent";
+
+/// Parses one `todo` call's arguments into the params both the live apply and the rebuild read: the
+/// loop's `intent` is dropped, then the accepted append shapes are normalised.
+fn call_params(args: &JsonObject) -> Result<TodoParams, serde_json::Error> {
+    let mut args = args.clone();
+    args.remove(INTENT_KEY);
+    TodoParams::deserialize(Value::Object(args)).map(accept_append_task)
+}
+
+/// An `append` that names one `task` and no `items` or `list` adds that one item: the call has only that reading.
+fn accept_append_task(mut params: TodoParams) -> TodoParams {
+    if params.op == Some(TodoOp::Append) && params.items.is_none() && params.list.is_none() {
+        params.items = non_empty(params.task.as_deref()).map(|task| vec![task.to_owned()]);
+    }
+    params
+}
+
+/// An `append` without a phase on an empty list goes to the default phase, as a bare `items` init does.
 fn append_items(
     phases: &mut Vec<TodoPhase>,
     params: &TodoParams,
     errors: &mut Vec<String>,
     text: &TodoText,
 ) {
-    let Some(name) = non_empty(params.phase.as_deref()) else {
-        errors.push(text.missing_phase.clone());
-        return;
-    };
+    let name = non_empty(params.phase.as_deref()).unwrap_or(text.default_phase_name.as_str());
     let Some(items) = params.items.as_deref().filter(|items| !items.is_empty()) else {
         errors.push(text.missing_items.clone());
         return;
     };
+    append_named(phases, name, items, errors, text);
+}
+
+fn append_named(
+    phases: &mut Vec<TodoPhase>,
+    name: &str,
+    items: &[String],
+    errors: &mut Vec<String>,
+    text: &TodoText,
+) {
     // Check the whole batch first so one bad item leaves nothing half-applied.
     let mut seen = HashSet::new();
     let mut duplicate = false;
