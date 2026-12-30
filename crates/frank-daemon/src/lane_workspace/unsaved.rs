@@ -21,7 +21,7 @@
 //! the caller keeps the folder and logs the reason, so unsaved work is never deleted.
 
 use std::collections::BTreeSet;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -114,16 +114,44 @@ pub(super) fn unsaved_repos(
     Ok(found)
 }
 
+/// What a save left out because a build or a database makes it again: its file count and bytes.
+#[derive(Default)]
+pub(super) struct Omitted {
+    pub(super) files: u64,
+    pub(super) bytes: u64,
+}
+
+/// What [`save_unsaved`] wrote: the verified bundles and the loose-file archive, and what it left out.
+pub(super) struct Saved {
+    pub(super) bundles: Vec<PathBuf>,
+    pub(super) omitted: Omitted,
+}
+
+/// Log what a save wrote and what it left out, in the daemon log's usual words.
+pub(super) fn log_saved(dir: &Path, saved: &Saved) {
+    for bundle in &saved.bundles {
+        eprintln!("frank-daemon: lane dir {}: saved unsaved work to {}", dir.display(), bundle.display());
+    }
+    if saved.omitted.files > 0 {
+        eprintln!(
+            "frank-daemon: lane dir {}: left out {} files, {} bytes that can be made again; named with their sizes in .omitted.txt in the archive",
+            dir.display(),
+            saved.omitted.files,
+            saved.omitted.bytes
+        );
+    }
+}
+
 /// Save the unsaved work of every repository under `dir` into `<kept_dir>/<lane>.<n>.bundle`,
-/// returning the verified bundles written. `Ok(Vec::new())` means nothing needed saving or every
-/// commit was already held by `project`. An error means the folder must not be deleted.
+/// returning the verified bundles written and what was left out. `bundles` empty means nothing needed
+/// saving or every commit was already held by `project`. An error means the folder must not be deleted.
 pub(super) fn save_unsaved(
     dir: &Path,
     excludes: &[String],
     project: Option<&Path>,
     lane: &str,
     kept_dir: Option<&Path>,
-) -> Result<Vec<PathBuf>, String> {
+) -> Result<Saved, String> {
     let Some(kept_dir) = kept_dir else {
         return Err(format!("{}: no kept-bundle directory configured", dir.display()));
     };
@@ -149,16 +177,10 @@ pub(super) fn save_unsaved(
             bundles.push(bundle);
         }
     }
-    bundles.extend(archive_loose_files(dir, kept_dir, lane)?);
-    Ok(bundles)
+    let (archive, omitted) = archive_loose_files(dir, kept_dir, lane)?;
+    bundles.extend(archive);
+    Ok(Saved { bundles, omitted })
 }
-
-/// A loose file over this is scratch data, not a report, and goes with the folder. 99 in 100 files in
-/// settled lanes' scratch outside build output were under 0.13 MiB (measured over 134 folders).
-const LARGE_FILE: u64 = 1 << 20;
-
-/// The most one folder's loose files hold in their archive; past it the largest are left out.
-const LOOSE_TOTAL: u64 = 16 << 20;
 
 /// `paths`, NUL-terminated, as git and tar read a file list.
 fn nul_list(paths: &[PathBuf]) -> Vec<u8> {
@@ -181,69 +203,172 @@ fn is_repo(dir: &Path) -> Result<bool, String> {
     })
 }
 
-/// Save the small files under `dir` that no repository holds, such as a lane's reports, into
-/// `<kept_dir>/<lane>.<n>.tar.gz`, and return its path, or `None` when there are none. Build output,
-/// caches, Frank's own files and files over [`LARGE_FILE`] are left to go with the folder.
-fn archive_loose_files(dir: &Path, kept_dir: &Path, lane: &str) -> Result<Option<PathBuf>, String> {
-    let failed = |path: &Path, error: std::io::Error| format!("{} cannot be read: {error}", path.display());
+/// A path that cannot be read, as the error a save returns.
+fn unreadable(path: &Path, error: std::io::Error) -> String {
+    format!("{} cannot be read: {error}", path.display())
+}
+
+/// Dirs a build or a tool makes again: cargo's tagged dirs, `target`, `cargo-target*` and `target-*`
+/// build folders, the verifier's `.frank-exec-helper` copies, and [`CACHE_DIRS`].
+fn rebuilt_dir(path: &Path, name: &str) -> bool {
+    CACHE_DIRS.contains(&name)
+        || name == "target"
+        || name.starts_with("cargo-target")
+        || name.starts_with("target-")
+        || name == ".frank-exec-helper"
+        || cargo_made(path)
+}
+
+/// Whether a file is a compiled program or library, a SQLite database or a git pack or pack index, by
+/// its first bytes: a file a build or a database makes again.
+fn rebuilt_file(path: &Path) -> std::io::Result<bool> {
+    let mut head = Vec::with_capacity(16);
+    std::fs::File::open(path)?.take(16).read_to_end(&mut head)?;
+    const MAGIC: [&[u8]; 9] = [
+        b"\xfe\xed\xfa\xce",
+        b"\xfe\xed\xfa\xcf",
+        b"\xce\xfa\xed\xfe",
+        b"\xcf\xfa\xed\xfe",
+        b"\xca\xfe\xba\xbe",
+        b"\x7fELF",
+        b"!<arch>\n",
+        b"SQLite format 3\0",
+        b"\xfftOc",
+    ];
+    // A git pack is `PACK` and a big-endian version of 2 or 3, not any file that starts with the word.
+    let pack = head.starts_with(b"PACK") && head.get(4..8).is_some_and(|v| v == [0, 0, 0, 2] || v == [0, 0, 0, 3]);
+    Ok(pack || MAGIC.iter().any(|magic| head.starts_with(magic)))
+}
+
+/// Files and bytes under `dir`, not following a symbolic link: what leaving `dir` out gives up.
+fn tree_size(dir: &Path) -> Result<Omitted, String> {
+    let mut total = Omitted::default();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(current) = pending.pop() {
+        for entry in std::fs::read_dir(&current).map_err(|error| unreadable(&current, error))? {
+            let entry = entry.map_err(|error| unreadable(&current, error))?;
+            let path = entry.path();
+            let meta = entry.metadata().map_err(|error| unreadable(&path, error))?;
+            if meta.is_dir() {
+                pending.push(path);
+            } else {
+                total.files += 1;
+                total.bytes += meta.len();
+            }
+        }
+    }
+    Ok(total)
+}
+
+/// The name of the report of left-out paths inside an archive. Top-level dotfiles are never archived
+/// (see [`archive_loose_files`]), so no archived path can take this name.
+const OMITTED_REPORT: &str = ".omitted.txt";
+
+/// Adds a left-out path to the omitted total and to the report: `bytes`, `files` and the path relative to
+/// the lane dir, one line each. The path is written quoted with `Debug`, so a newline in a name cannot
+/// split its line.
+fn note_left_out(omitted: &mut Omitted, list: &mut String, relative: &Path, size: Omitted) {
+    omitted.files += size.files;
+    omitted.bytes += size.bytes;
+    list.push_str(&format!("{}\t{}\t{:?}\n", size.bytes, size.files, relative.display().to_string()));
+}
+
+/// Save every file under `dir` that no repository holds, such as a lane's reports and pictures, into
+/// `<kept_dir>/<lane>.<n>.tar.gz`, and return its path (or `None` when there was nothing to archive) with
+/// what was left out. Every such file a person or an agent made is archived, whatever its size. Files a
+/// build or a database makes again ([`rebuilt_dir`], [`rebuilt_file`]) and Frank's own files are left
+/// out, and each left-out path goes into `.omitted.txt` inside the archive.
+fn archive_loose_files(dir: &Path, kept_dir: &Path, lane: &str) -> Result<(Option<PathBuf>, Omitted), String> {
     let mut pending = vec![dir.to_path_buf()];
     let mut found = Vec::new();
+    let mut omitted = Omitted::default();
+    let mut list = String::new();
     while let Some(current) = pending.pop() {
         if is_repo(&current)? {
             continue;
         }
-        for entry in std::fs::read_dir(&current).map_err(|error| failed(&current, error))? {
-            let entry = entry.map_err(|error| failed(&current, error))?;
+        for entry in std::fs::read_dir(&current).map_err(|error| unreadable(&current, error))? {
+            let entry = entry.map_err(|error| unreadable(&current, error))?;
             let path = entry.path();
             let name = entry.file_name();
             let name = name.to_string_lossy();
+            let relative = Path::new(".").join(path.strip_prefix(dir).unwrap_or(&path));
+            let meta = entry.metadata().map_err(|error| unreadable(&path, error))?;
             // The daemon's marks and the lane's gitconfig sit at the top of the folder.
-            if name == ".frank" || current == dir && (name.starts_with('.') || name == "gitconfig") {
-                continue;
-            }
-            let meta = entry.metadata().map_err(|error| failed(&path, error))?;
-            if meta.is_dir() {
-                if !cargo_made(&path) && !CACHE_DIRS.contains(&name.as_ref()) {
+            let kept_by_frank = name == ".frank" || current == dir && (name.starts_with('.') || name == "gitconfig");
+            if kept_by_frank {
+                let size = if meta.is_dir() {
+                    tree_size(&path)?
+                } else {
+                    Omitted { files: 1, bytes: meta.len() }
+                };
+                note_left_out(&mut omitted, &mut list, &relative, size);
+            } else if meta.is_dir() {
+                if rebuilt_dir(&path, &name) {
+                    let size = tree_size(&path)?;
+                    note_left_out(&mut omitted, &mut list, &relative, size);
+                } else {
                     pending.push(path);
                 }
-            } else if meta.is_file() && meta.len() <= LARGE_FILE {
-                let relative = path.strip_prefix(dir).unwrap_or(&path);
-                found.push((meta.len(), Path::new(".").join(relative)));
+            } else if meta.is_file() {
+                if rebuilt_file(&path).map_err(|error| unreadable(&path, error))? {
+                    note_left_out(&mut omitted, &mut list, &relative, Omitted { files: 1, bytes: meta.len() });
+                } else {
+                    found.push(relative);
+                }
+            } else {
+                // A symbolic link or a special file: not archived, and named with no size.
+                note_left_out(&mut omitted, &mut list, &relative, Omitted { files: 1, bytes: 0 });
             }
         }
     }
-    found.sort();
-    let mut total = 0;
-    let files: Vec<PathBuf> = found
-        .into_iter()
-        .take_while(|(len, _)| {
-            total += len;
-            total <= LOOSE_TOTAL
-        })
-        .map(|(_, path)| path)
-        .collect();
-    if files.is_empty() {
-        return Ok(None);
+    if found.is_empty() && list.is_empty() {
+        return Ok((None, omitted));
     }
     let token = next_bundle_id();
-    let list = kept_dir.join(format!(".tmp-specs-{token}"));
     let archive = kept_dir.join(format!("{lane}.{token}.tar.gz"));
-    write_temp(&list, &nul_list(&files))?;
-    let status = std::process::Command::new("tar")
-        .arg("-czf")
-        .arg(&archive)
-        .arg("-C")
-        .arg(dir)
-        .args(["--null", "-T"])
-        .arg(&list)
-        .stdin(Stdio::null())
-        .status();
-    let _ = std::fs::remove_file(&list);
-    match status {
-        Ok(status) if status.success() => Ok(Some(archive)),
-        Ok(status) => Err(format!("{}: tar failed: {status}", dir.display())),
-        Err(error) => Err(format!("{}: tar failed: {error}", dir.display())),
+    let staging = kept_dir.join(format!(".tmp-omit-{token}"));
+    let specs = kept_dir.join(format!(".tmp-specs-{token}"));
+    // Both temporary files are removed whether or not they were written.
+    let written = std::fs::create_dir_all(&staging)
+        .map_err(|error| unreadable(&staging, error))
+        .and_then(|()| write_temp(&staging.join(OMITTED_REPORT), list.as_bytes()))
+        .and_then(|()| if found.is_empty() { Ok(()) } else { write_temp(&specs, &nul_list(&found)) });
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&specs);
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(format!("{}: {error}", dir.display()));
     }
+    // Two passes, then gzip: bsdtar resolves the `-T` names against the last `-C` it saw, so the loose
+    // files come from `dir` in the first pass and the report from `staging` in the second.
+    let tarball = kept_dir.join(format!("{lane}.{token}.tar"));
+    let mut first = std::process::Command::new("tar");
+    first.arg("-cf").arg(&tarball);
+    if found.is_empty() {
+        first.arg("-C").arg(&staging).arg(OMITTED_REPORT);
+    } else {
+        first.arg("-C").arg(dir).args(["--null", "-T"]).arg(&specs);
+    }
+    let mut passes = vec![first];
+    if !found.is_empty() {
+        let mut append = std::process::Command::new("tar");
+        append.arg("-rf").arg(&tarball).arg("-C").arg(&staging).arg(OMITTED_REPORT);
+        passes.push(append);
+    }
+    let mut gzip = std::process::Command::new("gzip");
+    gzip.arg("-f").arg(&tarball);
+    passes.push(gzip);
+    let result = passes.into_iter().try_for_each(|mut command| match command.stdin(Stdio::null()).status() {
+        Ok(status) if status.success() => Ok(()),
+        Ok(status) => Err(format!("{}: {} failed: {status}", dir.display(), command.get_program().to_string_lossy())),
+        Err(error) => Err(format!("{}: {} failed: {error}", dir.display(), command.get_program().to_string_lossy())),
+    });
+    let _ = std::fs::remove_file(&specs);
+    let _ = std::fs::remove_dir_all(&staging);
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tarball);
+    }
+    result.map(|()| (Some(archive), omitted))
 }
 
 /// A unique, increasing number for one bundle and its temporary files and refs.

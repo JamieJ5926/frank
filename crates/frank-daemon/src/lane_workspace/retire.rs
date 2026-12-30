@@ -35,7 +35,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::time::Instant;
 
 use super::settle::{commit_lane_leftovers, Settle};
-use super::unsaved::save_unsaved;
+use super::unsaved::{log_saved, save_unsaved};
 use super::{dot_git, parent_git};
 use crate::orch::registry::{Lane, LaneState};
 #[cfg(target_os = "linux")]
@@ -311,15 +311,7 @@ fn retire_verify_scratch_dirs(
         };
         let project = projects.get(&owner).map(PathBuf::as_path);
         match save_unsaved(&dir, &[], project, &owner, kept_dir.as_deref()) {
-            Ok(bundles) => {
-                for bundle in bundles {
-                    eprintln!(
-                        "frank-daemon: lane dir {}: saved unsaved work to {}",
-                        dir.display(),
-                        bundle.display()
-                    );
-                }
-            }
+            Ok(saved) => log_saved(&dir, &saved),
             Err(reason) => {
                 release(&dir, token);
                 eprintln!(
@@ -2096,15 +2088,7 @@ fn retire_now(
     // Checked before the claims lock and the rename, since saving walks the dir and runs git. A
     // failure keeps the dir whole, and the next retire tick tries again.
     match save_unsaved(lane_dir, &settle.exclude, project, lane_name, kept_dir().as_deref()) {
-        Ok(bundles) => {
-            for bundle in bundles {
-                eprintln!(
-                    "frank-daemon: lane dir {}: saved unsaved work to {}",
-                    lane_dir.display(),
-                    bundle.display()
-                );
-            }
-        }
+        Ok(saved) => log_saved(lane_dir, &saved),
         Err(reason) => {
             release(lane_dir, token);
             eprintln!(
