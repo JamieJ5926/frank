@@ -1542,7 +1542,7 @@ pub enum SessionsCmd {
     FillLabels {
         /// Writable SQLite archive copy to fill, with `lane_runs` and `lane_results`. Copy the live store first.
         file: PathBuf,
-        /// `labels.sqlite`: after the labels are written, copies the fields its usable hand checks name into the rows still NULL.
+        /// `labels.sqlite`: after the labels are written, copies its usable hand-checked kind over the derived one, and the other fields it names into the rows where they are NULL.
         #[arg(long, value_name = "PATH")]
         labels: Option<PathBuf>,
     },

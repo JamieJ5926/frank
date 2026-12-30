@@ -248,6 +248,48 @@ const REPAIR_PENDING: &str = "SELECT EXISTS(SELECT 1 FROM lane_results WHERE lan
 const REPAIR_JOBS: &str = "SELECT lane FROM lane_results WHERE lane > ?1 ORDER BY lane LIMIT ?2";
 const REPAIR_PER_PASS: i64 = 100;
 
+/// Finished top-level jobs with no `lane_results` row yet are labelled oldest first, up to `BACKLOG_PER_PASS` each archive
+/// pass and for `BACKLOG_PASS_LIMIT`, so the backlog never holds a pass for every job. The cursor moves to each job before
+/// its label runs: a job that fails, hangs or writes no row is passed over once, a failure reported by name, and never
+/// picked again, so it cannot stall the jobs behind it.
+const BACKLOG_CURSOR: &str = "CREATE TABLE IF NOT EXISTS main.label_backlog_cursor \
+  (id INTEGER PRIMARY KEY CHECK (id = 1), done_ms INTEGER NOT NULL, done_lane TEXT NOT NULL)";
+const BACKLOG_DONE: &str = "SELECT COALESCE((SELECT done_ms FROM main.label_backlog_cursor WHERE id = 1), -1), \
+  COALESCE((SELECT done_lane FROM main.label_backlog_cursor WHERE id = 1), '')";
+/// The same jobs `finished_job` accepts, so every job taken here gets a row or is passed over.
+const BACKLOG_JOBS: &str = "SELECT COALESCE(l.started_ms, 0), l.lane FROM lane_runs l WHERE l.parent IS NULL \
+  AND (l.model_calls > 0 OR (l.model_calls IS NULL AND COALESCE(l.model, '') <> '')) \
+  AND l.state IN ('completed', 'failed', 'cancelled', 'budget') \
+  AND NOT EXISTS (SELECT 1 FROM lane_results r WHERE r.lane = l.lane) \
+  AND (COALESCE(l.started_ms, 0), l.lane) > (?1, ?2) ORDER BY 1, 2 LIMIT ?3";
+/// The backlog is bounded by how many jobs it reads and by how long it runs: at 1,000 a pass and the live 1,800-second
+/// archive interval, 34,594 jobs take about a day. `BACKLOG_PASS_LIMIT` keeps one pass from running past a minute.
+const BACKLOG_PER_PASS: i64 = 1_000;
+const BACKLOG_PASS_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The one-time restart of the older-run labels: rows labelled before the `.md` playbook name was normalised have a
+/// NULL kind or a seat's kind, so the history cursor is rewound once and every older run is labelled again.
+const KIND_BACKFILL_DONE: &str = "SELECT EXISTS(SELECT 1 FROM main.label_kind_backfill WHERE id = 1)";
+
+/// The backlog cursor and the next batch of jobs after it, oldest first.
+fn backlog_batch(conn: &Connection) -> anyhow::Result<((i64, String), Vec<(i64, String)>)> {
+    let done: (i64, String) = conn.query_row(BACKLOG_DONE, [], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    let batch = conn
+        .prepare(BACKLOG_JOBS)?
+        .query_map(params![done.0, done.1, BACKLOG_PER_PASS], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok((done, batch))
+}
+
+/// Moves the backlog cursor to the job `(started, lane)`.
+fn set_backlog_cursor(conn: &Connection, started: i64, lane: &str) -> rusqlite::Result<usize> {
+    conn.execute(
+        "INSERT INTO label_backlog_cursor (id, done_ms, done_lane) VALUES (1, ?1, ?2) \
+         ON CONFLICT(id) DO UPDATE SET done_ms = excluded.done_ms, done_lane = excluded.done_lane",
+        params![started, lane],
+    )
+}
+
 /// The first step of a batch: who is whom among the older runs, and the batch's rows. `history_seed` holds the next
 /// `?2` rows after rowid `?1` (`fresh`), and the other runs of their lane numbers, whose ids change when a lane number
 /// gains a second run.
@@ -516,6 +558,13 @@ pub(super) fn label_changed_jobs(
     conn.execute(DROP_REPLACED, [])?;
     conn.execute(HISTORY_CURSOR, [])?;
     conn.execute(REPAIR_CURSOR, [])?;
+    conn.execute(BACKLOG_CURSOR, [])?;
+    if !conn.query_row(KIND_BACKFILL_DONE, [], |row| row.get::<_, bool>(0))? {
+        conn.execute_batch(&format!(
+            "DELETE FROM main.label_history_cursor; \
+             INSERT INTO main.label_kind_backfill (id, done_ms) VALUES (1, {now_ms});"
+        ))?;
+    }
     let older: bool = conn.query_row(HISTORY_PENDING, [], |row| row.get(0))?;
     let changed: Vec<String> = conn
         .prepare(CHANGED_JOBS)?
@@ -523,7 +572,8 @@ pub(super) fn label_changed_jobs(
         .collect::<rusqlite::Result<_>>()?;
     let repaired = model_backfill_done(conn)?;
     let repair: bool = conn.query_row(REPAIR_PENDING, [], |row| row.get(0))?;
-    if changed.is_empty() && repaired && !older && !repair {
+    let (backlog_done, backlog) = backlog_batch(conn)?;
+    if changed.is_empty() && repaired && !older && !repair && backlog.is_empty() {
         return Ok(());
     }
     with_metrics(conn, inputs.metrics_db, |priced| {
@@ -615,6 +665,32 @@ pub(super) fn label_changed_jobs(
                 let error = anyhow::Error::from(error);
                 lose_or_warn(report, "job label repair", &error);
             }
+        }
+        // The cursor moves to a job before its label runs, so a label that hangs or kills the pass is passed over on the
+        // next one instead of being picked first again. A lock sends the cursor back to the job before it.
+        let started_pass = std::time::Instant::now();
+        let mut before = backlog_done;
+        for (started, lane) in backlog {
+            if started_pass.elapsed() >= BACKLOG_PASS_LIMIT {
+                break;
+            }
+            if let Err(error) = set_backlog_cursor(conn, started, &lane) {
+                let error = anyhow::Error::from(error);
+                lose_or_warn(report, "job label backlog cursor", &error);
+                break;
+            }
+            if let Err(error) = label_job(conn, &lane, inputs, priced) {
+                let error = anyhow::Error::from(error);
+                lose_or_warn(report, &format!("job labels (lane {lane})"), &error);
+                if matches!(LostCause::of_error(&error), Some(LostCause::DatabaseLock)) {
+                    if let Err(error) = set_backlog_cursor(conn, before.0, &before.1) {
+                        let error = anyhow::Error::from(error);
+                        lose_or_warn(report, "job label backlog cursor", &error);
+                    }
+                    break;
+                }
+            }
+            before = (started, lane);
         }
         if older {
             let mut failed = Vec::new();
@@ -840,7 +916,7 @@ fn finished_job(conn: &Connection, lane: &str) -> rusqlite::Result<Option<Job>> 
             Ok(Job {
                 parent: row.get(0)?,
                 seat: row.get(1)?,
-                playbook: row.get(2)?,
+                playbook: row.get::<_, Option<String>>(2)?.map(|name| name.strip_suffix(".md").unwrap_or(&name).to_owned()),
                 workspace: row.get(3)?,
                 target_repo: row.get(4)?,
                 handed: row.get(5)?,
@@ -1518,10 +1594,16 @@ fn project_name(path: &str) -> Option<String> {
 }
 
 fn kind_of(job: &Job) -> Option<&'static str> {
-    fn find(table: &[(&str, &'static str)], key: Option<&str>) -> Option<&'static str> {
-        table.iter().find(|(name, _)| Some(*name) == key).map(|(_, kind)| *kind)
-    }
-    find(&PLAYBOOK_KINDS, job.playbook.as_deref()).or_else(|| find(&SEAT_KINDS, job.seat.as_deref()))
+    kind_in(&PLAYBOOK_KINDS, job.playbook.as_deref()).or_else(|| seat_kind_of(job))
+}
+
+/// The kind the seat alone gives the job, with no playbook named.
+fn seat_kind_of(job: &Job) -> Option<&'static str> {
+    kind_in(&SEAT_KINDS, job.seat.as_deref())
+}
+
+fn kind_in(table: &[(&str, &'static str)], key: Option<&str>) -> Option<&'static str> {
+    table.iter().find(|(name, _)| Some(*name) == key).map(|(_, kind)| *kind)
 }
 
 /// Why the job failed: the recorded cause, else the one the rules name for its recorded class.
@@ -1597,14 +1679,23 @@ fn copy_usable_labels(conn: &Connection) -> anyhow::Result<usize> {
            WHERE lane IN (SELECT lane FROM lane_runs) GROUP BY lane, started_ms; \
          CREATE INDEX temp.labelled_lane ON labelled(lane, started_ms);"
     ))?;
+    // The hand value of `field` for the row's lane, or NULL.
+    let hand = |field: &str| {
+        format!(
+            "(SELECT l.{field} FROM temp.labelled l JOIN lane_runs r ON r.lane = l.lane AND r.started_ms = l.started_ms \
+             WHERE l.lane = lane_results.lane AND l.{field} IS NOT NULL)"
+        )
+    };
+    // A hand-checked kind replaces the kind the labeller derived, since the archive pass rewrites the derived one; the
+    // other fields fill only where NULL.
     let sets = fields
         .iter()
         .map(|field| {
-            format!(
-                "{field} = COALESCE({field}, (SELECT l.{field} FROM temp.labelled l \
-                 JOIN lane_runs r ON r.lane = l.lane AND r.started_ms = l.started_ms \
-                 WHERE l.lane = lane_results.lane AND l.{field} IS NOT NULL))"
-            )
+            if *field == "kind" {
+                format!("kind = COALESCE({}, kind)", hand(*field))
+            } else {
+                format!("{field} = COALESCE({field}, {})", hand(*field))
+            }
         })
         .collect::<Vec<_>>()
         .join(", ");
@@ -1613,10 +1704,15 @@ fn copy_usable_labels(conn: &Connection) -> anyhow::Result<usize> {
     let nulls = fields
         .iter()
         .map(|field| {
-            format!(
-                "({field} IS NULL AND lane_results.lane IN (SELECT l.lane FROM temp.labelled l \
-                 JOIN lane_runs r ON r.lane = l.lane AND r.started_ms = l.started_ms WHERE l.{field} IS NOT NULL))"
-            )
+            let lanes = format!(
+                "lane_results.lane IN (SELECT l.lane FROM temp.labelled l \
+                 JOIN lane_runs r ON r.lane = l.lane AND r.started_ms = l.started_ms WHERE l.{field} IS NOT NULL)"
+            );
+            if *field == "kind" {
+                format!("({lanes} AND {hand} IS NOT NULL AND kind IS NOT {hand})", hand = hand(*field))
+            } else {
+                format!("({field} IS NULL AND {lanes})")
+            }
         })
         .collect::<Vec<_>>()
         .join(" OR ");
@@ -1655,6 +1751,7 @@ fn label_job(conn: &Connection, lane: &str, inputs: &LabelInputs<'_>, priced: bo
         reasons.insert("no_project");
     }
     let kind = kind_of(&job);
+    let seat_kind = seat_kind_of(&job);
     if kind.is_none() {
         reasons.insert("no_kind_evidence");
     }
@@ -1869,6 +1966,8 @@ fn label_job(conn: &Connection, lane: &str, inputs: &LabelInputs<'_>, priced: bo
     ];
     let names: Vec<&str> = row.iter().map(|(name, _)| *name).collect();
     let slots: Vec<String> = (2..=names.len() + 1).map(|at| format!("?{at}")).collect();
+    // The seat-only kind is the last bound parameter, after the row's own values.
+    let seat_at = names.len() + 2;
     // A landing whose time is not known yet (`first_main_ms` NULL) keeps the time the fill wrote; a row with no landing
     // clears it.
     let sets: Vec<String> = names
@@ -1881,11 +1980,12 @@ fn label_job(conn: &Connection, lane: &str, inputs: &LabelInputs<'_>, priced: bo
                 ELSE excluded.first_main_ms END".to_owned(),
             "landed_sha" => "landed_sha = CASE WHEN lane_results.checked_ms IS NOT NULL AND COALESCE(lane_results.landed_sha, '') <> '' THEN lane_results.landed_sha \
                 ELSE excluded.landed_sha END".to_owned(),
-            // A kind or verdict the row already has is kept, so a rerun never overwrites a filled cell and a hand check can
-            // fill the rest. helper_writer_model stays out: the archive pass repairs it (the `mixed` rows), so it is overwritten.
-            "kind" | "first_verdict" => {
-                format!("{name} = COALESCE(lane_results.{name}, excluded.{name})")
-            }
+            // A stored kind is the seat's fallback only when no playbook was named (the old `.md` rows); the derived kind
+            // replaces that one and nothing else. Any other stored kind is hand-checked or derived, so it stays on a rerun.
+            // A job with no derivable kind keeps the stored one. helper_writer_model stays out: the archive pass repairs it
+            // (the `mixed` rows), so it is overwritten.
+            "kind" => format!("kind = CASE WHEN lane_results.kind IS NULL OR lane_results.kind = ?{seat_at} THEN COALESCE(excluded.kind, lane_results.kind) ELSE lane_results.kind END"),
+            "first_verdict" => format!("{name} = COALESCE(lane_results.{name}, excluded.{name})"),
             _ => format!("{name} = excluded.{name}"),
         })
         .collect();
@@ -1896,7 +1996,11 @@ fn label_job(conn: &Connection, lane: &str, inputs: &LabelInputs<'_>, priced: bo
             slots.join(", "),
             sets.join(", ")
         ),
-        params_from_iter(std::iter::once(Value::from(lane.to_owned())).chain(row.into_iter().map(|(_, value)| value))),
+        params_from_iter(
+            std::iter::once(Value::from(lane.to_owned()))
+                .chain(row.into_iter().map(|(_, value)| value))
+                .chain(std::iter::once(Value::from(seat_kind.map(str::to_owned)))),
+        ),
     )?;
     Ok(true)
 }
