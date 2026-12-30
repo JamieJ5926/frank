@@ -637,9 +637,8 @@ pub fn lane_rows(results: &[ChildResult], look: &Look) -> Vec<LaneRow> {
             let status = match result.status {
                 ChildStatus::Running => LaneStatus::Running,
                 ChildStatus::Completed => LaneStatus::Done,
-                ChildStatus::Failed | ChildStatus::Cancelled | ChildStatus::Budget => {
-                    LaneStatus::Failed
-                }
+                ChildStatus::Failed | ChildStatus::Budget => LaneStatus::Failed,
+                ChildStatus::Cancelled => LaneStatus::Cancelled,
             };
             let name = result
                 .name
@@ -649,7 +648,7 @@ pub fn lane_rows(results: &[ChildResult], look: &Look) -> Vec<LaneRow> {
             let mut parts = vec![elapsed_text(result.duration_ms, look)];
             match status {
                 LaneStatus::Running => parts.extend(running_facts(result, look)),
-                LaneStatus::Done | LaneStatus::Failed => {
+                LaneStatus::Done | LaneStatus::Failed | LaneStatus::Cancelled => {
                     parts.push(display_word(result.status, look).to_owned());
                     let fact = settled_fact(result);
                     if !fact.is_empty() {

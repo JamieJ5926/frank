@@ -565,6 +565,12 @@ pub(crate) fn header_lines(counts: Option<&AgentCounts>, classic: bool, outcomes
             }
             settled.push((Tone::Failed, format!("✕ {} failed", counts.failed)));
         }
+        if counts.cancelled > 0 {
+            if !settled.is_empty() {
+                settled.push((Tone::Dim, "  ".to_owned()));
+            }
+            settled.push((Tone::Dim, format!("⊘ {} cancelled", counts.cancelled)));
+        }
     }
     running::agents_lines(scope, settled, width)
 }
@@ -1343,9 +1349,16 @@ fn row_parts(
     head.push(Span::styled(connector, Style::default().fg(own)));
     // The mark takes the marker's first blank cell, so a failed name starts in its neighbours' column. Only a lane or
     // worker row draws it, and those sit below a root, where that blank is the marker's first cell.
-    match marker.strip_prefix(' ').filter(|_| failed) {
-        Some(rest) => {
-            head.push(Span::styled(glyph("fail"), Style::default().fg(state_color("fail")).add_modifier(state_modifiers)));
+    let mark = if failed {
+        Some("fail")
+    } else if redesign && state == "cancelled" && node.kind != Kind::Batch && !is_structure(&node.id) {
+        Some("cancelled")
+    } else {
+        None
+    };
+    match marker.strip_prefix(' ').zip(mark) {
+        Some((rest, word)) => {
+            head.push(Span::styled(glyph(word), Style::default().fg(state_color(word)).add_modifier(state_modifiers)));
             head.push(Span::styled(rest, Style::default().fg(own)));
         }
         None => head.push(Span::styled(marker, Style::default().fg(own))),
@@ -1899,7 +1912,7 @@ fn live_text(node: &Node) -> Option<String> {
             (!action.is_empty()).then(|| action.to_owned())
         }
         "done" => first_line(&node.action),
-        "fail" => first_line(&node.error).or_else(|| first_line(&node.action)),
+        "fail" | "cancelled" => first_line(&node.error).or_else(|| first_line(&node.action)),
         _ => node.last_tool.clone(),
     }
 }
@@ -2092,6 +2105,7 @@ pub(super) fn state_color(s: &str) -> Color {
         "done" => 78,
         "idle" | "stale" => 245,
         "fail" | "ask" => 203,
+        "cancelled" => 245,
         _ => 250,
     })
 }
@@ -2119,6 +2133,7 @@ pub(super) fn glyph(s: &str) -> &'static str {
         "idle" => "◌",
         "stale" => "◌",
         "fail" => "✗",
+        "cancelled" => "⊘",
         _ => "?",
     }
 }
@@ -2132,9 +2147,9 @@ pub fn state_dot(word: &str) -> (&'static str, Color) {
 /// counts `· 1 running · 1 done` for each state some member is in; a state no member is in is omitted.
 /// `pending` is every member in no drawn state (waiting), so the suffix sums to
 /// `count` (`node_label` counts it as the `_` arm).
-pub(super) fn batch_label(count: usize, seat: &str, running: usize, done: usize, failed: usize, pending: usize) -> String {
+pub(super) fn batch_label(count: usize, seat: &str, running: usize, done: usize, failed: usize, cancelled: usize, pending: usize) -> String {
     let mut label = format!("{count}x {seat}");
-    for (n, word) in [(running, "running"), (done, "done"), (failed, "failed"), (pending, "pending")] {
+    for (n, word) in [(running, "running"), (done, "done"), (failed, "failed"), (cancelled, "cancelled"), (pending, "pending")] {
         if n > 0 {
             label.push_str(" · ");
             label.push_str(&format!("{n} {word}"));
@@ -2160,16 +2175,17 @@ fn node_label(n: &Node) -> String {
             }
         },
         Kind::Batch => {
-            let (mut running, mut done, mut failed, mut pending) = (0usize, 0usize, 0usize, 0usize);
+            let (mut running, mut done, mut failed, mut cancelled, mut pending) = (0usize, 0usize, 0usize, 0usize, 0usize);
             for kid in &n.kids {
                 match node_state(kid) {
                     s if agent_subscribe::is_running(s) => running += 1,
                     "done" => done += 1,
                     "fail" => failed += 1,
+                    "cancelled" => cancelled += 1,
                     _ => pending += 1,
                 }
             }
-            batch_label(n.kids.len(), &n.seat, running, done, failed, pending)
+            batch_label(n.kids.len(), &n.seat, running, done, failed, cancelled, pending)
         }
         Kind::Worker => n.name.clone(),
     }
@@ -2184,6 +2200,8 @@ pub(crate) struct AgentCounts {
     pub(crate) complete: usize,
     /// The rows that draw the failed mark under the redesign, workers too, and lane rows only in the classic design.
     pub(crate) failed: usize,
+    /// The rows in the cancelled state, counted where the failed mark is: a cancelled row is not a failure.
+    pub(crate) cancelled: usize,
 }
 
 /// A structure row's id (a root or a `<root>/section/<name>` heading) starts with `root/`. A lane id may
@@ -2243,6 +2261,9 @@ fn count_agents(nodes: &[Node], counts: &mut AgentCounts, redesign: bool) {
         if redesign && draws_fail_mark(node, state) {
             counts.failed += 1;
         }
+        if !structure && state == "cancelled" {
+            counts.cancelled += 1;
+        }
         if !structure && agent_subscribe::is_active(state) {
             counts.shown += 1;
         }
@@ -2256,7 +2277,7 @@ fn child_dots(n: &Node, cap: usize) -> String {
         return String::new();
     }
     let order = [
-        "fail", "done", "run", "children", "build", "land", "gate", "wait", "retry", "ask", "stale",
+        "fail", "cancelled", "done", "run", "children", "build", "land", "gate", "wait", "retry", "ask", "stale",
     ];
     let mut states: Vec<&str> = Vec::new();
     for kid in n.kids.iter().filter(|kid| !is_group_header(&kid.id)) {
@@ -2310,6 +2331,8 @@ pub(super) fn derive_state(states: &[&str]) -> &'static str {
         "wait"
     } else if states.iter().all(|s| *s == "fail") {
         "fail"
+    } else if states.iter().all(|s| *s == "cancelled") {
+        "cancelled"
     } else {
         "done"
     }

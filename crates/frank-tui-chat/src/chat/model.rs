@@ -274,13 +274,14 @@ pub struct LaneRow {
     pub id: String,
 }
 
-/// The three states a child's row on a live `task` card draws: a spinner while it runs, then the
-/// success or failure glyph once it ends.
+/// The four states a child's row on a live `task` card draws: a spinner while it runs, then the
+/// success, failure or cancelled glyph once it ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LaneStatus {
     Running,
     Done,
     Failed,
+    Cancelled,
 }
 
 /// One rule on the Rules card: how often it fired, the matched text of its last fire and its body.

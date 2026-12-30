@@ -273,12 +273,13 @@ pub struct LaneRow {
     pub id: String,
 }
 
-/// The three states a child's card row draws.
+/// The four states a child's card row draws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LaneStatus {
     Running,
     Done,
     Failed,
+    Cancelled,
 }
 
 /// The hosts a run mounts for the tools that own one, under the host's own type. A tool reads its

@@ -1529,10 +1529,12 @@ fn lane_batch_node(i: i64, rows: &[LaneRow], look: &Look) -> Node {
     let status = match rows.iter().map(|row| row.status).reduce(|acc, status| match (acc, status) {
         (LaneStatus::Running, _) | (_, LaneStatus::Running) => LaneStatus::Running,
         (LaneStatus::Failed, _) | (_, LaneStatus::Failed) => LaneStatus::Failed,
+        (LaneStatus::Cancelled, _) | (_, LaneStatus::Cancelled) => LaneStatus::Cancelled,
         _ => LaneStatus::Done,
     }) {
         Some(LaneStatus::Running) => "running",
         Some(LaneStatus::Failed) => "failed",
+        Some(LaneStatus::Cancelled) => "cancelled",
         _ => "done",
     };
     Node {
@@ -1571,6 +1573,7 @@ fn lane_node(i: i64, n: usize, row: &LaneRow, look: &Look, expanded: bool) -> No
         LaneStatus::Running => "running",
         LaneStatus::Done => "done",
         LaneStatus::Failed => "failed",
+        LaneStatus::Cancelled => "cancelled",
     };
     let mut lines: Vec<String> = row.tail.iter().map(|line| tool_card::clean(line)).collect();
     if expanded {

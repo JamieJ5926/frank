@@ -704,8 +704,8 @@ pub(super) fn body_rows(card: &ToolCard, look: &Look, inner: usize, expanded: bo
 /// never from the text it holds.
 fn lane_rows(rows: &[LaneRow], look: &Look, expanded: bool, inner: usize) -> Vec<BodyRow> {
     // A collapsed multi-child batch draws as one summary line, not a row per child, with the hint
-    // the first child's brief would draw: the batch's briefs are what expanding shows. A failed
-    // child keeps its own row under it, so its reason is read without expanding.
+    // the first child's brief would draw: the batch's briefs are what expanding shows. A failed or
+    // cancelled child keeps its own row under it, so its reason is read without expanding.
     if !expanded && rows.len() > 1 {
         let mut line = lane_summary(rows, look);
         if let Some(hint) = rows.iter().find_map(|row| row.hint.as_deref())
@@ -717,7 +717,7 @@ fn lane_rows(rows: &[LaneRow], look: &Look, expanded: bool, inner: usize) -> Vec
         let mut out = vec![BodyRow::plain(line, look.theme.tool_body)];
         out.extend(
             rows.iter()
-                .filter(|row| row.status == LaneStatus::Failed)
+                .filter(|row| matches!(row.status, LaneStatus::Failed | LaneStatus::Cancelled))
                 .map(|row| lane_row(row, look)),
         );
         return out;
@@ -774,6 +774,7 @@ fn lane_row(row: &LaneRow, look: &Look) -> BodyRow {
         }
         LaneStatus::Done => (look.theme.ok_glyph.clone(), look.theme.tool_ok),
         LaneStatus::Failed => (look.theme.fail_glyph.clone(), look.theme.tool_fail),
+        LaneStatus::Cancelled => (look.theme.cancelled_glyph.clone(), look.theme.tool_cancelled),
     };
     BodyRow {
         lead: format!("{glyph} "),
@@ -795,6 +796,7 @@ pub fn lane_summary(rows: &[LaneRow], look: &Look) -> String {
         (count(LaneStatus::Running), "running"),
         (count(LaneStatus::Done), "done"),
         (count(LaneStatus::Failed), "failed"),
+        (count(LaneStatus::Cancelled), "cancelled"),
     ] {
         if n > 0 {
             parts.push(format!("{n} {word}"));

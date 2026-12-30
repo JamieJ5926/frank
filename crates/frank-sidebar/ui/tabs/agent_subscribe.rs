@@ -477,8 +477,9 @@ pub(super) fn chat_project(row: &AgentTreeRow) -> &str {
 /// through to `done`.
 ///
 /// The terminal non-successes
-/// `failed`/`error`/`cancelled`/`budgetexceeded` take the failed `✗`, the same
+/// `failed`/`error`/`budgetexceeded` take the failed `✗`, the same
 /// classification `agent_tree.rs:53-54` makes for a non-`Answer` terminal. A
+/// `cancelled` row keeps its own key, so the header does not count it as failed. A
 /// word this build does not know — and `registered`, which no v2 daemon puts on
 /// a row: an admission failure settles the lane `failed`, and a refusal before
 /// admission leaves no row — is not evidence of a live lane, so it reads `done`
@@ -534,7 +535,8 @@ pub(crate) fn state(state: &str) -> &'static str {
         "stale" => "stale",
         "idle" => "idle",
         "answer" | "done" | "completed" => "done",
-        "failed" | "error" | "fail" | "cancelled" | "budget" | "budgetexceeded" => "fail",
+        "cancelled" => "cancelled",
+        "failed" | "error" | "fail" | "budget" | "budgetexceeded" => "fail",
         _ => "done",
     }
 }

@@ -447,6 +447,9 @@ pub fn painter_body(body: frank_tool_api::api::CardBody) -> CardBody {
                         frank_tool_api::api::LaneStatus::Failed => {
                             frank_tui_chat::chat::LaneStatus::Failed
                         }
+                        frank_tool_api::api::LaneStatus::Cancelled => {
+                            frank_tui_chat::chat::LaneStatus::Cancelled
+                        }
                     },
                     elapsed_ms: row.elapsed_ms,
                     name: row.name,

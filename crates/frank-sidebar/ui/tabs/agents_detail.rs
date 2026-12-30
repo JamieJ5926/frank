@@ -6,10 +6,10 @@ use ratatui::text::{Line, Span};
 
 use super::agents::{state_color, Node};
 
-/// The `error <reason>` line for a failed row, clipped to `width`; `None` for any other row or a
-/// failed row with no reason.
+/// The `error <reason>` line for a failed or cancelled row, clipped to `width`; `None` for any other row or
+/// a failed or cancelled row with no reason.
 pub(super) fn error_line(n: &Node, width: usize) -> Option<Line<'static>> {
-    if n.state != "fail" || n.error.is_empty() {
+    if !matches!(n.state, "fail" | "cancelled") || n.error.is_empty() {
         return None;
     }
     let label = "error ";
