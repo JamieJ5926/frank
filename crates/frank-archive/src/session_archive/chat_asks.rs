@@ -74,7 +74,8 @@ pub fn chat_asks(conn: &Connection, folder: &str, since_ms: i64) -> anyhow::Resu
             continue;
         };
         let ask = is_ask_message(&label, typed);
-        let (ids, answered) = held.remove(&id).unwrap_or_default();
+        // A typed picker answer is the reply to the question it answers, so it is answered even with no `user_asks` row.
+        let (ids, answered) = held.remove(&id).unwrap_or_else(|| (Vec::new(), answer_words(typed).is_some()));
         asks.push(ChatAsk {
             file,
             text: words,

@@ -26,6 +26,8 @@ use frank_rpc::protocol::{LaneRow, RowKind};
 use frank_runtime::runtime::setup::{Setup, session_dir};
 use frank_session::session::ask::{AskPhase, AskRecord};
 use frank_session::session::store::{default_session_dir, recorded_asks};
+use frank_session::session::todo::{TodoStore, root_path as root_todo_path};
+use frank_tool_api::todo::{TodoItem, TodoStatus};
 use frank_settings::daemon::DaemonSettings;
 use frank_settings::gate::GateSettings;
 use frank_settings::session_search::SessionSearchSettings;
@@ -47,7 +49,7 @@ const HEADER: [&str; 8] = ["id", "ask", "asked last", "state", "started", "lande
 /// The lines under the table: what its id, state and cost columns mean.
 const LEGEND: [&str; 3] = [
     "id: #N is a GitHub issue; a bare number is a chat ask's first `ask: N` row (a lane brief may name a later repeat); `-` when it has none.",
-    "state: done = closed as completed on GitHub, or a chat ask whose record is done, or whose reply answered it and whose linked jobs all ended with their report; part landed = a lane landed and no newer branch work is outstanding; running; stuck, with the reason (a lane stopped short, or a chat ask's record is waiting, paused or blocked/stopped even with no linked lane); not started = no lane; no job on record = a chat ask with no linked lane whose record is not done, waiting, paused or blocked and that no reply answers.",
+    "state: done = closed as completed on GitHub, or a chat ask whose record is done, or whose reply answered it and whose linked jobs all ended with their report; part landed = a lane landed and no newer branch work is outstanding; running; stuck, with the reason (a lane stopped short, or a chat ask's record is waiting, paused or blocked/stopped even with no linked lane); not started = no lane; open = a chat ask with no linked lane whose carried record is still open, whatever a reply says. no job on record = a chat ask with no linked lane, no open record, and no reply that answers it.",
     "cost: the spend of the row's lanes and their run trees, each transcript counted once; `-` when the row has no lane or the archive was not read.",
 ];
 
@@ -114,6 +116,7 @@ pub async fn run<T: Table>(
     let since = chat_since(&issues);
     let folder_text = folder.to_string_lossy().trim_end_matches('/').to_owned();
     let workspace = workspace_name(&project);
+    let (todos, todo_note) = read_todos(&setup.agent_dir);
     let search = settings.get::<SessionSearchSettings>();
     let (rows, answered, daemon_note) = match daemon {
         Ok(rows) => (rows, true, None),
@@ -281,6 +284,7 @@ pub async fn run<T: Table>(
         lanes_read,
         costs_read,
         asks_read,
+        todos: &todos,
     };
     let mut by_issue: BTreeMap<i64, Vec<&IssueLane>> = BTreeMap::new();
     for lane in &lanes {
@@ -319,7 +323,7 @@ pub async fn run<T: Table>(
         asks.push(board.chat_row(row, &found));
     }
     asks.sort_by_key(|ask| Reverse(ask.at_ms));
-    let notes: Vec<String> = [installed_note, daemon_note].into_iter().flatten().chain(notes_all).collect();
+    let notes: Vec<String> = [installed_note, daemon_note, todo_note].into_iter().flatten().chain(notes_all).collect();
     if json {
         println!("{}", json_out(&milestone, installed.as_deref(), &notes, &asks));
         return Ok(());
@@ -743,6 +747,7 @@ enum Kind {
     Stuck,
     Unread,
     NotStarted,
+    Open,
     NoJob,
 }
 
@@ -755,6 +760,7 @@ impl Kind {
             Self::Stuck => "stuck",
             Self::Unread => "unread",
             Self::NotStarted => "not started",
+            Self::Open => "open",
             Self::NoJob => "no job on record",
         }
     }
@@ -875,6 +881,7 @@ fn chat_state(
     landed: Option<&(usize, Landed)>,
     answered: bool,
     asks_read: bool,
+    todos: &[TodoItem],
 ) -> State {
     if row.record.as_ref().is_some_and(|record| record.phase == AskPhase::Done) {
         return State::of(Kind::Done);
@@ -891,6 +898,15 @@ fn chat_state(
             AskPhase::Open | AskPhase::Done => {}
         }
     }
+    let quoting = todo_quoting(&row.text, todos);
+    if let Some(item) = quoting.iter().copied().find(|item| !is_open(item.status)) {
+        match item.status {
+            TodoStatus::Completed => return State::of(Kind::Done),
+            TodoStatus::Blocked => return State::stuck(item.blocker.clone().unwrap_or_else(|| "blocked".to_owned())),
+            TodoStatus::Abandoned => return State::stuck("abandoned in the to-do list"),
+            TodoStatus::Pending | TodoStatus::InProgress => {}
+        }
+    }
     if !lanes.is_empty() && landed.is_none() && row.answered && settled(lanes) && !(asks_a_build(&row.text) && research_only(lanes)) {
         return State::of(Kind::Done);
     }
@@ -901,6 +917,11 @@ fn chat_state(
         State::unread()
     } else if row.answered {
         State::of(Kind::Done)
+    } else if row.record.is_some() {
+        // The record is still open (a done one returned above): the ask is not answered, and it is not "no job".
+        State::of(Kind::Open)
+    } else if quoting.iter().any(|item| is_open(item.status)) {
+        State::of(Kind::NotStarted)
     } else {
         State::of(Kind::NoJob)
     }
@@ -1074,6 +1095,55 @@ fn chat_rows(chats: Vec<ChatAsk>, records: &BTreeMap<String, Vec<AskRecord>>, si
     rows
 }
 
+/// The main chat's to-do items, in list order, and a note when its list could not be read.
+fn read_todos(agent_dir: &Path) -> (Vec<TodoItem>, Option<String>) {
+    match TodoStore::load_file(&root_todo_path(agent_dir)) {
+        Ok(list) => (
+            list.map_or_else(Vec::new, |store| store.phases().iter().flat_map(|phase| phase.tasks.clone()).collect()),
+            None,
+        ),
+        Err(error) => (Vec::new(), Some(format!("the main chat's to-do list could not be read: {error:#}"))),
+    }
+}
+
+/// The to-do item that quotes an ask, when its state decides: a completed, blocked or abandoned item. A quote is a
+/// double-quoted fragment of the item of at least `QUOTE_MIN` characters that the ask contains, or the item contains the
+/// whole ask. An open item decides nothing, so it is not returned.
+fn todo_quoting<'a>(text: &str, todos: &'a [TodoItem]) -> Vec<&'a TodoItem> {
+    const QUOTE_MIN: usize = 16;
+    let asked = words(text);
+    if asked.chars().count() < QUOTE_MIN {
+        return Vec::new();
+    }
+    todos
+        .iter()
+        .filter(|item| {
+            words(&item.content).contains(&asked)
+                || item.content.split('"').skip(1).step_by(2).any(|quote| quote_in(&asked, quote, QUOTE_MIN))
+        })
+        .collect()
+}
+
+/// Whether a double-quoted part of a to-do item is in the ask. An elided quote (`...`, `…`) is in it when every part
+/// is, and the parts together have at least `min` characters, so one short shared part cannot match alone.
+fn quote_in(asked: &str, quote: &str, min: usize) -> bool {
+    let parts: Vec<String> = quote
+        .split("...")
+        .flat_map(|part| part.split('…'))
+        .map(words)
+        .filter(|part| !part.is_empty())
+        .collect();
+    parts.iter().map(|part| part.chars().count()).sum::<usize>() >= min && parts.iter().all(|part| asked.contains(part.as_str()))
+}
+
+/// Whether a to-do item is still open (pending or in progress). Every status is named, so a new one must be decided.
+fn is_open(status: TodoStatus) -> bool {
+    match status {
+        TodoStatus::Pending | TodoStatus::InProgress => true,
+        TodoStatus::Completed | TodoStatus::Blocked | TodoStatus::Abandoned => false,
+    }
+}
+
 /// Everything one row is built from: the daemon's rows, the tree costs, and the containment verdicts.
 struct Board<'a> {
     index: Index<'a>,
@@ -1084,6 +1154,8 @@ struct Board<'a> {
     lanes_read: bool,
     costs_read: bool,
     asks_read: bool,
+    /// The main chat's to-do items, in list order.
+    todos: &'a [TodoItem],
 }
 
 /// What a row's lanes give: its state and the columns the lanes fill.
@@ -1160,7 +1232,7 @@ impl Board<'_> {
     /// The row of a chat ask, with the lanes of `found`.
     fn chat_row(&self, row: ChatRow, found: &[&IssueLane]) -> Ask {
         let facts = self.facts(found, |lanes, landed| {
-            chat_state(&row, lanes, landed, self.answered, self.asks_read)
+            chat_state(&row, lanes, landed, self.answered, self.asks_read, self.todos)
         });
         Ask {
             id: row.asks.first().map(i64::to_string),
@@ -1329,7 +1401,7 @@ impl Ask {
 fn summary(milestone: &str, installed: Option<&str>, asks: &[Ask]) -> String {
     let count = |kind: Kind| asks.iter().filter(|ask| ask.state.kind == kind).count();
     format!(
-        "{milestone}: {} asks: {} done, {} part landed, {} running, {} stuck, {} unread, {} not started, {} no job on record; installed build {}",
+        "{milestone}: {} asks: {} done, {} part landed, {} running, {} stuck, {} unread, {} not started, {} open, {} no job on record; installed build {}",
         asks.len(),
         count(Kind::Done),
         count(Kind::PartLanded),
@@ -1337,6 +1409,7 @@ fn summary(milestone: &str, installed: Option<&str>, asks: &[Ask]) -> String {
         count(Kind::Stuck),
         count(Kind::Unread),
         count(Kind::NotStarted),
+        count(Kind::Open),
         count(Kind::NoJob),
         installed.map_or_else(|| "unknown".to_owned(), short8),
     )

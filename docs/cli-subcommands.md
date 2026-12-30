@@ -532,7 +532,8 @@ The states mean:
 - **running**: a linked lane is still going. Running takes precedence even if a landing is already there.
 - **stuck**: a linked lane has stopped short, and the reason follows, such as `ready, not landed` or `failed`. The newest lane that wrote on its own branch decides, so a reviewer or verifier that ends later does not change a landed ask. If newer branch work has not landed, the reason is `newer work: <reason>`. A chat ask whose record is not `done` is also stuck, even with no linked lane, when its record is `waiting` (`waiting for your answer`), `paused` (its note, or `paused` when it has none), or `blocked` (its note, or `blocked` when it has none; a stop by the user writes `stopped` as the note). That record rule is checked only when no linked lane is running: a running lane decides instead. When the archive could not be read and no lane is known, it is `stuck: the session archive could not be read`.
 - **not started**: an issue no lane names, with the archive read.
-- **no job on record**: a chat ask with no linked lane, with the archive read, no carried record that is `done`, `waiting`, `paused` or `blocked`, and no reply recorded as answering it. A chat ask with a waiting, paused or blocked/stopped record is `stuck` instead, with that record's note or phase as the reason, even when no lane is linked.
+- **open**: a chat ask with no linked lane whose carried record is still open, whatever a reply says.
+- **no job on record**: a chat ask with no linked lane, with the archive read, no open carried record, no carried record that is `done`, `waiting`, `paused` or `blocked`, no to-do line quoting it, and no reply recorded as answering it. A chat ask with a waiting, paused or blocked/stopped record is `stuck` instead, with that record's note or phase as the reason, even when no lane is linked.
 
 The first line counts every row, `no job on record` included, and the states add up to that count.
 

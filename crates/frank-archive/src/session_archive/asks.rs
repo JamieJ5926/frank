@@ -446,7 +446,7 @@ pub(super) fn label_message(
 
 /// Whether a typed user message labelled `label` is one of the user's asks: the messages that get a `user_asks` row,
 /// and the chat rows of `frank status --asks`. An ask and a complaint always are. A question, decision or other is one
-/// unless its text opens with `ANSWER_OPENING` (`Answer to question `, a picker answer) or is a round Frank started
+/// unless its text is a picker answer that only picks options (`answer_words` is None; a typed custom input stays) or is a round Frank started
 /// (the `ask_round!` rule).
 /// An acknowledgement and an unlabelled message are not. `typed` is the typed text before `typed_part` takes out an
 /// answer's wording.
@@ -455,7 +455,7 @@ pub(super) fn is_ask_message(label: &str, typed: &str) -> bool {
         "ask" | "complaint" => true,
         "question" | "decision" | "other" => {
             !is_tool_output(typed)
-                && !typed.starts_with(ANSWER_OPENING)
+                && !(typed.starts_with(ANSWER_OPENING) && answer_words(typed).is_none())
                 && !(typed.starts_with("Going on with: ")
                     && typed.contains("This chat carries one ask from the user until it is done"))
         }

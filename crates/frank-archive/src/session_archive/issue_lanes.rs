@@ -278,10 +278,10 @@ pub fn word_lanes(conn: &Connection, chats: &[ChatAsk], since_ms: i64) -> anyhow
         // from `.zst` to `.jsonl` has the plain file. The entry ids say the row is still the message that was linked,
         // not an id the archive reused.
         let mut statement = conn.prepare(
+            // Grouped once over the whole link table, then cut by time on the outer join: an `IN` list of the window's
+            // messages made one index probe per message (about 2 million on the live archive, 1.1 s of CPU).
             "SELECT sm.id, sm.session_file, sm.timestamp_ms, sm.text FROM (
-               SELECT relay_id, max(relay_entry) AS relay_entry FROM relay_word_link
-               WHERE relay_id IN (SELECT id FROM session_messages WHERE timestamp_ms >= ?1)
-               GROUP BY relay_id) l
+               SELECT relay_id, max(relay_entry) AS relay_entry FROM relay_word_link GROUP BY relay_id) l
              JOIN session_messages sm ON sm.id = l.relay_id AND sm.entry_id = l.relay_entry
              WHERE sm.timestamp_ms >= ?1",
         )?;
