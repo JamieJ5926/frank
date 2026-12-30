@@ -13,7 +13,7 @@
 //! `.git` file whose `gitdir:` target does not exist, is not a repository and is skipped.
 //!
 //! Saving makes one small bundle per repository with unsaved work at
-//! `<agent_dir>/data/lanes-kept/<lane>.<n>.bundle`: temp refs `refs/frank-kept/*` for HEAD, ref tips
+//! `<agent_dir>/data/lanes-kept/<lane>.<n>.bundle`: temp refs `refs/worktree/frank-kept/*` for HEAD, ref tips
 //! and stash entries, plus a snapshot commit of the uncommitted, untracked and (in the lane's own
 //! `wt`) ignored non-build files built with a temporary `GIT_INDEX_FILE` and `commit-tree`, bundled
 //! with `^` exclusions for every commit the project repository already holds. The bundle is read
@@ -465,21 +465,39 @@ fn bundle_repo(
         }
         let _ = std::fs::remove_file(&tmp_tips);
     }
-    let mut temp_refs = Vec::new();
+    // Only a tip the project does not hold needs a ref: a held tip is a negative rev and adds nothing to
+    // the bundle. Nothing left means nothing to save.
+    let unheld: Vec<&String> = tips.iter().filter(|sha| !held_shas.contains(sha.as_str())).collect();
+    if unheld.is_empty() {
+        return Ok(None);
+    }
+    // Temp refs go in this worktree's own `refs/worktree/` namespace: a linked worktree's `refs/frank-kept/*`
+    // would sit in the project's shared store, where every git process of the project lists it. One
+    // `update-ref --stdin` process makes the refs and one deletes them. A ref a dead daemon left stays in
+    // that worktree's own namespace and goes with its gitdir; a sweep here could delete a concurrent save's refs.
+    let tmp_refs = kept_dir.join(format!(".tmp-refs-{token}"));
+    let temp_refs: Vec<String> = (0..unheld.len())
+        .map(|index| format!("refs/worktree/frank-kept/{token}-{index}"))
+        .collect();
+    let creates: String = temp_refs
+        .iter()
+        .zip(&unheld)
+        .map(|(reference, sha)| format!("create {reference} {sha}\n"))
+        .collect();
+    if let Err(error) = write_temp(&tmp_refs, creates.as_bytes()) {
+        let _ = std::fs::remove_file(&tmp_refs);
+        return Err(error);
+    }
     let cleanup = |temp_refs: &[String]| {
-        for reference in temp_refs {
-            let _ = git_in(&repo.path, &["update-ref", "-d", reference], &[], None);
+        let deletes: String = temp_refs.iter().map(|reference| format!("delete {reference}\n")).collect();
+        if write_temp(&tmp_refs, deletes.as_bytes()).is_ok() {
+            let _ = git_in(&repo.path, &["update-ref", "--stdin"], &[], Some(&tmp_refs));
         }
+        let _ = std::fs::remove_file(&tmp_refs);
     };
-    for (index, sha) in tips.iter().enumerate() {
-        let reference = format!("refs/frank-kept/{token}-{index}");
-        match git_in(&repo.path, &["update-ref", &reference, sha], &[], None) {
-            Ok(_) => temp_refs.push(reference),
-            Err(error) => {
-                cleanup(&temp_refs);
-                return Err(error);
-            }
-        }
+    if let Err(error) = git_in(&repo.path, &["update-ref", "--stdin"], &[], Some(&tmp_refs)) {
+        cleanup(&temp_refs);
+        return Err(error);
     }
     let bundle_tmp_str = bundle_tmp.to_string_lossy();
     let mut args = vec!["bundle", "create", &bundle_tmp_str];
