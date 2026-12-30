@@ -31,7 +31,7 @@ use frank_settings::task::TaskSettings;
 use frank_tools_lanes::tools::task::land::{self, Landing, ReviewRule};
 
 use crate::heap_release;
-use crate::lane_workspace::{LaneWorkspace, retire_verify_scratch};
+use crate::lane_workspace::{LaneWorkspace, retire_tmp_lane_dirs, retire_verify_scratch};
 use crate::orch::registry::{Lane, LaneState};
 use crate::orch::{LaneOutcome, Orch};
 use crate::refill_feed::read_pipe;
@@ -56,6 +56,7 @@ pub fn keep_if_revivable(
     if ended && orch.worktree_due(lane, std::time::SystemTime::now()) {
         let project = orch.lane(lane).and_then(|row| row.project.clone());
         retire_verify_scratch(scratch_root, lane, project.as_deref());
+        retire_tmp_lane_dirs(lane, project.as_deref());
     }
 }
 

@@ -455,7 +455,7 @@ An ended lane (completed, failed, cancelled or budget) leaves no lane folder and
 daemon commits the lane's own `wt` leftovers to `frank/wip/<lane>` (unless already committed) and saves unsaved work in
 every git repository under it to verified bundles under `<agent_dir>/data/lanes-kept/<lane>.<n>.bundle`; a save failure
 keeps the folder and logs its path and reason. The whole folder is renamed to `.retiring-<lane id>-<nanoseconds>` and
-deleted on a thread of its own; a failed delete is retried by `sweep_retired` at daemon start and on each 60 s tick. A
+deleted on a thread of its own; a failed delete is retried by `sweep_retired` at daemon start and on each 60 s tick. The same settle also retires the folders directly in the daemon's temp folder (`TMPDIR`) named for the lane's own number, `lane-<N>` or `lane<N>` followed by the end of the name or a non-digit (`retire_tmp_lane_dirs`): `lane-example` never takes `lane-example`. A folder that holds a git repository with work no remote holds is kept whole, and a link is never followed. A
 revive checks out a fresh worktree from the lane's branch and reapplies `frank/wip/<lane>`.
 
 A folder is kept only while the lane is running or held (including a held restart casualty for

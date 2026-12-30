@@ -365,6 +365,70 @@ pub fn retire_verify_scratch(scratch_root: &str, lane: &str, project: Option<&Pa
     }
 }
 
+/// Whether the temp-folder name `name` belongs to lane number `number`: `lane-<N>` or `lane<N>`,
+/// followed by the end of the name or a character that is not a digit, so `lane-example` never takes
+/// `lane-example`.
+fn tmp_lane_name_matches(name: &str, number: &str) -> bool {
+    ["lane-", "lane"].iter().any(|prefix| {
+        name.strip_prefix(prefix)
+            .and_then(|rest| rest.strip_prefix(number))
+            .is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_digit()))
+    })
+}
+
+/// Retire the folders an ended lane `lane-<N>` left directly in the machine temp folder
+/// (`std::env::temp_dir()`, the `TMPDIR` the daemon reads): the dirs named for its number
+/// ([`tmp_lane_name_matches`]). A link is never followed (the entry type is read without following),
+/// and a dir a live process holds, a claimed dir and a dir `lanes.keepLaneIds` names are kept by the
+/// same checks as [`retire_verify_scratch`]. A dir that holds a git repository with work no remote holds
+/// is kept whole, never bundled and deleted, and so is a dir whose unsaved work cannot be read.
+pub fn retire_tmp_lane_dirs(lane: &str, project: Option<&Path>) {
+    let Some(number) = lane
+        .strip_prefix("lane-")
+        .filter(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
+    else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
+        return;
+    };
+    let dirs: Vec<(PathBuf, String)> = entries
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter(|entry| tmp_lane_name_matches(&entry.file_name().to_string_lossy(), number))
+        .map(|entry| (entry.path(), lane.to_owned()))
+        .collect();
+    if dirs.is_empty() {
+        return;
+    }
+    let project = project.map(Path::to_path_buf);
+    let name = lane.to_owned();
+    let thread = std::thread::Builder::new()
+        .name("frank-lane-retire".to_owned())
+        .spawn(move || {
+            let dirs: Vec<(PathBuf, String)> = dirs
+                .into_iter()
+                .filter(|(dir, _)| {
+                    // A bare repository at the root is judged by no check of its children, so it stays.
+                    let bare = dir.join("HEAD").is_file()
+                        && dir.join("objects").is_dir()
+                        && dir.join("refs").is_dir();
+                    !bare
+                        && matches!(
+                            super::unsaved::unsaved_repos(dir, &[], project.as_deref()),
+                            Ok(found) if found.is_empty()
+                        )
+                })
+                .collect();
+            let projects: BTreeMap<String, PathBuf> =
+                project.map(|project| (name, project)).into_iter().collect();
+            retire_verify_scratch_dirs(dirs, &projects);
+        });
+    if let Err(error) = thread {
+        eprintln!("frank-daemon: no thread to retire lane temp dirs: {error}");
+    }
+}
+
 /// Retry the verifier scratch of the `lanes` (completed, settled, unheld, no successor) in one pass:
 /// one [`capture_in_use`] scan covers every dir in the batch, so a dir kept because a live process
 /// used it goes on a later pass once that process ends.

@@ -31,8 +31,8 @@ pub use settle::Settle;
 use settle::commit_lane_leftovers;
 
 pub use retire::{
-    holds_only_daemon_files, retire_daemon_files_dir, retire_verify_scratch, sweep_lane_targets,
-    sweep_retired, sweep_verify_scratch, take_back,
+    holds_only_daemon_files, retire_daemon_files_dir, retire_tmp_lane_dirs, retire_verify_scratch,
+    sweep_lane_targets, sweep_retired, sweep_verify_scratch, take_back,
 };
 pub use shell_guard::{shell_refusal, shell_refuses_git_write_in_main_worktree};
 use shell_scan::{first_operand, first_operand_at, reads_only};
