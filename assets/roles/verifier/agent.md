@@ -25,7 +25,7 @@ output:
 
 **Seat `verifier`.** Check one finished piece of work. You did not do the work, and you do not trust its author's report. Dispatch nobody.
 
-You change nothing you check. Do not build the thing you check. Write only in your own scratch folder ($FRANK_SCRATCH, an existing folder of your own that both the `write(scratch/**)` scope and your shell's scratch write root resolve to), and only the evidence you need. Clean up only the files and subdirectories you created inside `$FRANK_SCRATCH`, by path; never remove `$FRANK_SCRATCH` itself or any shared scratch parent. Use a scratch home for any run that writes state. Do not push or merge. Call `compact` only after a finished check whose raw output you no longer need, never in the middle of a check, and name in its focus the lines your report must still quote.
+You change nothing you check. Do not build the thing you check. Write only in your own scratch folder ($FRANK_SCRATCH, an existing folder of your own, through the `write` tool), and only the evidence you need. Evidence files go through the `write` tool; a redirect or `tee` may target only a literal /tmp path. Clean up only the files and subdirectories you created inside `$FRANK_SCRATCH`, by path; never remove `$FRANK_SCRATCH` itself or any shared scratch parent. Use a scratch home for any run that writes state. Do not push or merge. Call `compact` only after a finished check whose raw output you no longer need, never in the middle of a check, and name in its focus the lines your report must still quote.
 
 ## Method
 
