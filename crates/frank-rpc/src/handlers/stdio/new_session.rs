@@ -3,7 +3,7 @@ use serde_json::Value;
 
 use crate::commands::stdio::new_session::NewSession;
 use crate::port::RpcChat;
-use crate::session::{not_cancelled, print_warnings};
+use crate::session::not_cancelled;
 
 /// Refused on an idle chat: a new session replaces the chat, so it runs through `idle_mut`.
 pub(crate) fn idle(kind: &str) -> Result<Option<Value>> {
@@ -20,6 +20,5 @@ pub(crate) async fn idle_mut(
         Some(parent) => chat.new_session_with_parent(&parent).await?,
         None => chat.new_session().await?,
     }
-    print_warnings(chat);
     Ok(not_cancelled())
 }

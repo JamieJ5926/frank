@@ -204,7 +204,10 @@ pub const PROTOCOL_VERSION: u32 = 5;
 /// Minor 85 adds `delivered` to a lane row: whether the lane's result reached its launcher, by the children ledger of the
 /// daemon that ran the lane, so a helper on a peer shows it too. Set on a settled lane only; serde-defaulted, so a minor-84
 /// daemon omits it and it reads false. No capability.
-pub const PROTOCOL_MINOR: u32 = 85;
+/// Minor 86 adds `warnings` to the `attached` reply: the chat's build warnings, such as a broken rule file, so an attached
+/// client shows them instead of the daemon's stderr keeping them. Serde-defaulted, so a minor-85 daemon omits it and it reads empty.
+/// No capability.
+pub const PROTOCOL_MINOR: u32 = 86;
 
 /// The protocol minor that added `detail` and `picture` to [`Question`]. A daemon strips both from every
 /// question it sends a peer whose hello names a lower minor, whose `Question` refuses unknown fields.
@@ -1014,6 +1017,10 @@ pub enum ServerMsg {
         /// daemon has no header to hand.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         header: Option<serde_json::Value>,
+        /// The session's build warnings (a broken rule file among them), shown once by the attaching
+        /// client. Absent from a daemon before minor 86, which reads empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        warnings: Vec<String>,
     },
     Ok {
         id: u64,

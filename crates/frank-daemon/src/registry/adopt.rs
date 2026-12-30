@@ -149,7 +149,7 @@ impl Registry {
         let model = Some(descriptor.model.as_str()).filter(|model| !model.is_empty());
         let install = file.as_deref().is_some_and(|file| orphaned_lease(self, file, None));
         let _loading = Loading::begin(&self.loading, entry.id());
-        let (chat, asks, notices) = open_chat(
+        let (chat, warnings, asks, notices) = open_chat(
             Open {
                 cwd: &descriptor.cwd,
                 model,
@@ -213,6 +213,7 @@ impl Registry {
             chat.adopt_jobs_journal(&self.lanes.session_journal_path(&descriptor.id));
         }
         entry.put_shared(Rc::clone(&chat));
+        entry.put_attach_warnings(warnings);
         // Keep reporting a readopt error after putting the chat and its restored queues on the entry.
         readopt?();
         entry.put_asks(asks);
@@ -285,7 +286,7 @@ impl Registry {
                         return Ok(entry);
                     }
                     self.refuse_lane_file(None, file.as_deref()).map_err(OpenFailed::Refused)?;
-                    let (chat, asks, notices) = open_chat(
+                    let (chat, warnings, asks, notices) = open_chat(
                         Open {
                             cwd: &request.cwd,
                             model: request.model.as_deref(),
@@ -326,7 +327,7 @@ impl Registry {
                         self.join_held(&entry, request)?;
                         entry
                     } else {
-                        self.install(chat, asks, notices, &request.cwd)
+                        self.install(chat, warnings, asks, notices, &request.cwd)
                             .map_err(OpenFailed::Refused)?
                     }
                 }
@@ -432,7 +433,7 @@ impl Registry {
             self.refuse_continue_held(request)?;
         }
         let install = file.as_deref().is_some_and(|file| orphaned_lease(self, file, None));
-        let (chat, asks, notices) = open_chat(
+        let (chat, warnings, asks, notices) = open_chat(
             Open {
                 install,
                 cwd: &request.cwd,
@@ -468,7 +469,7 @@ impl Registry {
                 chat.set_session_title(name).map_err(OpenFailed::Refused)?;
             }
             return self
-                .install(chat, asks, notices, &request.cwd)
+                .install(chat, warnings, asks, notices, &request.cwd)
                 .map_err(OpenFailed::Refused);
         };
         let loaded = entry.loaded();
@@ -498,6 +499,7 @@ impl Registry {
         }
         if !loaded {
             entry.put_shared(Rc::clone(&chat));
+            entry.put_attach_warnings(warnings);
             entry.restore_queued(&chat);
             chat.readopt_children().map_err(OpenFailed::Refused)?;
             entry.touch(now_ms());
@@ -734,13 +736,13 @@ impl Registry {
             name: None,
             install: false,
         };
-        let (chat, asks, notices) = open_chat(open, &self.lanes)
+        let (chat, warnings, asks, notices) = open_chat(open, &self.lanes)
             .await
             .with_context(|| format!("open root `{label}`"))?;
         if let Some(entry) = self.held_for(&chat, true) {
             return Ok(entry);
         }
-        self.install(chat, asks, notices, &root.cwd)
+        self.install(chat, warnings, asks, notices, &root.cwd)
     }
 
     /// Applies `profile` to a chat `adopt` returned already loaded, since `adopt` leaves a loaded
@@ -763,6 +765,7 @@ impl Registry {
     fn install(
         &self,
         chat: Chat,
+        warnings: Vec<String>,
         asks: UnboundedReceiver<AskRequest>,
         notices: UnboundedReceiver<ApprovalNotice>,
         cwd: &Path,
@@ -792,6 +795,7 @@ impl Registry {
         }
         chat.readopt_children()?;
         entry.put_chat(chat);
+        entry.put_attach_warnings(warnings);
         entry.put_asks(asks);
         watch_approvals(&entry, notices);
         // Saved before it is parked: a descriptor that fails to save leaves no parked session behind
@@ -875,10 +879,10 @@ struct Open<'a> {
 async fn open_chat(
     open: Open<'_>,
     lanes: &Rc<LaneRuntime>,
-) -> anyhow::Result<(Chat, UnboundedReceiver<AskRequest>, UnboundedReceiver<ApprovalNotice>)> {
-    let (chat, asks, notices) = new_chat(open).await?;
+) -> anyhow::Result<(Chat, Vec<String>, UnboundedReceiver<AskRequest>, UnboundedReceiver<ApprovalNotice>)> {
+    let (chat, warnings, asks, notices) = new_chat(open).await?;
     chat.set_lane_spawner(task_spawner(lanes)?);
-    Ok((chat, asks, notices))
+    Ok((chat, warnings, asks, notices))
 }
 
 /// The spawner a daemon-hosted chat runs its `task` children through. With `daemon.lanesDir` set, the
@@ -927,7 +931,7 @@ pub(super) fn follow_approvals(from: &SessionEntry, to: &Rc<SessionEntry>) {
 /// A chat of `request`'s project on `model`, or on its usual model with `None`, built to learn what this
 /// machine can run. It saves nothing and starts no extension or MCP server. The caller releases it.
 pub(super) async fn probe_chat(request: &OpenRequest, model: Option<&str>) -> anyhow::Result<Chat> {
-    let (chat, _, _) = new_chat(Open {
+    let (chat, _, _, _) = new_chat(Open {
         cwd: &request.cwd,
         model,
         thinking: None,
@@ -967,7 +971,7 @@ pub(super) async fn usual_model(request: &OpenRequest) -> anyhow::Result<String>
 
 /// A chat with the ask channel the daemon forwards to the attached client. It needs no lane
 /// runtime.
-async fn new_chat(open: Open<'_>) -> anyhow::Result<(Chat, UnboundedReceiver<AskRequest>, UnboundedReceiver<ApprovalNotice>)> {
+async fn new_chat(open: Open<'_>) -> anyhow::Result<(Chat, Vec<String>, UnboundedReceiver<AskRequest>, UnboundedReceiver<ApprovalNotice>)> {
     let Open {
         cwd,
         model,
@@ -1025,7 +1029,7 @@ async fn new_chat(open: Open<'_>) -> anyhow::Result<(Chat, UnboundedReceiver<Ask
     // has someone to send the notice to, so this sender keeps the gate holding; the caller's
     // `watch_approvals` answers the notices.
     let (approvals, notices) = tokio::sync::mpsc::unbounded_channel();
-    let chat = Chat::new_in_installing(
+    let (chat, warnings) = Chat::new_in_installing(
         Some(cwd),
         model,
         None,
@@ -1037,7 +1041,7 @@ async fn new_chat(open: Open<'_>) -> anyhow::Result<(Chat, UnboundedReceiver<Ask
         install,
     )
     .await?;
-    Ok((chat, asks, notices))
+    Ok((chat, warnings, asks, notices))
 }
 
 /// Ends the turn of a second interactive root chat on `entry`'s project, which a new interactive attach

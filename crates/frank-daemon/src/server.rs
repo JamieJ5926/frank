@@ -1878,6 +1878,7 @@ async fn attach_to<T: Transport>(
         id,
         session: Box::new(snapshot),
         header,
+        warnings: entry.take_attach_warnings(),
     })
 }
 
@@ -2705,6 +2706,7 @@ async fn rpc<T: Transport>(
         RpcCommand::DeleteSessionFile(delete) => Some(delete.path.clone()),
         _ => None,
     };
+    let new_session = matches!(&command, RpcCommand::NewSession(_));
     let work = session::idle_mut(&mut *chat, &kind, command, &token);
     let outcome = read_while(transport, registry, bound.as_ref(), entry.id(), held, work).await;
     if cancellable {
@@ -2716,6 +2718,13 @@ async fn rpc<T: Transport>(
     if compacting {
         entry.end_compacting();
     }
+    // `/new` builds a chat whose warnings (a broken rule file among them) ride the attach reply its
+    // reattaching client asks for, rather than being printed on the daemon's own stderr.
+    let attach_warnings = if new_session && outcome.is_ok() {
+        chat.take_warnings()
+    } else {
+        Vec::new()
+    };
     chat.put_back();
     let adopted = registry.adopt_identity(&entry);
     // An adopt onto a file another entry owns moves no subscribers, so this connection moves alone.
@@ -2725,6 +2734,7 @@ async fn rpc<T: Transport>(
         bound.subscription = entry.move_subscriber(bound.subscription, &adopted);
     }
     let entry = adopted;
+    entry.put_attach_warnings(attach_warnings);
     // `/resume` and `/new` replace the chat, so the wake must watch the new chat's children.
     registry.watch_wakes(&entry);
     // A command that cancelled an idle compaction sends the steers held during it.

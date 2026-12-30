@@ -445,8 +445,8 @@ impl super::ChatInner {
         let line = self.mirror_line()?;
         self.rpc_line("mirror", line).await
     }
-    /// No warning is raised on the client: the daemon prints its own at open, and a refreshed
-    /// mirror carries no warning list.
+    /// Notices this client raised itself, and attach-reply warnings held before a warning sink was
+    /// set. A refreshed mirror carries no warning list.
     pub fn take_warnings(&self) -> Vec<String> {
         let mut warnings = std::mem::take(&mut *self.warnings.borrow_mut());
         if let Turns::Outside(session) = &self.turns

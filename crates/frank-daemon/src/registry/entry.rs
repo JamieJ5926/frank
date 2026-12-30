@@ -376,6 +376,9 @@ pub struct SessionEntry {
     /// The last terminal outcome of a side question (`Answer`, `Failed`, `Cancelled`), kept for a client
     /// whose queue dropped its broadcast: the attach snapshot carries it. Cleared when the next one starts.
     btw_last: RefCell<Option<BtwOutcome>>,
+    /// Build warnings (a broken rule file among them) not yet shown to a client: the next `Attached`
+    /// reply carries them once.
+    attach_warnings: RefCell<Vec<String>>,
     /// Bumped on every change a wake waits on: a turn starts or ends, a client attaches or
     /// detaches, or a chat is put in place.
     gate: watch::Sender<u64>,
@@ -435,6 +438,7 @@ impl SessionEntry {
             wake: RefCell::new(None),
             btw: RefCell::new(None),
             btw_last: RefCell::new(None),
+            attach_warnings: RefCell::new(Vec::new()),
             gate: watch::channel(0).0,
             asks: RefCell::new(None),
             approval_owner: RefCell::new(None),
@@ -577,6 +581,18 @@ impl SessionEntry {
             Some(chat) => history_unreadable(&chat),
             None => self.written.get(),
         }
+    }
+
+    /// Queues build warnings for this session's next `Attached` reply.
+    pub fn put_attach_warnings(&self, warnings: Vec<String>) {
+        if !warnings.is_empty() {
+            self.attach_warnings.borrow_mut().extend(warnings);
+        }
+    }
+
+    /// Takes the warnings queued for this session's next `Attached` reply.
+    pub fn take_attach_warnings(&self) -> Vec<String> {
+        std::mem::take(&mut *self.attach_warnings.borrow_mut())
     }
 
     pub fn put_chat(&self, chat: Chat) {

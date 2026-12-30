@@ -110,7 +110,12 @@ impl super::ChatInner {
             .await
             .map_err(daemon_down)?
         {
-            frank_rpc::protocol::ServerMsg::Attached { session, .. } => *session,
+            frank_rpc::protocol::ServerMsg::Attached { session, warnings, .. } => {
+                for warning in warnings {
+                    chat.forward_warning(warning);
+                }
+                *session
+            }
             other => return Err(reply_error(other)),
         };
         chat.adopt(&snapshot);
@@ -134,7 +139,12 @@ impl super::ChatInner {
             copy.keep();
         }
         match self.host()?.call(Op::Open(request)).await? {
-            frank_rpc::protocol::ServerMsg::Attached { session, .. } => Ok(*session),
+            frank_rpc::protocol::ServerMsg::Attached { session, warnings, .. } => {
+                for warning in warnings {
+                    self.forward_warning(warning);
+                }
+                Ok(*session)
+            }
             // The daemon's refusal is typed as one, so a caller can tell it from a reply it could not read.
             frank_rpc::protocol::ServerMsg::Error { code, message, .. } => {
                 Err(anyhow::Error::new(frank_rpc::client::ClientError::Daemon {
@@ -233,7 +243,12 @@ impl super::ChatInner {
             }))
             .await?
         {
-            frank_rpc::protocol::ServerMsg::Attached { session, .. } => *session,
+            frank_rpc::protocol::ServerMsg::Attached { session, warnings, .. } => {
+                for warning in warnings {
+                    self.forward_warning(warning);
+                }
+                *session
+            }
             other => return Err(reply_error(other)),
         };
         self.adopt(&snapshot);
@@ -461,7 +476,12 @@ impl super::ChatInner {
                     }))
                     .await?
                 {
-                    frank_rpc::protocol::ServerMsg::Attached { session, .. } => *session,
+                    frank_rpc::protocol::ServerMsg::Attached { session, warnings, .. } => {
+                        for warning in warnings {
+                            self.forward_warning(warning);
+                        }
+                        *session
+                    }
                     other => return Err(reply_error(other)),
                 },
             };
@@ -679,7 +699,12 @@ impl super::ChatInner {
             .await
             .map_err(|error| Miss::of(daemon_down(error)))?
         {
-            frank_rpc::protocol::ServerMsg::Attached { session, .. } => *session,
+            frank_rpc::protocol::ServerMsg::Attached { session, warnings, .. } => {
+                for warning in warnings {
+                    self.forward_warning(warning);
+                }
+                *session
+            }
             other => return Err(Miss::of(reply_error(other))),
         };
         if self.takeovers.get() != takeover {

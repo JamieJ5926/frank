@@ -420,6 +420,15 @@ impl super::ChatInner {
             let _ = sink.send(text);
         }
     }
+    /// Forwards a warning an attach reply carried: to the chat's warning sink when one is set,
+    /// else kept for `take_warnings`, so the first open (before the screen wires its sink) still shows it.
+    pub(super) fn forward_warning(&self, text: String) {
+        if let Some(sink) = self.warning_sink.borrow().as_ref() {
+            let _ = sink.send(text);
+        } else {
+            self.warnings.borrow_mut().push(text);
+        }
+    }
     /// Sets where the daemon's build refresh goes. Without one, the refresh is dropped.
     pub fn set_build_sink(&self, sink: UnboundedSender<()>) {
         *self.build_sink.borrow_mut() = Some(sink);

@@ -23,7 +23,8 @@ token), and the id is never the authority for a decision.
 
 ## Compatibility
 
-- `PROTOCOL_MINOR` is 85. A peer of another major is refused at the hello, as before.
+- `PROTOCOL_MINOR` is 86. A peer of another major is refused at the hello, as before.
+- `ServerMsg::Attached.warnings` (minor 86) carries the session chat's build warnings, such as a broken rule file, once to the client that attaches, which shows them; a minor-85 daemon omits it and it reads empty. It adds no capability.
 - `LaneRow.delivered` (minor 85) says the lane's result reached its launcher, by the children ledger of the daemon that ran it. It is set on a settled lane only, and a row from a minor-84 daemon reads `false`. It adds no capability.
 - `Op::Approvals` (minor 84, capability `approvals`), `{"op":"approvals","call":{"type":"list"}}` or `{"type":"resolve","ticket":"<id>","approve":true}`, with an optional `session`. The reply `approvals` holds the pending tickets the daemon's own journal has for that session, after the call. A chat attached to a daemon on another machine answers through it; the chat never reads its local folder while attached to a peer.
 - `Op::PutKbMap` (minor 83, capability `put_kb_map`) sends the text of the placing machine's research map to the machine it places a lane on, which writes it to `kb-received/MAP.md` in its own agent folder. A client sends it only to a daemon whose hello names the capability.

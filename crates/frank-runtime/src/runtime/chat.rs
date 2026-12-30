@@ -295,11 +295,16 @@ impl Chat {
         approvals: Option<ApprovalSender>,
         task_look: TaskLook,
     ) -> Result<Self> {
-        Self::new_in_installing(cwd, model_id, account, trust_override, flags, ask, approvals, task_look, false).await
+        let (chat, warnings) =
+            Self::new_in_installing(cwd, model_id, account, trust_override, flags, ask, approvals, task_look, false)
+                .await?;
+        print_warnings(&warnings);
+        Ok(chat)
     }
 
     /// `new_in`, installing the opened session as its file's writer before the build writes when
-    /// `install` is set: for a caller that knows no chat it keeps writes that file.
+    /// `install` is set: for a caller that knows no chat it keeps writes that file. Returns the
+    /// build's warnings for the caller to show, since a daemon chat's stderr is no screen.
     #[allow(clippy::too_many_arguments)]
     pub async fn new_in_installing(
         cwd: Option<&Path>,
@@ -311,7 +316,7 @@ impl Chat {
         approvals: Option<ApprovalSender>,
         task_look: TaskLook,
         install: bool,
-    ) -> Result<Self> {
+    ) -> Result<(Self, Vec<String>)> {
         // The daemon loads a chat again under `claimed`. It resumes only when its transcript is on disk,
         // plain or compressed; a claimed session never written holds no turn and starts up.
         let claimed_written = flags
@@ -343,8 +348,8 @@ impl Chat {
             install,
         ))
         .await?;
-        print_warnings(&chat.take_warnings());
-        Ok(chat)
+        let warnings = chat.take_warnings();
+        Ok((chat, warnings))
     }
 
     /// Installs the spawner the chat's `task` tools run children through, so each child is a
