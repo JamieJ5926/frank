@@ -674,7 +674,7 @@ fn assemble_print_messages(
     let turns: Vec<String> = std::iter::once(assembled.text).chain(messages.iter().skip(1).map(|message| (*message).to_owned())).filter(|turn| !turn.trim().is_empty()).collect();
     if turns.is_empty() {
         eprintln!("frank: no message: pass one as an argument, after -p, or on stdin");
-        return Err(ExitCode::FAILURE);
+        return Err(ExitCode::from(2));
     }
     Ok((turns, assembled.images))
 }
