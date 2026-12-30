@@ -55,6 +55,16 @@ pub fn is_test_class(cmd: &str) -> bool {
     matches!(cmd, "cargo_test" | "cargo_nextest")
 }
 
+/// The bare command class of a memory key: its first two `_` tokens, which `cmd` (`cargo_<sub>`)
+/// and the selectors `mem_key` appends after it both start with (`cargo_build_profile-dist_p-x` is
+/// `cargo_build`; `cargo_nextest_run` is `cargo_nextest`, the test class).
+fn class_of(key: &str) -> &str {
+    match key.match_indices('_').nth(1) {
+        Some((at, _)) => &key[..at],
+        None => key,
+    }
+}
+
 /// The memory `claim_booking` books for one claim, in KiB, and the `book_basis` text that
 /// explains it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -162,6 +172,8 @@ pub fn cap_gib(test_class: bool, max_gb: f64, test_max_gb: Option<f64>) -> f64 {
 /// `claim_booking`: the nearest-rank `policy.percentile` of the command's last `policy.window`
 /// recorded peaks on `host` (`<slot_dir>/memclass/<host>/<cmd>.peaks`, else the max file as one
 /// record), or the cap while fewer than `policy.min_records` are recorded; never above the cap.
+/// A `cmd` key with no peaks books from its class (see [`class_of`]) on the same machine, so a
+/// long selector key is not booked at the cap while its class has peaks.
 pub fn booking(
     slot_dir: &Path,
     host: &str,
@@ -188,6 +200,22 @@ pub fn booking(
     } else {
         Vec::new()
     };
+    let mut class_note = String::new();
+    let class = class_of(cmd);
+    if recs.is_empty() && class != cmd {
+        let class_rec = slot_dir.join("memclass").join(host).join(class);
+        let class_peaks = with_suffix(&class_rec, ".peaks");
+        if readable(&class_peaks) {
+            recs = peaks_from_file(&class_peaks, policy.window);
+        } else if readable(&class_rec) {
+            recs = max_file_peak(&class_rec).into_iter().collect();
+        }
+        if !recs.is_empty() {
+            rec = class_rec;
+            recorded_on = None;
+            class_note = format!("; key {cmd} has none, booked by its class {class}");
+        }
+    }
     if recs.is_empty() {
         return Booking {
             kib: cap_kib,
@@ -223,6 +251,7 @@ pub fn booking(
     if let Some(from) = recorded_on {
         basis = format!("{basis}; recorded on {from}, none on {host}");
     }
+    basis.push_str(&class_note);
     let mut kib = mib.saturating_mul(1024);
     if kib > cap_kib {
         kib = cap_kib;
