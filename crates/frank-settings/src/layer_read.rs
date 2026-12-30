@@ -87,11 +87,19 @@ pub(super) fn parse_layer(
     Ok(table)
 }
 
+/// The path segments of the unknown keys in `text` read from `path`, before any edit is checked.
+pub(crate) fn unknown_keys_in(path: &Path, text: &str) -> Result<Vec<Vec<String>>> {
+    let mut table = parse_table(path, text)?;
+    Ok(unknown_keys(&mut table))
+}
+
 /// Parses `text` read from `path`, applies the moved-key refusal and checks the layer, without
-/// resolving strings or running any `!command`.
+/// resolving strings or running any `!command`. An unknown key is dropped from the checked copy
+/// only: the file's text keeps it, and the load that reads the file names it as a warning.
 pub(crate) fn check_text(path: &Path, text: &str) -> Result<toml::Table> {
     let mut table = parse_table(path, text)?;
     check_moved_keys(path, &mut table)?;
+    drop_unknown_keys(path, &mut table);
     check_layer(path, &table)?;
     Ok(table)
 }

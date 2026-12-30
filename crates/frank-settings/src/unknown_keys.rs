@@ -12,17 +12,25 @@ use crate::{actions, balance, chan, fx, lookup, lsp, magic, pretty, registry, re
 /// unknown. A key the registry names with the wrong shape is left alone: `check_layer` reports it
 /// as the error it is.
 pub(crate) fn drop_unknown_keys(path: &Path, table: &mut toml::Table) -> Vec<String> {
-    let mut unknown = Vec::new();
-    scan_keys("", table, &mut unknown);
-    unknown
+    unknown_keys(table)
         .into_iter()
-        .map(|dotted| {
+        .map(|segments| {
             format!(
-                "warning: {}: unknown settings key `{dotted}` ignored",
-                path.display()
+                "warning: {}: unknown settings key `{}` ignored",
+                path.display(),
+                segments.join(".")
             )
         })
         .collect()
+}
+
+/// Removes every unknown key from `table` and returns each one as its path segments, the TOML keys
+/// from the top. A literal quoted key `"a.b"` and the nested `a` then `b` both read `a.b` dotted,
+/// so only the segments tell them apart.
+pub(crate) fn unknown_keys(table: &mut toml::Table) -> Vec<Vec<String>> {
+    let mut unknown = Vec::new();
+    scan_keys(&[], table, &mut unknown);
+    unknown
 }
 
 /// Tables whose rows the user names, with the keys one row holds. A row name is not a registry
@@ -46,16 +54,15 @@ const NAMED_ROWS: &[(&str, &[&str])] = &[
 /// names keys under is walked, a row of a table in [`NAMED_ROWS`] keeps its row keys and drops the
 /// rest, and a table the registry names as one id is kept whole, its rows being the user's to
 /// name. Anything else goes whole, so an unknown table is one warning, not one per leaf.
-fn scan_keys(prefix: &str, table: &mut toml::Table, unknown: &mut Vec<String>) {
+fn scan_keys(prefix: &[String], table: &mut toml::Table, unknown: &mut Vec<Vec<String>>) {
     table.retain(|key, value| {
-        let dotted = if prefix.is_empty() {
-            key.to_owned()
-        } else {
-            format!("{prefix}.{key}")
-        };
+        let mut path = prefix.to_vec();
+        path.push(key.to_owned());
+        // The registry names its keys dotted, so the lookups below test the dotted text.
+        let dotted = path.join(".");
         if let Some(keys) = row_keys(&dotted) {
             if let toml::Value::Table(rows) = value {
-                drop_row_keys(&dotted, rows, keys, unknown);
+                drop_row_keys(&path, rows, keys, unknown);
             }
             return true;
         }
@@ -64,17 +71,17 @@ fn scan_keys(prefix: &str, table: &mut toml::Table, unknown: &mut Vec<String>) {
         }
         if named_below(&dotted) {
             if let toml::Value::Table(child) = value {
-                scan_keys(&dotted, child, unknown);
+                scan_keys(&path, child, unknown);
             }
             return true;
         }
-        unknown.push(dotted);
+        unknown.push(path);
         false
     });
 }
 
 /// Drops every key of every `rows` table that the row key list does not hold, one warning per key.
-fn drop_row_keys(dotted: &str, rows: &mut toml::Table, keys: &[&str], unknown: &mut Vec<String>) {
+fn drop_row_keys(path: &[String], rows: &mut toml::Table, keys: &[&str], unknown: &mut Vec<Vec<String>>) {
     for (row, value) in rows.iter_mut() {
         let Some(fields) = value.as_table_mut() else {
             continue;
@@ -82,7 +89,10 @@ fn drop_row_keys(dotted: &str, rows: &mut toml::Table, keys: &[&str], unknown: &
         fields.retain(|key, _| {
             let known = keys.contains(&key);
             if !known {
-                unknown.push(format!("{dotted}.{row}.{key}"));
+                let mut hit = path.to_vec();
+                hit.push(row.to_owned());
+                hit.push(key.to_owned());
+                unknown.push(hit);
             }
             known
         });

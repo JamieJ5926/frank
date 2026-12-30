@@ -265,6 +265,19 @@ pub fn set(
             Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
         };
         let after = edited_text(path, current.as_deref(), edit).map_err(|error| format!("{error:#}"))?;
+        // Unknown keys the file already holds stay; one this command adds is refused, naming the key.
+        let known_before = crate::layer_read::unknown_keys_in(path, &before).map_err(|error| format!("{error:#}"))?;
+        if let Some(key) = crate::layer_read::unknown_keys_in(path, &after)
+            .map_err(|error| format!("{error:#}"))?
+            .into_iter()
+            .find(|key| !known_before.contains(key))
+        {
+            return Err(format!(
+                "unknown settings key `{}` in {}: not written; the settings file keeps only the unknown keys it already had",
+                key.join("."),
+                path.display()
+            ));
+        }
         let table = crate::layer_read::check_text(path, &after).map_err(|error| format!("{error:#}"))?;
         written_tables.push((path.clone(), table));
         rendered.push((path, edit, before, after));

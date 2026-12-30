@@ -43,7 +43,7 @@ pub(crate) use value_text::json_map;
 pub use chat_design::ChatDesign;
 pub use value_text::value_edit;
 use value_text::{queue_mode_name, retention_name, skill_invocation_name, text_or_unset, trust_name};
-use unknown_keys::drop_unknown_keys;
+use unknown_keys::{drop_unknown_keys, unknown_keys};
 use moved_keys::check_moved_keys;
 use layer_read::{Reading, UNRESOLVED_COMMAND, parse_layer, read_layer};
 pub use layer_read::{validate_global_only, validate_version_fatal};
