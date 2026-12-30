@@ -461,7 +461,7 @@ enum Advance {
     Refused(&'static str),
 }
 
-const NO_NEXT_STEP: &str = "no next step";
+const NO_NEXT_STEP: &str = "no later step on this route, so the call stops here: retry after the limit clears, or pick another model";
 const NOT_ADMITTED: &str = "fallbackOn does not admit it";
 
 /// Whether `reply` stays in the history a later request carries. A lane that falls back moves to any later
