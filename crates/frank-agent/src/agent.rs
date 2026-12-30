@@ -448,7 +448,7 @@ pub struct Agent {
 
 /// Each held definition's `wire_units`, and the bytes the definitions take in RAM.
 fn tool_sizes(tools: &[Box<dyn AgentTool>]) -> (Vec<usize>, u64) {
-    let units = tools.iter().map(|tool| wire_units(tool.definition())).collect();
+    let units = tools.iter().map(|tool| wire_units(tool.offered_definition())).collect();
     let bytes = tools
         .iter()
         .map(|tool| {

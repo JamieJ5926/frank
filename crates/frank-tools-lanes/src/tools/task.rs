@@ -122,6 +122,10 @@ impl AgentTool for Amending {
         self.task.definition()
     }
 
+    fn offered_definition(&self) -> &Tool {
+        self.task.offered_definition()
+    }
+
     /// An empty `tasks` beside `wait` or `amend` is absent, as `TaskParams::call` reads it. It is
     /// dropped here because the schema's `minItems` would refuse the call before the tool ran it.
     fn prepare_arguments(&self, mut args: JsonObject) -> JsonObject {

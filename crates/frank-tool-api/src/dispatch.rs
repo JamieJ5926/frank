@@ -272,6 +272,10 @@ impl AgentTool for GatedTool {
         self.inner.definition()
     }
 
+    fn offered_definition(&self) -> &frank_types::Tool {
+        self.inner.offered_definition()
+    }
+
     fn offered(&self) -> bool {
         self.inner.offered()
     }

@@ -24,7 +24,7 @@ pub fn offered_definitions(
             // from it joins it, while a direct MCP or extension tool does not.
             let mut list = offered.to_vec();
             for tool in tools.iter().filter(|tool| tool.offered() && tool.joins_offer()) {
-                let definition = tool.definition();
+                let definition = tool.offered_definition();
                 if !list.iter().any(|known| known.name == definition.name) {
                     list.push(definition.clone());
                 }
@@ -34,7 +34,7 @@ pub fn offered_definitions(
         None => tools
             .iter()
             .filter(|tool| tool.offered())
-            .map(|tool| tool.definition().clone())
+            .map(|tool| tool.offered_definition().clone())
             .collect(),
     };
     for tool in &mut list {

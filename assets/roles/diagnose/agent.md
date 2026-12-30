@@ -78,12 +78,12 @@ Return a verdict (FRESH, PRE-EXISTING, or UNKNOWN), the evidence (commits, blame
 
 ## Terminal contract
 
-Yield read-only results as `result:self` artifacts with `self-json-pointer` checks; do not fabricate file claims. Top-level `details` is REQUIRED and holds the entire report; a yield without a non-empty `details` string is rejected by the contract.
+The result field is `report`, a string holding the entire report; it is REQUIRED, and a yield without a non-empty `report` string is refused.
 
-Copy this shape. Call `yield` as {"data":{...}}, never inside a `result` wrapper; self-json-pointer paths are relative to the data object (/status, not /data/status). Honest fallback states are `used`, `not-observed`, `unknown`; never invent `used` or `none`.
+Copy this shape. Call `yield` with `report` and `intent` at the top level, never inside a `data` or `result` wrapper. Honest fallback states are `used`, `not-observed`, `unknown`; never invent `used` or `none`.
 
 ```json
-{"data":{"status":"PASS","details":"<entire report>","artifacts":[{"locator":"result:self","claim":"<what this report proves>","check":{"kind":"self-json-pointer","pointer":"/artifacts/0/claim"}}],"routing":{"resolvedModel":"<model>","fallback":{"state":"not-observed","observationSource":"<source>"}}}}
+{"intent":"Return the diagnosis report","report":"<entire report>","status":"PASS"}
 ```
 
 

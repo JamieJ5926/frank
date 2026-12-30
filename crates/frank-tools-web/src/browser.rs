@@ -75,6 +75,10 @@ impl AgentTool for GuardedSession {
         self.inner.definition()
     }
 
+    fn offered_definition(&self) -> &Tool {
+        self.inner.offered_definition()
+    }
+
     fn offered(&self) -> bool {
         self.inner.offered()
     }

@@ -86,6 +86,13 @@ pub enum InterruptMode {
 pub trait AgentTool {
     fn definition(&self) -> &Tool;
 
+    /// The definition offered to the model, when it differs from the held one. A call is still
+    /// validated against `definition`, so a requirement the model should satisfy to make a valid
+    /// call may live here without changing what the harness accepts from the wire.
+    fn offered_definition(&self) -> &Tool {
+        self.definition()
+    }
+
     /// Whether the model is offered this tool. A tool that is not offered still answers a call
     /// that names it, so a model that calls it anyway gets the tool's own refusal instead of
     /// `not found`.

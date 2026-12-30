@@ -39,7 +39,10 @@ loop's validator compiles the tool's own `parameters` and never sees the added f
 removes `intent` from the arguments (`strip_intent`, same file) before `prepare_arguments` and
 validation, so the tool never receives it while the transcript's tool call still records it. The
 repeat-call reminder (`loop.repeatToolCallThresholds`) also compares a call with the injected
-`intent` left out, so a repeated call worded with a new intent still counts as repeated.
+`intent` left out, so a repeated call worded with a new intent still counts as repeated. The
+offered definition can differ from the held one: `yield` offers `report` as required on a seat with
+no `output` schema, beside `intent`, while its held `parameters` keep `report` optional so an empty
+call still reaches the empty-result retry (`offered_definition`, `yield_tool.rs`).
 
 For one call repeated back to back with the same result, the model gets a gentle note at the first
 count in `loop.repeatToolCallThresholds`, and at each later count a reminder that names the tool,
@@ -712,14 +715,17 @@ and the tool result is `approved` or `rejected`. A reply the user typed instead 
 # `yield`
 
 Submits a child's final result object to its parent and ends the child's turn. A seat with no
-`output` schema puts its result text in a `report` string; a seat with a schema fills the schema's
-fields. A gated seat adds a required opener line to the report. Use `yield` once, as the last call of a child: the parent receives the result through it, not through `hub`. A `yield` runs after the other tool calls of its reply have finished, so its check sees their results.
+`output` schema puts its result text in a `report` string, which its offered schema requires beside
+`intent`; a seat with a schema fills the schema's fields. A gated seat adds a required opener line
+to the report. Use `yield` once, as the last call of a child: the parent receives the result through it, not through `hub`. A `yield` runs after the other tool calls of its reply have finished, so its check sees their results.
 
 A `yield` whose arguments hold no field (the wire-only `intent` is removed before the tool runs, so an intent-only call is empty) is a bare yield. It takes the text of the assistant message that issued it, and only when that message wrote text; prose from an earlier message is never the result. A bare yield whose message wrote no text is refused as an empty object, and on a seat with no `output` schema the refusal names `report`, the field the result text goes under. Up to `task.emptyResultRetries` such refusals go back to the child, then it ends failed.
 
 The tool description states the contract, so the first call can pass:
 
-- A seat with no `output` schema is told that `report` is a string.
+- A seat with no `output` schema has `report` required in the offered schema, beside `intent`, and
+  is told that `report` is a string. The tool's own parameters keep `report` optional, so the
+  harness validator still lets a bare `yield` reach the empty-result retry.
 - When the brief has the line `deliverable: code`, the report's first line opens `READY <sha>` (the
   description asks for the full 40 characters), `BLOCKED <reason>`, `ALREADY-FIXED <sha>` (a commit
   already on the trunk) or `ROUTINE <reason>` (no commit needed). In a lane's own worktree, `ROUTINE`

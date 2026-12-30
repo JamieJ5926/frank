@@ -505,6 +505,10 @@ pub fn seed_brief(agent: &frank_agent::agent::Agent, last: &LastAssistantText) {
 
 pub struct YieldTool {
     definition: Tool,
+    /// What the model is offered: `definition`, with `report` required when the seat has no
+    /// `output` schema. A call is validated against `definition`, which keeps `report` optional so
+    /// an empty one still reaches `prepare_empty` and its retry budget.
+    offered_definition: Tool,
     output: Option<OutputSchema>,
     limits: YieldLimits,
     /// What the child has written and how many tool calls it has made, for an empty payload to
@@ -626,17 +630,33 @@ impl YieldTool {
                 "additionalProperties": true
             }),
         };
+        // A seat with no `output` schema has `report` required on the wire, beside the injected
+        // `intent`, so an intent-only call is not schema-complete and a model can see what its
+        // result needs. The held definition keeps `report` optional so `{}` reaches
+        // `prepare_empty` and spends the empty-result retry budget.
+        let mut offered_parameters = parameters.clone();
+        if output.is_none()
+            && let Some(schema) = offered_parameters.as_object_mut()
+        {
+            schema.insert("required".to_owned(), json!(["report"]));
+        }
         let brief = last_text.brief();
         let description = fill(
             &yield_text.description,
             &[("userOnlyChoices", yield_text.user_only_choices.as_str())],
         ) + &report_contract(output.as_ref())
             + &required_fields(output.as_ref());
+        let name = NAME.as_str().to_owned();
         Self {
             definition: Tool {
-                name: NAME.as_str().to_owned(),
-                description,
+                name: name.clone(),
+                description: description.clone(),
                 parameters,
+            },
+            offered_definition: Tool {
+                name,
+                description,
+                parameters: offered_parameters,
             },
             output,
             limits,
@@ -1369,6 +1389,10 @@ fn unwrap_envelope(args: &JsonObject, output: Option<&OutputSchema>, code_lane: 
 impl AgentTool for YieldTool {
     fn definition(&self) -> &Tool {
         &self.definition
+    }
+
+    fn offered_definition(&self) -> &Tool {
+        &self.offered_definition
     }
 
     /// A yield judges the list its reply's other calls write, so it runs alone once they have settled.
