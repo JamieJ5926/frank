@@ -335,13 +335,22 @@ fn bundle_repo(
     let head = git_answer(&repo.path, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])?;
     let mut tips: BTreeSet<String> = BTreeSet::new();
     tips.extend(head.as_deref().map(str::to_owned));
-    for line in git_out(&repo.path, &["for-each-ref", "--format=%(objectname) %(objecttype) %(*objectname)"])?.lines() {
+    // A linked worktree's shared refs (branches, tags, gate and lane refs) live in the project's store, which
+    // survives the folder, so they are not tips: only its own per-worktree refs are. An own clone lists every ref.
+    // Leftover `frank-kept` temp refs of earlier saves are not tips: each save makes its own, and the work they
+    // point at is in the live worktree, which the next save snapshots again.
+    let mut listed = vec!["for-each-ref", "--format=%(refname) %(objectname) %(objecttype) %(*objectname)"];
+    if !repo.clone {
+        listed.extend(["refs/worktree", "refs/bisect", "refs/rewritten"]);
+    }
+    for line in git_out(&repo.path, &listed)?.lines() {
         let mut parts = line.split(' ');
-        match (parts.next(), parts.next(), parts.next()) {
-            (Some(sha), Some("commit"), _) => {
+        match (parts.next(), parts.next(), parts.next(), parts.next()) {
+            (Some(name), _, _, _) if name.starts_with("refs/worktree/frank-kept/") => {}
+            (Some(_), Some(sha), Some("commit"), _) => {
                 tips.insert(sha.to_owned());
             }
-            (Some(_), Some("tag"), Some(peeled)) if !peeled.is_empty() => {
+            (Some(_), Some(_), Some("tag"), Some(peeled)) if !peeled.is_empty() => {
                 tips.insert(peeled.to_owned());
             }
             _ => {}
