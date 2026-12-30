@@ -112,6 +112,10 @@ pub(in crate) async fn run(
                         return Ok(Next::Idle);
                     }
                 }
+                Some(Event::Resize(..)) => {
+                    ui.resized = true;
+                    ui.render(chat)?;
+                }
                 Some(_) => {}
             }
         }

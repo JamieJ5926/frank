@@ -20,6 +20,7 @@ use ratatui::crossterm::event;
 use ratatui::crossterm::event::DisableBracketedPaste;
 use ratatui::crossterm::event::DisableMouseCapture;
 use ratatui::crossterm::event::EnableBracketedPaste;
+use ratatui::crossterm::event::EnableMouseCapture;
 use ratatui::crossterm::event::Event;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::crossterm::event::KeyEventKind;
@@ -42,6 +43,30 @@ static MASTER: AtomicI32 = AtomicI32::new(-1);
 
 /// The real tty's raw mode while a child editor has it cooked.
 static REAL_RAW: Mutex<Option<libc::termios>> = Mutex::new(None);
+
+/// The real tty's modes from the chat's first `enter`: the cooked mode the shell left it in, and the
+/// raw mode `enable_raw_mode` set. A SIGTSTP puts the cooked mode back, and a SIGCONT the raw one.
+#[derive(Clone, Copy)]
+struct TtyModes {
+    cooked: libc::termios,
+    raw: libc::termios,
+}
+static TTY_MODES: Mutex<Option<TtyModes>> = Mutex::new(None);
+
+/// Set while a SIGTSTP has restored the terminal, so a frame the chat draws in the meantime is
+/// dropped instead of written over the shell's screen.
+static SUSPENDED: AtomicBool = AtomicBool::new(false);
+
+/// Set by the SIGTSTP self-pipe; the key reader stops, restores and resumes the terminal.
+static SUSPEND_SIGNALED: AtomicBool = AtomicBool::new(false);
+
+/// The SIGTSTP self-pipe, and the write end the handler writes. The handler only wakes the key
+/// reader, which does the restore and stop, so nothing unsafe runs in the signal handler.
+static SUSPEND_WAKE: OnceLock<WakePipe> = OnceLock::new();
+static SUSPEND_FD: AtomicI32 = AtomicI32::new(-1);
+
+/// The SIGTSTP action restored when the chat gives up the terminal.
+static SUSPEND_PREV: Mutex<Option<libc::sigaction>> = Mutex::new(None);
 
 /// Keystrokes a startup query read before the pump existed: `install_splice` writes them into the pty first.
 static HELD_INPUT: Mutex<Vec<u8>> = Mutex::new(Vec::new());
@@ -434,13 +459,31 @@ pub fn start(screen: Screen) -> io::Result<Tui> {
     enter()
 }
 
+/// Turns raw mode on and, on the first `enter` (while fd 0 is still the real tty), remembers the
+/// cooked mode it replaced and the raw mode it set, for the SIGTSTP/SIGCONT stop and continue.
+fn enable_raw_saving_modes() -> io::Result<()> {
+    let first = REAL_STDIN.load(Ordering::SeqCst) < 0;
+    // SAFETY: a zeroed termios is a valid out-buffer for tcgetattr.
+    let mut cooked: libc::termios = unsafe { mem::zeroed() };
+    let have_cooked = first && unsafe { libc::tcgetattr(libc::STDIN_FILENO, &mut cooked) } == 0;
+    ratatui::crossterm::terminal::enable_raw_mode()?;
+    if have_cooked {
+        let mut raw: libc::termios = unsafe { mem::zeroed() };
+        // SAFETY: same out-buffer as above; raw mode was just set on fd 0.
+        if unsafe { libc::tcgetattr(libc::STDIN_FILENO, &mut raw) } == 0 {
+            *TTY_MODES.lock().unwrap_or_else(PoisonError::into_inner) = Some(TtyModes { cooked, raw });
+        }
+    }
+    Ok(())
+}
+
 /// Enters the terminal for the screen `start` recorded. `resume` after a child editor comes here:
 /// the chat does not change its screen mid-run. The alternate-screen path does what
 /// `ratatui::try_init` does, with the crossterm backend writing through the output sink.
 fn enter() -> io::Result<Tui> {
     if !MAIN_SCREEN.load(Ordering::SeqCst) {
         set_panic_hook();
-        ratatui::crossterm::terminal::enable_raw_mode()?;
+        enable_raw_saving_modes()?;
         execute_out(ratatui::crossterm::terminal::EnterAlternateScreen)?;
         return ratatui::Terminal::new(PaletteBackend::new(CrosstermBackend::new(
             TtyOut::default(),
@@ -451,7 +494,7 @@ fn enter() -> io::Result<Tui> {
     // The splice comes before the terminal is built, so stdin is the pty the pump feeds when
     // crossterm's event source registers on it. Built before the splice, the source registers on
     // the pane tty and the pump drains every byte before the reader sees one.
-    ratatui::crossterm::terminal::enable_raw_mode()?;
+    enable_raw_saving_modes()?;
     install_splice()?;
     let (cols, rows) = ratatui::crossterm::terminal::size()?;
     // Raw mode turns off OPOST, so each line break is `\r\n`. The rows-1 breaks put the cursor on
@@ -681,6 +724,7 @@ pub fn spawn_reader(
 ) -> io::Result<()> {
     let wake = WakePipe::new()?;
     let resize = resize_wake()?;
+    let suspend = suspend_wake()?;
     let reader = Arc::new(Reader {
         stop: AtomicBool::new(false),
         done: AtomicBool::new(false),
@@ -702,6 +746,13 @@ pub fn spawn_reader(
     }
     thread::spawn(move || {
         'read: while !reader.stop.load(Ordering::SeqCst) {
+            if SUSPEND_SIGNALED.swap(false, Ordering::SeqCst) {
+                if suspend_for_signal().is_err() {
+                    SUSPENDED.store(false, Ordering::SeqCst);
+                }
+                let _ = tx.send(Event::Resize(0, 0));
+                continue;
+            }
             match event::poll(Duration::ZERO) {
                 Ok(true) => {}
                 // Crossterm holds no event, so wait with no timer on the pty it reads, the wake pipe and the SIGWINCH
@@ -713,7 +764,7 @@ pub fn spawn_reader(
                     } else {
                         -1
                     };
-                    let revents = wait_input(watch, &reader.wake, Some(resize), -1);
+                    let revents = wait_input(watch, &reader.wake, Some(resize), Some(suspend), -1);
                     if revents & HANGUP_EVENTS != 0 {
                         break;
                     }
@@ -728,7 +779,7 @@ pub fn spawn_reader(
                         if let Some(pump) = PUMP_WAKE.get() {
                             pump.wake();
                         }
-                        wait_input(-1, &reader.wake, Some(resize), IDLE_WAIT_MS);
+                        wait_input(-1, &reader.wake, Some(resize), Some(suspend), IDLE_WAIT_MS);
                     }
                     continue;
                 }
@@ -768,6 +819,7 @@ pub fn spawn_reader(
 /// Stops the reader and the pump and cooks the real terminal, so a child editor owns the keys and
 /// the screen. Stdin stays the pty, so crossterm's reader registration survives for `resume`.
 pub fn suspend() {
+    disarm_suspend();
     if let Some(reader) = READER.lock().unwrap_or_else(PoisonError::into_inner).take() {
         reader.stop.store(true, Ordering::SeqCst);
         reader.wake.wake();
@@ -817,6 +869,7 @@ pub fn resume(
     *terminal = enter()?;
     enable_paste()?;
     spawn_reader(tx, timeout, burst_max_bytes, marker_chars, native_surface)?;
+    arm_suspend()?;
     Ok(())
 }
 
@@ -877,6 +930,133 @@ fn resize_wake() -> io::Result<&'static WakePipe> {
     let wake = WakePipe::new()?;
     signal_hook::low_level::pipe::register(libc::SIGWINCH, wake.write.try_clone()?)?;
     Ok(RESIZE_WAKE.get_or_init(|| wake))
+}
+
+/// The SIGTSTP self-pipe, made once. The handler only writes it; the key reader does the restore
+/// and stop, so nothing unsafe runs in the signal handler.
+fn suspend_wake() -> io::Result<&'static WakePipe> {
+    if let Some(wake) = SUSPEND_WAKE.get() {
+        return Ok(wake);
+    }
+    let wake = WakePipe::new()?;
+    Ok(SUSPEND_WAKE.get_or_init(|| wake))
+}
+
+/// Whether a SIGTSTP has restored the terminal, so a new frame must not be written over the shell.
+pub(crate) fn suspended() -> bool {
+    SUSPENDED.load(Ordering::SeqCst)
+}
+
+/// The SIGTSTP handler: writes one byte to the self-pipe and returns. Async-signal-safe.
+extern "C" fn suspend_handler(_signal: libc::c_int) {
+    let fd = SUSPEND_FD.load(Ordering::SeqCst);
+    if fd >= 0 {
+        // SAFETY: one byte to a non-blocking pipe write end the process holds open.
+        let _ = unsafe { libc::write(fd, [1u8].as_ptr().cast(), 1) };
+    }
+}
+
+/// Arms the SIGTSTP handler while the chat owns the terminal, saving the action it replaces.
+/// `resume` arms it again after the external editor, whose own suspend and resume put the default
+/// stop back.
+pub fn arm_suspend() -> io::Result<()> {
+    let wake = suspend_wake()?;
+    let mut prev = SUSPEND_PREV.lock().unwrap_or_else(PoisonError::into_inner);
+    if prev.is_some() {
+        return Ok(());
+    }
+    SUSPEND_FD.store(wake.write.as_raw_fd(), Ordering::SeqCst);
+    // SAFETY: zeroed sigaction is a valid out-value; sigemptyset fills its mask.
+    let mut action: libc::sigaction = unsafe { mem::zeroed() };
+    action.sa_sigaction = suspend_handler as *const () as libc::sighandler_t;
+    // SAFETY: action.sa_mask is a valid sigset_t to fill.
+    unsafe { libc::sigemptyset(&mut action.sa_mask) };
+    action.sa_flags = 0;
+    // SAFETY: both pointers point to live, fully written sigaction values.
+    let mut old: libc::sigaction = unsafe { mem::zeroed() };
+    if unsafe { libc::sigaction(libc::SIGTSTP, &action, &mut old) } != 0 {
+        SUSPEND_FD.store(-1, Ordering::SeqCst);
+        return Err(io::Error::last_os_error());
+    }
+    *prev = Some(old);
+    Ok(())
+}
+
+/// Puts SIGTSTP's previous action back. The shell and a child editor expect the default stop.
+pub fn disarm_suspend() {
+    let old = SUSPEND_PREV
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    if let Some(old) = old {
+        // SAFETY: `old` is the action read from sigaction when the handler was installed.
+        unsafe { libc::sigaction(libc::SIGTSTP, &old, ptr::null_mut()) };
+        SUSPEND_FD.store(-1, Ordering::SeqCst);
+    }
+}
+
+/// Restores the terminal for a SIGTSTP stop, stops the process with SIGTSTP's default action, and
+/// on SIGCONT enters the terminal again. The reader sends a resize afterwards so the chat repaints
+/// the whole screen from scratch. Runs on the key reader thread, where blocking is allowed.
+fn suspend_for_signal() -> io::Result<()> {
+    SUSPENDED.store(true, Ordering::SeqCst);
+    let frames_by = Instant::now() + sink::QUIT_BUDGET;
+    if !sink::drain_by(frames_by) {
+        sink::discard_backlog();
+        drain_output();
+    }
+    let keyboard = KEYBOARD_PUSHED.load(Ordering::SeqCst);
+    let kitty = crate::keys::is_kitty_protocol_active();
+    stop_pump();
+    leave_screen();
+    // The main screen keeps its last frame, so the shell prompt gets a row of its own below it, as
+    // `leave_terminal` does. Raw mode is still on, so the line break is `\r\n`.
+    if MAIN_SCREEN.load(Ordering::SeqCst)
+        && let Ok((_, rows)) = ratatui::crossterm::terminal::size()
+    {
+        let _ = execute_once(MoveTo(0, rows.saturating_sub(1)));
+        let _ = execute_once(Print("\r\n"));
+    } else {
+        let _ = execute_once(ratatui::crossterm::terminal::LeaveAlternateScreen);
+    }
+    let saved = REAL_STDIN.load(Ordering::SeqCst);
+    let tty = if saved >= 0 { saved } else { libc::STDIN_FILENO };
+    let modes = *TTY_MODES.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(modes) = modes {
+        // SAFETY: `tty` is the chat's tty and `modes.cooked` came from tcgetattr on it.
+        unsafe { libc::tcsetattr(tty, libc::TCSANOW, &modes.cooked) };
+    }
+    drain_output();
+    // Stop with SIGTSTP's default action, as the shell expects, then restore on SIGCONT.
+    disarm_suspend();
+    if unsafe { libc::raise(libc::SIGTSTP) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    arm_suspend()?;
+    if let Some(modes) = modes {
+        // SAFETY: as above; `modes.raw` is the mode the chat runs with.
+        unsafe { libc::tcsetattr(tty, libc::TCSANOW, &modes.raw) };
+    }
+    if !MAIN_SCREEN.load(Ordering::SeqCst) {
+        let _ = execute_once(ratatui::crossterm::terminal::EnterAlternateScreen);
+    }
+    let _ = execute_once(EnableBracketedPaste);
+    if keyboard {
+        let flags = KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+            | KeyboardEnhancementFlags::REPORT_EVENT_TYPES
+            | KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS;
+        if execute_once(PushKeyboardEnhancementFlags(flags)).is_ok() {
+            KEYBOARD_PUSHED.store(true, Ordering::SeqCst);
+        }
+        set_kitty_protocol_active(kitty);
+    }
+    let _ = execute_once(EnableMouseCapture);
+    if MASTER.load(Ordering::SeqCst) >= 0 {
+        start_pump()?;
+    }
+    CARET_ROW.store(-1, Ordering::SeqCst);
+    SUSPENDED.store(false, Ordering::SeqCst);
+    Ok(())
 }
 
 fn pump_wake() -> io::Result<&'static WakePipe> {
@@ -1027,7 +1207,7 @@ fn pump(
         }
         if pending.is_empty() {
             // Idle: block until the tty has input or `stop_pump` wakes the pump, then re-check the stop.
-            if wait_input(real, wake, None, -1) == 0 {
+            if wait_input(real, wake, None, None, -1) == 0 {
                 continue;
             }
         } else if !ready(real, HELD_PREFIX_MS) {
@@ -1330,6 +1510,7 @@ fn wait_input(
     fd: libc::c_int,
     wake: &WakePipe,
     resize: Option<&WakePipe>,
+    suspend: Option<&WakePipe>,
     timeout_ms: libc::c_int,
 ) -> libc::c_short {
     let mut pfds = [
@@ -1348,9 +1529,14 @@ fn wait_input(
             events: libc::POLLIN,
             revents: 0,
         },
+        libc::pollfd {
+            fd: suspend.map_or(-1, |pipe| pipe.read.as_raw_fd()),
+            events: libc::POLLIN,
+            revents: 0,
+        },
     ];
-    // SAFETY: `pfds` holds three valid pollfds and the count is 3.
-    if unsafe { libc::poll(pfds.as_mut_ptr(), 3, timeout_ms) } < 0 {
+    // SAFETY: `pfds` holds four valid pollfds and the count is 4.
+    if unsafe { libc::poll(pfds.as_mut_ptr(), 4, timeout_ms) } < 0 {
         if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
             thread::sleep(POLL_ERROR_BACKOFF);
         }
@@ -1361,6 +1547,10 @@ fn wait_input(
     }
     if let Some(pipe) = resize.filter(|_| pfds[2].revents != 0) {
         pipe.drain();
+    }
+    if let Some(pipe) = suspend.filter(|_| pfds[3].revents != 0) {
+        pipe.drain();
+        SUSPEND_SIGNALED.store(true, Ordering::SeqCst);
     }
     pfds[0].revents
 }

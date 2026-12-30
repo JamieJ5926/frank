@@ -825,6 +825,7 @@ pub async fn run_chat(
                 () = super::super::hangup::hung_up(&mut hangup) => Ok(()),
             }
         };
+        terminal::disarm_suspend();
         // A verdict answered on a peer's prompt is sent before the chat exits, whichever way it exits.
         ui.flush_peer_verdicts(&chat).await;
         // The run is over: the record this chat wrote is cleared, so none outlives it. The write result is

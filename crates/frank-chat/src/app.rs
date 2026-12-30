@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::remote::{Idle, Link, RemoteChat as Chat, SwitchJob};
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use frank_config::app::AppDoc;
 use frank_headless::run::expand_chat_mentions;
 use frank_settings::fx::FxPresetsSettings;
@@ -376,7 +376,7 @@ pub(in crate) struct Ui<'a> {
     /// Set by a resize event, cleared by the frame that wipes the screen for it. Every cell of the
     /// old frame is suspect once the terminal changes size, so that frame starts from a cleared
     /// screen rather than from whatever ratatui still believes the terminal holds.
-    resized: bool,
+    pub(in crate) resized: bool,
     /// Whether the left button is down on a selection, so a drag moves its head.
     selecting: bool,
     /// Whether the clipboard write running is a selection, which reports its own notice.
@@ -503,6 +503,7 @@ impl Ui<'_> {
         keys: &mut mpsc::UnboundedReceiver<Event>,
     ) -> Result<()> {
         let enter_at = std::time::Instant::now();
+        frank_tui::terminal::arm_suspend().context("arming the SIGTSTP handler")?;
         self.sync_mouse(true);
         start_trace("run: mouse", enter_at);
         // The hub is read on a timer even while nothing else happens, so a pass that found no new mail goes back to waiting without drawing.

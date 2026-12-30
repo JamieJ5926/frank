@@ -70,7 +70,7 @@ impl Write for TtyOut {
 
     fn flush(&mut self) -> io::Result<()> {
         let chunk = std::mem::take(&mut self.buf);
-        if chunk.is_empty() {
+        if chunk.is_empty() || crate::terminal::suspended() {
             return Ok(());
         }
         sink()?.enqueue(chunk)
