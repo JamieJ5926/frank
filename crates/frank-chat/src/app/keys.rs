@@ -22,7 +22,7 @@ use frank_tui_chat::chat::vim::VimKey;
 use frank_tui_chat::chat::Entry;
 use frank_tui_chat::plan_review::PlanOutcome;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use tokio::task::JoinError;
+use tokio::task::{JoinError, JoinHandle};
 
 use super::stall;
 use super::hide_thinking::persist_hide_thinking;
@@ -404,18 +404,90 @@ impl super::Ui<'_> {
             self.apply_tern_marker(tag);
             return Flow::Continue;
         }
+        let pressed = key_id(key);
+        let (asked, mut just_answered) = self.begin_key(key, pressed.as_deref());
+        if let Some(flow) = self.overlay_key(chat, key).await {
+            return flow;
+        }
+        if let Some(flow) = self.column_key(chat, key, pressed.as_deref(), &asked, &mut just_answered).await {
+            return flow;
+        }
+        let id = key_id(key); let id = id.as_deref();
+        if let Some(flow) = self.panel_focus_key(chat, id) {
+            return flow;
+        }
+        if let Some(name) = id
+            && let Some(flow) = self.settings_key(chat, name).await
+        {
+            return flow;
+        }
+        if let Some(flow) = self.selection_key(id) {
+            return flow;
+        }
+        if let Some(flow) = self.prompt_key(chat, key, id).await {
+            return flow;
+        }
+        if let Some(flow) = self.clipboard_key(id) {
+            return flow;
+        }
+        if let Some(flow) = self.tree_prompt_key(id) {
+            return flow;
+        }
+        if let Some(flow) = self.open_view_key(chat, id).await {
+            return flow;
+        }
+        if let Some(flow) = self.draft_key(key, id) {
+            return flow;
+        }
+        if let Some(flow) = self.cancel_or_undo_key(chat, key, id, asked, &mut just_answered).await {
+            return flow;
+        }
+        if let Some(flow) = self.panel_tab_key(chat, key, id) {
+            return flow;
+        }
+        if let Some(flow) = self.child_key(chat, id) {
+            return flow;
+        }
+        if let Some(flow) = self.tab_key(chat, id) {
+            return flow;
+        }
+        if self.prefs.keys.matches(Action::Quit, id) {
+            return self.quit_flow();
+        }
+        if let Some(flow) = self.model_key(chat, id) {
+            return flow;
+        }
+        if id == Some("tab") {
+            self.state.with_popup_input(false, |state, buf| {
+                state.reopen_overlay(buf, &self.provider, self.look.select_max_visible, false);
+            });
+            return Flow::Continue;
+        }
+        if let Some(flow) = self.reply_key(id) {
+            return flow;
+        }
+        self.transcript_key(key, id)
+    }
+
+    /// The resets every key runs before the chain: the jump clear (not on Enter), the Tern events,
+    /// the input history limit, the disarm of a closed window, and the pending cancel ask and panel
+    /// answer the key takes. Returns those two, which the later tests read.
+    fn begin_key(
+        &mut self,
+        key: &KeyEvent,
+        pressed: Option<&str>,
+    ) -> (Option<String>, Option<(String, JoinHandle<bool>)>) {
         if key.code != ratatui::crossterm::event::KeyCode::Enter {
             self.state.jump_clear();
         }
         self.apply_tern_events(); self.state.input_history_limit = self.prefs.input_history_limit;
         // Any key but the one that armed the window closes it.
-        let pressed = key_id(key);
         let keeps = if self.quit.waits_for(Guarded::Cancel, Instant::now()) {
             Action::Interrupt
         } else {
             Action::Quit
         };
-        if !self.prefs.keys.matches(keeps, pressed.as_deref()) {
+        if !self.prefs.keys.matches(keeps, pressed) {
             self.disarm();
         }
         // Every key drops a pending cancel ask, so a confirm never outlives its row.
@@ -424,28 +496,47 @@ impl super::Ui<'_> {
             frank_sidebar::set_cancel_ask(None);
         }
         // Every key takes the last panel answer's item too, so only the very next key can undo that answer.
-        let mut just_answered = super::panel::take_answered(key);
+        let just_answered = super::panel::take_answered(key);
+        (asked, just_answered)
+    }
+
+    /// The keys of an open overlay: the `/add` flow, then the Pick, Tree, Home, PlanReview, Studio
+    /// and Annotate views. Each takes its keys while open; `None` leaves the key to the chat.
+    async fn overlay_key(&mut self, chat: &Chat, key: &KeyEvent) -> Option<Flow> {
         if self.state.add_provider.is_some() {
-            return self.add_provider_key(key);
+            return Some(self.add_provider_key(key));
         }
         if matches!(self.state.overlay, Overlay::Pick { .. }) {
-            return self.pick_key(chat, key).await;
+            return Some(self.pick_key(chat, key).await);
         }
         if matches!(self.state.overlay, Overlay::Tree { .. }) {
-            return self.tree_key(key);
+            return Some(self.tree_key(key));
         }
         if matches!(self.state.overlay, Overlay::Home(_)) {
-            return self.home_key(chat, key).await;
+            return Some(self.home_key(chat, key).await);
         }
         if matches!(self.state.overlay, Overlay::PlanReview(_)) {
-            return self.plan_key(key);
+            return Some(self.plan_key(key));
         }
         if matches!(self.state.overlay, Overlay::Studio(_)) {
-            return self.studio_key(chat, key);
+            return Some(self.studio_key(chat, key));
         }
         if matches!(self.state.overlay, Overlay::Annotate(_)) {
-            return self.annotate_key(key);
+            return Some(self.annotate_key(key));
         }
+        None
+    }
+
+    /// The keys of the chat's column: the split control, the lane view, the inbox reply, the focused
+    /// column's keys and the panel arrows. `None` leaves the key to the chat.
+    async fn column_key(
+        &mut self,
+        chat: &Chat,
+        key: &KeyEvent,
+        pressed: Option<&str>,
+        asked: &Option<String>,
+        just_answered: &mut Option<(String, JoinHandle<bool>)>,
+    ) -> Option<Flow> {
         // A popup card the layout hid (an approval row left it no body rows) is not drawn, so
         // its focus must not swallow the chat's keys, the approval's y and n among them.
         let column_painted = self
@@ -453,131 +544,167 @@ impl super::Ui<'_> {
             .and_then(|drawn| drawn.1)
             .is_some_and(|rect| !rect.is_empty());
         let column_hidden = self.column_hidden_by_ask() || !column_painted;
-        if !column_hidden && self.agents_chat_split_control(chat, key, pressed.as_deref()) {
-            return Flow::Continue;
+        if !column_hidden && self.agents_chat_split_control(chat, key, pressed) {
+            return Some(Flow::Continue);
         }
         // The lane view keeps its Esc and alt+j/k under an open ask picker (94d641c9aaf), so it
         // is gated only on the column being drawn, not on `column_hidden`.
         if column_painted && self.lane_view_key(key) {
-            return frank_sidebar::lane_detail::take_edit()
-                .map_or(Flow::Continue, Flow::LaneEditor);
+            return Some(frank_sidebar::lane_detail::take_edit()
+                .map_or(Flow::Continue, Flow::LaneEditor));
         }
         if !column_hidden && self.inbox_reply_key(key) {
-            return Flow::Continue;
+            return Some(Flow::Continue);
         }
         // Old Frank's panel focus (run_loop_events.rs, panel_nav.rs): while the column has focus,
         // plain keys drive it and Esc hands focus back to the input. A key the settings bind to a
         // panel action drives the column as that action's old Frank key, so a rebound key walks it.
         // Only a painted column takes keys: not the HUD, and not a popup the layout hid. An open ask
         // picker takes the keys whatever the column shows or has focused.
-        if !column_hidden && frank_sidebar::focused() && super::panel::paints_rows(self.state.sidebar.mode) {
-            use ratatui::crossterm::event::{KeyCode, KeyModifiers};
-            // An open text field (the Devices filter line, a Config page filter or edit, either design) takes
-            // its keys while the column has focus, before the column's own.
-            let plain = !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER);
-            let filter = typed_char(key).is_some() || matches!(key.code, KeyCode::Backspace | KeyCode::Esc | KeyCode::Enter);
-            if self.config_page() && plain && filter && let Some(flow) = self.panel_key(chat, key_id(key).as_deref(), typed_char(key)) {
-                return flow;
+        if !column_hidden
+            && frank_sidebar::focused()
+            && super::panel::paints_rows(self.state.sidebar.mode)
+            && let Some(flow) = self.focused_column_key(chat, key, asked, just_answered).await
+        {
+            return Some(flow);
+        }
+        if !column_hidden && let Some(flow) = self.panel_arrow_key(key) {
+            return Some(flow);
+        }
+        None
+    }
+
+    /// The focused column's keys before its own: an open text field (the Devices filter line, a Config
+    /// page filter or edit), the Config cursor keys and Esc. A plain key then goes to the column; a
+    /// ctrl, alt or super chord falls through to the chat.
+    async fn focused_column_key(
+        &mut self,
+        chat: &Chat,
+        key: &KeyEvent,
+        asked: &Option<String>,
+        just_answered: &mut Option<(String, JoinHandle<bool>)>,
+    ) -> Option<Flow> {
+        use ratatui::crossterm::event::{KeyCode, KeyModifiers};
+        // An open text field (the Devices filter line, a Config page filter or edit, either design) takes
+        // its keys while the column has focus, before the column's own.
+        let plain = !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER);
+        let filter = typed_char(key).is_some() || matches!(key.code, KeyCode::Backspace | KeyCode::Esc | KeyCode::Enter);
+        if self.config_page() && plain && filter && let Some(flow) = self.panel_key(chat, key_id(key).as_deref(), typed_char(key)) {
+            return Some(flow);
+        }
+        if plain && filter && frank_sidebar::text_field_key(key.code) {
+            return Some(Flow::Continue);
+        }
+        // Its cursor keys (j, k, arrows, page keys, Home, End) move the cursor; the column only scrolls.
+        if self.config_page()
+            && key_id(key)
+                .or_else(|| typed_char(key).map(String::from))
+                .as_deref()
+                .is_some_and(|name| self.config_page_key(name))
+        {
+            return Some(Flow::Continue);
+        }
+        if key.code == KeyCode::Esc {
+            // A child transcript Enter opened pops one level first, so one Esc returns to the
+            // parent child or to the chat, and only a chat with no child open hands focus back.
+            if self.child_op(chat, ChildOp::Back) {
+                return Some(Flow::Continue);
             }
-            if plain && filter && frank_sidebar::text_field_key(key.code) {
-                return Flow::Continue;
-            }
-            // Its cursor keys (j, k, arrows, page keys, Home, End) move the cursor; the column only scrolls.
-            if self.config_page()
-                && key_id(key)
-                    .or_else(|| typed_char(key).map(String::from))
-                    .as_deref()
-                    .is_some_and(|name| self.config_page_key(name))
-            {
-                return Flow::Continue;
-            }
-            if key.code == KeyCode::Esc {
-                // A child transcript Enter opened pops one level first, so one Esc returns to the
-                // parent child or to the chat, and only a chat with no child open hands focus back.
-                if self.child_op(chat, ChildOp::Back) {
-                    return Flow::Continue;
-                }
-                if !frank_sidebar::inbox_reading_view() {
-                    frank_sidebar::blur();
-                    return Flow::Continue;
-                }
-            }
-            if !key
-                .modifiers
-                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
-            {
-                // The Agents cancel key is the column's own key here, so it runs before the column takes the letter.
-                if let Some(flow) = self.agent_cancel_key(chat, key_id(key).as_deref(), typed_char(key), asked.clone()).await {
-                    return flow;
-                }
-                // A `w` or digit typed into the Roles picker or a field edit is text, not a column key.
-                let roles_typing = self.state.sidebar.selected_id() == frank_settings::panel::PanelTab::Models.id()
-                    && (frank_sidebar::models_roles_view::picking()
-                        || frank_sidebar::models_roles_view::editing());
-                // Old Frank checked the bare `w` before its tab handlers (run_loop_events.rs:587). The redesign
-                // Usage tab takes `w` itself, so there it falls through to the column.
-                if key.code == KeyCode::Char('w')
-                    && !roles_typing
-                    && !(frank_sidebar::is_redesign() && frank_sidebar::active_tab().eq_ignore_ascii_case("usage"))
-                {
-                    self.state.sidebar.toggle_wide();
-                    return Flow::Continue;
-                }
-                if key.code == KeyCode::Enter && (self.state.jump_enter(self.look.redesign) || self.agent_enter()) {
-                    return Flow::Continue;
-                }
-                if key.code == KeyCode::Char('t') && self.agent_tile() {
-                    return Flow::Continue;
-                }
-                if key.code == KeyCode::Char(' ')
-                    && self.state.input.lines().iter().all(String::is_empty)
-                    && frank_sidebar::active_tab().eq_ignore_ascii_case("settings")
-                    && self.settings_toggle(chat)
-                {
-                    return Flow::Continue;
-                }
-                if let KeyCode::Char(c) = key.code
-                    && self.inbox_column_digit(c)
-                {
-                    return Flow::Continue;
-                }
-                if key.code == KeyCode::Char('u')
-                    && key.modifiers == KeyModifiers::NONE
-                    && self.inbox_column_undo(&mut just_answered)
-                {
-                    return Flow::Continue;
-                }
-                if key.code == KeyCode::Char('q')
-                    && key.modifiers == KeyModifiers::NONE
-                    && self.inbox_column_quote()
-                {
-                    return Flow::Continue;
-                }
-                let code =
-                    panel_column_code(&self.prefs.keys, key_id(key).as_deref()).unwrap_or(key.code);
-                let before = frank_sidebar::active();
-                if roles_typing && matches!(code, KeyCode::Char('w' | '1'..='9')) {
-                    frank_sidebar::models_roles_view::handle_key(code);
-                } else {
-                    frank_sidebar::key(code);
-                }
-                super::panel::roles_overview::role_overview_cursor(&self.models.roles);
-                // A strip key that moved the tab syncs the selection now, as a strip click does, so a quiet
-                // chat publishes the new tab's rows on the next tick.
-                if frank_sidebar::active() != before {
-                    self.sync_sidebar_selection();
-                }
-                self.apply_role_model_save(chat);
-                if let Some(flow) = self.sidebar_session(chat) {
-                    return flow;
-                }
-                return Flow::Continue;
+            if !frank_sidebar::inbox_reading_view() {
+                frank_sidebar::blur();
+                return Some(Flow::Continue);
             }
         }
-        // Old Frank's panel arrows (layout_keys.rs, `panel_arrow`): with the target on the panel,
-        // plain arrows drive the column whatever the focus.
-        if !column_hidden
-            && self.state.sidebar.arrows == ArrowTarget::Panel
+        if !key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
+        {
+            return Some(self.plain_column_key(chat, key, asked, just_answered).await);
+        }
+        None
+    }
+
+    /// The unmodified keys of a focused column: the Agents cancel key, the column's own letters and
+    /// digits, then the column's handler. Always takes the key.
+    async fn plain_column_key(
+        &mut self,
+        chat: &Chat,
+        key: &KeyEvent,
+        asked: &Option<String>,
+        just_answered: &mut Option<(String, JoinHandle<bool>)>,
+    ) -> Flow {
+        // The Agents cancel key is the column's own key here, so it runs before the column takes the letter.
+        if let Some(flow) = self.agent_cancel_key(chat, key_id(key).as_deref(), typed_char(key), asked.clone()).await {
+            return flow;
+        }
+        // A `w` or digit typed into the Roles picker or a field edit is text, not a column key.
+        let roles_typing = self.state.sidebar.selected_id() == frank_settings::panel::PanelTab::Models.id()
+            && (frank_sidebar::models_roles_view::picking()
+                || frank_sidebar::models_roles_view::editing());
+        // Old Frank checked the bare `w` before its tab handlers (run_loop_events.rs:587). The redesign
+        // Usage tab takes `w` itself, so there it falls through to the column.
+        if key.code == KeyCode::Char('w')
+            && !roles_typing
+            && !(frank_sidebar::is_redesign() && frank_sidebar::active_tab().eq_ignore_ascii_case("usage"))
+        {
+            self.state.sidebar.toggle_wide();
+            return Flow::Continue;
+        }
+        if key.code == KeyCode::Enter && (self.state.jump_enter(self.look.redesign) || self.agent_enter()) {
+            return Flow::Continue;
+        }
+        if key.code == KeyCode::Char('t') && self.agent_tile() {
+            return Flow::Continue;
+        }
+        if key.code == KeyCode::Char(' ')
+            && self.state.input.lines().iter().all(String::is_empty)
+            && frank_sidebar::active_tab().eq_ignore_ascii_case("settings")
+            && self.settings_toggle(chat)
+        {
+            return Flow::Continue;
+        }
+        if let KeyCode::Char(c) = key.code
+            && self.inbox_column_digit(c)
+        {
+            return Flow::Continue;
+        }
+        if key.code == KeyCode::Char('u')
+            && key.modifiers == KeyModifiers::NONE
+            && self.inbox_column_undo(just_answered)
+        {
+            return Flow::Continue;
+        }
+        if key.code == KeyCode::Char('q')
+            && key.modifiers == KeyModifiers::NONE
+            && self.inbox_column_quote()
+        {
+            return Flow::Continue;
+        }
+        let code =
+            panel_column_code(&self.prefs.keys, key_id(key).as_deref()).unwrap_or(key.code);
+        let before = frank_sidebar::active();
+        if roles_typing && matches!(code, KeyCode::Char('w' | '1'..='9')) {
+            frank_sidebar::models_roles_view::handle_key(code);
+        } else {
+            frank_sidebar::key(code);
+        }
+        super::panel::roles_overview::role_overview_cursor(&self.models.roles);
+        // A strip key that moved the tab syncs the selection now, as a strip click does, so a quiet
+        // chat publishes the new tab's rows on the next tick.
+        if frank_sidebar::active() != before {
+            self.sync_sidebar_selection();
+        }
+        self.apply_role_model_save(chat);
+        if let Some(flow) = self.sidebar_session(chat) {
+            return flow;
+        }
+        Flow::Continue
+    }
+
+    /// Old Frank's panel arrows (layout_keys.rs, `panel_arrow`): with the target on the panel,
+    /// plain arrows drive the column whatever the focus. The caller holds the `!column_hidden` test.
+    fn panel_arrow_key(&mut self, key: &KeyEvent) -> Option<Flow> {
+        if self.state.sidebar.arrows == ArrowTarget::Panel
             && super::panel::paints_rows(self.state.sidebar.mode)
             && key.modifiers.is_empty()
             && matches!(
@@ -589,22 +716,26 @@ impl super::Ui<'_> {
                 || frank_sidebar::key(key.code))
         {
             super::panel::roles_overview::role_overview_cursor(&self.models.roles);
-            return Flow::Continue;
+            return Some(Flow::Continue);
         }
-        let id = key_id(key); let id = id.as_deref();
+        None
+    }
+
+    /// The keys that move the panel's width, the arrow target, the panel and input focus, and the theme.
+    fn panel_focus_key(&mut self, chat: &Chat, id: Option<&str>) -> Option<Flow> {
         if self.prefs.keys.matches(Action::PanelWideToggle, id) {
             self.state.sidebar.toggle_wide();
-            return Flow::Continue;
+            return Some(Flow::Continue);
         }
         if self.prefs.keys.matches(Action::ThemeToggle, id) {
             self.toggle_light_dark(chat);
-            return Flow::Continue;
+            return Some(Flow::Continue);
         }
         if self.prefs.keys.matches(Action::PanelArrows, id) {
             let next = self.state.sidebar.arrows.toggle();
             self.state.sidebar.arrows = next;
             self.state.push_notice(next.status().to_owned());
-            return Flow::Continue;
+            return Some(Flow::Continue);
         }
         if self.prefs.keys.matches(Action::PanelFocusPrevTab, id) {
             frank_sidebar::focus();
@@ -613,98 +744,136 @@ impl super::Ui<'_> {
             // tab gets its rows now rather than at the next event.
             self.sync_sidebar_selection();
             self.panel_shown = None;
-            return Flow::Continue;
+            return Some(Flow::Continue);
         }
         if self.prefs.keys.matches(Action::PanelFocus, id) {
             frank_sidebar::focus();
-            return Flow::Continue;
+            return Some(Flow::Continue);
         }
         if self.prefs.keys.matches(Action::InputFocus, id) {
             // Old Frank's `set_focus(.., ChatFocus::Input)`: v2's input holds the keys whenever the
             // column does not, so this is the column giving them back.
             frank_sidebar::blur();
-            return Flow::Continue;
+            return Some(Flow::Continue);
         }
-        if let Some(name) = id
-            && let Some(flow) = self.settings_key(chat, name).await
-        {
-            return flow;
-        }
+        None
+    }
+
+    /// The selection's keys: CopySelection copies it, and Interrupt clears it. Interrupt falls through.
+    fn selection_key(&mut self, id: Option<&str>) -> Option<Flow> {
         if self.prefs.keys.matches(Action::CopySelection, id) && self.state.selection.is_some() {
             self.copy_selection();
-            return Flow::Continue;
+            return Some(Flow::Continue);
         }
         if self.prefs.keys.matches(Action::Interrupt, id) {
             self.state.selection = None;
         }
+        None
+    }
+
+    /// The keys of an open ask, approval or sidechat drawer, in that order.
+    async fn prompt_key(&mut self, chat: &Chat, key: &KeyEvent, id: Option<&str>) -> Option<Flow> {
         if self.state.ask.is_some() {
             // Interrupt at the picker's list stops the reply that asked.
-            return match self.ask_key(key, id) {
+            return Some(match self.ask_key(key, id) {
                 Flow::Interrupt => self.interrupt_flow(),
                 flow => flow,
-            };
+            });
         }
         if let Some(flow) = self.approval_key(key, id) {
             // An approval that opened after the first press took this one.
             self.disarm();
-            return flow;
+            return Some(flow);
         }
         if let Some(flow) = self.sidechat_key(chat, key, id).await {
-            return flow;
+            return Some(flow);
         }
+        None
+    }
+
+    /// The literal ctrl+v and alt+v, which paste the clipboard into the draft.
+    fn clipboard_key(&mut self, id: Option<&str>) -> Option<Flow> {
         if matches!(id, Some("ctrl+v" | "alt+v")) {
             // The split tree bypasses the lane composer but does not paste into the root draft.
             if frank_sidebar::focused()
                 && super::panel::paints_rows(self.state.sidebar.mode)
                 && frank_sidebar::lane_detail::agents_tree_focused()
             {
-                return Flow::Continue;
+                return Some(Flow::Continue);
             }
             self.start_clipboard_paste();
-            return Flow::Continue;
+            return Some(Flow::Continue);
         }
+        None
+    }
+
+    /// Interrupt backs out of a pending tree prompt: a custom summary returns to its choices
+    /// (`TreeBack`), and a label returns to the tree (`TreeLabelBack`).
+    fn tree_prompt_key(&mut self, id: Option<&str>) -> Option<Flow> {
         if self.state.tree_custom_pending() && self.prefs.keys.matches(Action::Interrupt, id) {
-            return Flow::TreeBack;
+            return Some(Flow::TreeBack);
         }
         if self.state.tree_label_pending() && self.prefs.keys.matches(Action::Interrupt, id) {
-            return Flow::TreeLabelBack;
+            return Some(Flow::TreeLabelBack);
         }
+        None
+    }
+
+    /// The keys that open a view: history search, Home, Sessions and recent chats.
+    async fn open_view_key(&mut self, chat: &Chat, id: Option<&str>) -> Option<Flow> {
         if self.prefs.keys.matches(Action::HistorySearch, id) {
             self.state.open_history_search(self.look.picker_max_visible);
-            return Flow::Continue;
+            return Some(Flow::Continue);
         }
         if self.prefs.keys.matches(Action::Home, id) {
             self.open_home(chat);
-            return Flow::Continue;
+            return Some(Flow::Continue);
         }
         if self.prefs.keys.matches(Action::Sessions, id) {
             // What `/resume` runs; the picker borrows the input, so the draft waits aside.
             self.state.park_draft();
             cmd_session::resume(chat, &mut self.state, self.look.picker_max_visible).await;
             self.sync_model_view(chat);
-            return Flow::Continue;
+            return Some(Flow::Continue);
         }
         if self.prefs.keys.matches(Action::RecentChats, id) {
             stall::set_key_sub("recent_chats");
             self.open_recent_chats(chat).await;
-            return Flow::Continue;
+            return Some(Flow::Continue);
         }
+        None
+    }
+
+    /// The draft's keys: the slash popup, Quit on a non-empty draft (which clears it), then vim.
+    fn draft_key(&mut self, key: &KeyEvent, id: Option<&str>) -> Option<Flow> {
         if let Some(flow) = id.and_then(|name| {
             self.state.with_popup_input(false, |state, buf| {
                 popup_key(state, buf, &self.prefs.keys, &self.provider, name, false)
             })
         }) {
-            return flow;
+            return Some(flow);
         }
         if self.prefs.keys.matches(Action::Quit, id) && !self.state.input.expanded().is_empty() {
             self.state.input.remember(self.prefs.input_history_limit);
             self.state.input.take();
             self.refresh_popup(true);
-            return Flow::Continue;
+            return Some(Flow::Continue);
         }
         if let Some(flow) = self.vim_key(key) {
-            return flow;
+            return Some(flow);
         }
+        None
+    }
+
+    /// The Agents cancel key, then the strip-mode inbox undo.
+    async fn cancel_or_undo_key(
+        &mut self,
+        chat: &Chat,
+        key: &KeyEvent,
+        id: Option<&str>,
+        asked: Option<String>,
+        just_answered: &mut Option<(String, JoinHandle<bool>)>,
+    ) -> Option<Flow> {
         // Named only on the cancel key itself: `agent_cancel_key` declines every other key,
         // and a stall line for those must not read cancel_lane.
         let cancel_key = self.prefs.keys.matches(Action::AgentCancel, id)
@@ -716,11 +885,16 @@ impl super::Ui<'_> {
             });
         if cancel_key { stall::set_key_sub("cancel_lane"); }
         if let Some(flow) = self.agent_cancel_key(chat, id, typed_char(key), asked).await {
-            return flow;
+            return Some(flow);
         }
-        if self.inbox_strip_undo(&mut just_answered) {
-            return Flow::Continue;
+        if self.inbox_strip_undo(just_answered) {
+            return Some(Flow::Continue);
         }
+        None
+    }
+
+    /// The panel's keys, then the text tab's. A key that moved the strip lights the tab it landed on.
+    fn panel_tab_key(&mut self, chat: &Chat, key: &KeyEvent, id: Option<&str>) -> Option<Flow> {
         let tab = self.state.sidebar.selected();
         let panel_flow = self.panel_key(chat, id, typed_char(key)).or_else(|| {
             text_tab_key(
@@ -740,123 +914,141 @@ impl super::Ui<'_> {
                     .sidebar
                     .fx_trigger(FxSurface::TabSwitch, Some(landed));
             }
-            return flow;
+            return Some(flow);
         }
+        None
+    }
+
+    /// The child-lane keys: list, next, previous and back.
+    fn child_key(&mut self, chat: &Chat, id: Option<&str>) -> Option<Flow> {
         if self.prefs.keys.matches(Action::ChildList, id) {
             self.child_op(chat, ChildOp::List);
-            return Flow::Continue;
+            return Some(Flow::Continue);
         }
         if self.prefs.keys.matches(Action::ChildNext, id) {
             self.child_op(chat, ChildOp::Next);
-            return Flow::Continue;
+            return Some(Flow::Continue);
         }
         if self.prefs.keys.matches(Action::ChildPrev, id) {
             self.child_op(chat, ChildOp::Prev);
-            return Flow::Continue;
+            return Some(Flow::Continue);
         }
         if self.prefs.keys.matches(Action::ChildBack, id) {
             self.child_op(chat, ChildOp::Back);
-            return Flow::Continue;
+            return Some(Flow::Continue);
         }
+        None
+    }
+
+    /// The tab keys: Tab1 to Tab9 select a tab, and TabPrev and TabNext step through them.
+    fn tab_key(&mut self, chat: &Chat, id: Option<&str>) -> Option<Flow> {
         if self.prefs.keys.matches(Action::Tab1, id) {
             self.tab_select(chat, 0);
-            return Flow::Continue;
+            return Some(Flow::Continue);
         }
         if self.prefs.keys.matches(Action::Tab2, id) {
             self.tab_select(chat, 1);
-            return Flow::Continue;
+            return Some(Flow::Continue);
         }
         if self.prefs.keys.matches(Action::Tab3, id) {
             self.tab_select(chat, 2);
-            return Flow::Continue;
+            return Some(Flow::Continue);
         }
         if self.prefs.keys.matches(Action::Tab4, id) {
             self.tab_select(chat, 3);
-            return Flow::Continue;
+            return Some(Flow::Continue);
         }
         if self.prefs.keys.matches(Action::Tab5, id) {
             self.tab_select(chat, 4);
-            return Flow::Continue;
+            return Some(Flow::Continue);
         }
         if self.prefs.keys.matches(Action::Tab6, id) {
             self.tab_select(chat, 5);
-            return Flow::Continue;
+            return Some(Flow::Continue);
         }
         if self.prefs.keys.matches(Action::Tab7, id) {
             self.tab_select(chat, 6);
-            return Flow::Continue;
+            return Some(Flow::Continue);
         }
         if self.prefs.keys.matches(Action::Tab8, id) {
             self.tab_select(chat, 7);
-            return Flow::Continue;
+            return Some(Flow::Continue);
         }
         if self.prefs.keys.matches(Action::Tab9, id) {
             self.tab_select(chat, 8);
-            return Flow::Continue;
+            return Some(Flow::Continue);
         }
         if self.prefs.keys.matches(Action::TabPrev, id) {
             self.tab_step(chat, -1);
-            return Flow::Continue;
+            return Some(Flow::Continue);
         }
         if self.prefs.keys.matches(Action::TabNext, id) {
             self.tab_step(chat, 1);
-            return Flow::Continue;
+            return Some(Flow::Continue);
         }
-        if self.prefs.keys.matches(Action::Quit, id) {
-            return self.quit_flow();
-        }
+        None
+    }
+
+    /// The thinking and model keys: cycle the thinking level, cycle the model either way, and toggle
+    /// the thinking blocks. A cycle starts only when none is in flight.
+    fn model_key(&mut self, chat: &Chat, id: Option<&str>) -> Option<Flow> {
         if self.prefs.keys.matches(Action::CycleThinking, id) {
             if self.state.thinking_job.is_none() {
                 self.state.thinking_job = Some(chat.begin_cycle_thinking_level());
             }
-            return Flow::Continue;
+            return Some(Flow::Continue);
         }
         if self.prefs.keys.matches(Action::CycleModelForward, id) {
             if self.state.model_job.is_none() {
                 self.state.model_job = Some(chat.begin_cycle_model(CycleDirection::Forward));
             }
-            return Flow::Continue;
+            return Some(Flow::Continue);
         }
         if self.prefs.keys.matches(Action::CycleModelBackward, id) {
             if self.state.model_job.is_none() {
                 self.state.model_job = Some(chat.begin_cycle_model(CycleDirection::Backward));
             }
-            return Flow::Continue;
+            return Some(Flow::Continue);
         }
         if self.prefs.keys.matches(Action::ToggleThinking, id) {
             self.toggle_thinking(chat);
-            return Flow::Continue;
+            return Some(Flow::Continue);
         }
-        if id == Some("tab") {
-            self.state.with_popup_input(false, |state, buf| {
-                state.reopen_overlay(buf, &self.provider, self.look.select_max_visible, false);
-            });
-            return Flow::Continue;
-        }
+        None
+    }
+
+    /// The keys that send, queue or edit the input, and Interrupt, which counts its own presses.
+    fn reply_key(&mut self, id: Option<&str>) -> Option<Flow> {
         if self.prefs.keys.matches(Action::Interrupt, id) {
-            return self.interrupt_flow();
+            return Some(self.interrupt_flow());
         }
         if self.promote_key(id) {
-            return Flow::Promote;
+            return Some(Flow::Promote);
         }
         if self.prefs.keys.matches(Action::Send, id) {
-            return Flow::Send;
+            return Some(Flow::Send);
         }
         if self.prefs.keys.matches(Action::FollowUp, id) {
-            return Flow::FollowUp;
+            return Some(Flow::FollowUp);
         }
         if self.prefs.keys.matches(Action::Steer, id) {
-            return Flow::Steer;
+            return Some(Flow::Steer);
         }
         if self.prefs.keys.matches(Action::Dequeue, id) {
-            return Flow::Dequeue;
+            return Some(Flow::Dequeue);
         }
         if self.prefs.keys.matches(Action::Editor, id)
             && !self.state.tree_custom_pending()
             && !self.state.tree_label_pending()
         {
-            return Flow::Editor;
+            return Some(Flow::Editor);
         }
+        None
+    }
+
+    /// The transcript's keys, the last of the chain: ctrl+home goes to a reply scrolled above the
+    /// view, then the view's own scroll, history, expand and edit keys.
+    fn transcript_key(&mut self, key: &KeyEvent, id: Option<&str>) -> Flow {
         // ctrl+home goes to a reply scrolled above the view before it goes to the first row.
         if self.prefs.keys.matches(Action::ScrollTop, id)
             && let Some((_, answer)) = self.viewport.as_ref().and_then(|view| view.answer)
@@ -923,6 +1115,26 @@ impl super::Ui<'_> {
         if let Some(flow) = self.recent_chats_key(chat, key, name) {
             return flow;
         }
+        if let Some(flow) = self.session_pick_prompt_key(chat, name).await {
+            return flow;
+        }
+        if let Some(flow) = self.pick_close_key(name) {
+            return flow;
+        }
+        if let Some(flow) = self.pick_choose_key(name) {
+            return flow;
+        }
+        if let Some(flow) = self.session_pick_action_key(chat, key, name).await {
+            return flow;
+        }
+        if let Some(flow) = self.pick_move_key(chat, name) {
+            return flow;
+        }
+        self.pick_search_key(chat, key, name)
+    }
+
+    /// Answers the open session picker's pending rename or armed delete with the next key.
+    async fn session_pick_prompt_key(&mut self, chat: &Chat, name: &str) -> Option<Flow> {
         if self.state.session_pick_open() {
             // A rename or an armed delete is answered by the next key. Esc leaves the rename or the
             // armed delete alone; Enter and delete act on it; other keys leave it and act as usual.
@@ -935,29 +1147,34 @@ impl super::Ui<'_> {
                 if escape {
                     cmd_session::cancel_rename(&mut self.state, max);
                     stall::set_key_sub("session_search"); self.start_session_search(chat);
-                    return Flow::Continue;
+                    return Some(Flow::Continue);
                 }
                 if enter { stall::set_key_sub("commit_rename");
                     self.state.session_pick.rename_job = cmd_session::commit_rename(chat, &mut self.state, max).await;
-                    return Flow::Continue;
+                    return Some(Flow::Continue);
                 }
             }
             if self.state.session_pick.armed_delete.is_some() {
                 if escape {
                     self.state.session_pick.armed_delete = None;
                     self.state.refresh_session_hint();
-                    return Flow::Continue;
+                    return Some(Flow::Continue);
                 }
                 if enter || delete {
                     if self.state.session_pick.delete_job.is_none() {
                         self.state.session_pick.delete_job = cmd_session::delete_press(chat, &mut self.state);
                     }
-                    return Flow::Continue;
+                    return Some(Flow::Continue);
                 }
                 self.state.session_pick.armed_delete = None;
                 self.state.refresh_session_hint();
             }
         }
+        None
+    }
+
+    /// Interrupt and quit close the open picker (see `pick_key`).
+    fn pick_close_key(&mut self, name: &str) -> Option<Flow> {
         if self.prefs.keys.matches(Action::Interrupt, Some(name))
             || self.prefs.keys.matches(Action::Quit, Some(name))
         {
@@ -985,7 +1202,7 @@ impl super::Ui<'_> {
             ) {
                 self.state.close_pick();
                 self.refresh_popup(true);
-                return Flow::Continue;
+                return Some(Flow::Continue);
             }
             // Only the `frank -r` picker is the open that waits on a digest; Enter never reaches here.
             let session_pick = matches!(
@@ -1012,20 +1229,25 @@ impl super::Ui<'_> {
             }
             if branch {
                 self.state.tree_move = None;
-                return if interrupt {
+                return Some(if interrupt {
                     Flow::TreeBrowse
                 } else {
                     Flow::Continue
-                };
+                });
             }
-            return if theme {
+            return Some(if theme {
                 Flow::RestoreTheme
             } else {
                 Flow::Continue
-            };
+            });
         }
+        None
+    }
+
+    /// The send key picks the highlighted row; the save-default key saves a model or thinking pick.
+    fn pick_choose_key(&mut self, name: &str) -> Option<Flow> {
         if self.prefs.keys.matches(Action::Send, Some(name)) {
-            return match self.state.take_pick() {
+            return Some(match self.state.take_pick() {
                 Some((Pick::History, index)) => {
                     self.state.choose_history(&index);
                     self.refresh_popup(true);
@@ -1038,7 +1260,7 @@ impl super::Ui<'_> {
                     Flow::Choose(pick, value)
                 }
                 None => Flow::Continue,
-            };
+            });
         }
         if self.prefs.keys.matches(Action::PickSaveDefault, Some(name))
             && matches!(
@@ -1049,11 +1271,21 @@ impl super::Ui<'_> {
                 }
             )
         {
-            return match self.state.take_pick() {
+            return Some(match self.state.take_pick() {
                 Some((pick, value)) => Flow::SaveDefault(pick, value),
                 None => Flow::Continue,
-            };
+            });
         }
+        None
+    }
+
+    /// The session picker's own keys: sort, rename, delete, new tab, preview and scope.
+    async fn session_pick_action_key(
+        &mut self,
+        chat: &Chat,
+        key: &KeyEvent,
+        name: &str,
+    ) -> Option<Flow> {
         if matches!(
             self.state.overlay,
             Overlay::Pick {
@@ -1063,11 +1295,11 @@ impl super::Ui<'_> {
         ) {
             if self.prefs.keys.matches(Action::SessionToggleSort, Some(name)) {
                 stall::set_key_sub("toggle_sort"); cmd_session::toggle_sort(chat, &mut self.state, self.look.picker_max_visible).await;
-                return Flow::Continue;
+                return Some(Flow::Continue);
             }
             if self.prefs.keys.matches(Action::SessionRename, Some(name)) {
                 cmd_session::start_rename(&mut self.state, self.look.picker_max_visible);
-                return Flow::Continue;
+                return Some(Flow::Continue);
             }
             if self.state.session_pick.rename.is_none()
                 && self.prefs.keys.matches(Action::SessionDelete, Some(name))
@@ -1077,29 +1309,34 @@ impl super::Ui<'_> {
                 } else {
                     self.state.refresh_session_hint();
                 }
-                return Flow::Continue;
+                return Some(Flow::Continue);
             }
             if self.prefs.keys.matches(Action::SessionNewTab, Some(name)) {
                 if let Some(id) = self.state.highlighted_session().map(|row| row.value.clone()) {
                     crate::commands::tab::open_session_tab(&mut self.state, &self.prefs.new_tab_command, &id);
                 }
-                return Flow::Continue;
+                return Some(Flow::Continue);
             }
             if self.prefs.keys.matches(Action::SessionTogglePreview, Some(name)) {
                 let job = cmd_session::toggle_preview(chat, &mut self.state);
                 if self.state.session_pick.preview_job.is_none() {
                     self.state.session_pick.preview_job = job;
                 }
-                return Flow::Continue;
+                return Some(Flow::Continue);
             }
             let kb = frank_tui::keybindings::get_keybindings();
             if key_data(key).is_some_and(|data| kb.matches(&data, "tui.input.tab")) {
                 stall::set_key_sub("toggle_scope");
                 cmd_session::toggle_scope(chat, &mut self.state, self.look.picker_max_visible).await;
                 stall::set_key_sub("session_search"); self.start_session_search(chat);
-                return Flow::Continue;
+                return Some(Flow::Continue);
             }
         }
+        None
+    }
+
+    /// Up and down move the open picker's highlight and refresh its preview.
+    fn pick_move_key(&mut self, chat: &Chat, name: &str) -> Option<Flow> {
         if matches!(name, "up" | "down") {
             if let Overlay::Pick { list, .. } = &mut self.state.overlay {
                 if name == "up" {
@@ -1112,8 +1349,13 @@ impl super::Ui<'_> {
                 self.state.refresh_session_hint();
                 self.start_preview(chat);
             }
-            return self.theme_preview();
+            return Some(self.theme_preview());
         }
+        None
+    }
+
+    /// Other keys edit the open picker's search input, then its rows follow.
+    fn pick_search_key(&mut self, chat: &Chat, key: &KeyEvent, name: &str) -> Flow {
         let edited = if Self::edit(&self.prefs.keys, &mut self.state.input, name).is_some() {
             true
         } else if let Some(c) = typed_char(key) {
