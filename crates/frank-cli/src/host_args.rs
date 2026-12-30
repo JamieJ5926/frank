@@ -24,8 +24,7 @@ pub enum HostCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Print the host token. The daemon listens only on its local Unix socket today and checks no
-    /// token on it.
+    /// Print the host token used to authenticate connections on the daemon's TCP listener.
     Token {
         /// Replace the token with a fresh one. A running daemon serves the new value on its next
         /// connection, so no restart is needed.

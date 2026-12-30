@@ -41,7 +41,7 @@ pub const LANE_DAEMON_SOCKET_ENV: &str = "FRANK_LANE_DAEMON_SOCKET";
 pub const LANE_DEPTH_ENV: &str = "FRANK_LANE_DEPTH";
 
 /// The host token: the credential a connection on a listener that is not the local socket would
-/// present. Created owner-only on the first daemon start; nothing checks it today.
+/// present. Created owner-only on the first daemon start; checked for TCP connections.
 pub const TOKEN_FILE: &str = "token";
 
 /// The pause marker: its existence in the daemon directory means no lane may start or continue.
