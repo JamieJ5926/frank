@@ -2,6 +2,7 @@
 
 use super::*;
 use frank_session::session::entries::SessionMessageEntry;
+use frank_session::session::store::Role;
 
 impl Chat {
     /// The message entries after `after` in file order, or every one when `after` is `None`. Each
@@ -16,5 +17,14 @@ impl Chat {
                 _ => None,
             })
             .collect())
+    }
+
+    /// The message entries newest first until `visit` returns false; see
+    /// `SessionManager::visit_messages_newest_first`.
+    pub fn visit_messages_newest_first(
+        &self,
+        visit: impl FnMut(&str, Role, bool, &mut dyn FnMut() -> Result<SessionMessageEntry>) -> Result<bool>,
+    ) -> Result<()> {
+        self.session.borrow().visit_messages_newest_first(visit)
     }
 }

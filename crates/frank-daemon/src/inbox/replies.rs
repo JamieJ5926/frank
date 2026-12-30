@@ -1,13 +1,15 @@
-//! The root chat's assistant replies the Inbox tab's Replies folder lists, newest first. A fold walks
-//! the root's transcript from the last entry it read, so a tick reads only what was written since.
+//! The root chat's assistant replies the Inbox tab's Replies folder lists, newest first. The first
+//! fold walks the root's transcript backwards and reads only the messages the list needs, and each
+//! later one walks on from the last entry it read, so a tick reads only what was written since.
 
 use std::collections::VecDeque;
 
 use frank_panel_wire::ReplyLine;
 use frank_runtime::runtime::Chat;
 use frank_session::session::compaction::assistant_text;
+use frank_session::session::store::Role;
 use frank_settings::inbox::InboxSettings;
-use frank_types::{AssistantContent, Message};
+use frank_types::{AssistantContent, AssistantMessage, Message};
 
 use crate::feed::Source;
 use crate::registry::{Registry, SessionEntry};
@@ -29,6 +31,12 @@ impl Replies {
     /// whose last entry a rewind removed starts over on the next tick.
     pub(crate) fn catch_up(&mut self, chat: &Chat, keep: usize) {
         if !self.owed {
+            return;
+        }
+        if self.walked.is_none() {
+            if let Err(error) = self.first_walk(chat, keep) {
+                eprintln!("frank-daemon: replies not read, retried on the next tick: {error:#}");
+            }
             return;
         }
         let entries = match chat.message_entries_after(self.walked.as_deref()) {
@@ -60,18 +68,8 @@ impl Replies {
                     }
                 }
                 Message::Assistant(reply) => {
-                    // A reply that calls a tool is an interim step of its turn, not a finished reply.
-                    let calls = reply
-                        .content
-                        .iter()
-                        .any(|block| matches!(block, AssistantContent::ToolCall(_)));
-                    let text = assistant_text(&reply.content);
-                    if !calls && !text.trim().is_empty() {
-                        self.candidate = Some(ReplyLine {
-                            entry_id: entry.id.clone(),
-                            time_ms: reply.timestamp,
-                            text,
-                        });
+                    if let Some(line) = reply_line(&entry.id, &reply) {
+                        self.candidate = Some(line);
                     }
                 }
                 _ => {}
@@ -79,6 +77,50 @@ impl Replies {
             self.walked = Some(entry.id);
         }
         self.owed = false;
+    }
+
+    /// The walk of a whole transcript, newest first. A turn's finished reply is its latest one with
+    /// text and no tool call, so no other reply, and no tool result, is read back, and the walk ends
+    /// once `keep` finished replies are held.
+    fn first_walk(&mut self, chat: &Chat, keep: usize) -> anyhow::Result<()> {
+        let mut rows = VecDeque::new();
+        let mut candidate = None;
+        let mut walked = None;
+        // Whether a user message follows the entries now being visited, and whether the turn they
+        // belong to already gave its reply.
+        let mut past_user = false;
+        let mut taken = false;
+        chat.visit_messages_newest_first(|id, role, calls, read| {
+            walked.get_or_insert_with(|| id.to_owned());
+            match role {
+                // A custom message has the user's role and ends no turn.
+                Role::User if matches!(read()?.message, Message::User(_)) => {
+                    past_user = true;
+                    taken = false;
+                }
+                Role::Assistant if !taken && !calls => {
+                    if let Message::Assistant(reply) = read()?.message
+                        && let Some(line) = reply_line(id, &reply)
+                    {
+                        taken = true;
+                        if past_user {
+                            rows.push_back(line);
+                        } else {
+                            candidate = Some(line);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            Ok(!past_user || rows.len() < keep)
+        })?;
+        *self = Self {
+            rows,
+            candidate,
+            walked,
+            owed: false,
+        };
+        Ok(())
     }
 
     /// The replies the list shows, newest first, at most `keep`. The candidate leads: it is always a
@@ -91,6 +133,21 @@ impl Replies {
             .cloned()
             .collect()
     }
+}
+
+/// The row for `reply`, when it is a finished one: a reply that calls a tool is an interim step of
+/// its turn, and one with no text says nothing.
+fn reply_line(entry_id: &str, reply: &AssistantMessage) -> Option<ReplyLine> {
+    let calls = reply
+        .content
+        .iter()
+        .any(|block| matches!(block, AssistantContent::ToolCall(_)));
+    let text = assistant_text(&reply.content);
+    (!calls && !text.trim().is_empty()).then(|| ReplyLine {
+        entry_id: entry_id.to_owned(),
+        time_ms: reply.timestamp,
+        text,
+    })
 }
 
 /// The built-in `inbox` settings, for a feed built without settings.
