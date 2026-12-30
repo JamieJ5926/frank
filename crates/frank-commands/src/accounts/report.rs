@@ -7,8 +7,9 @@ use frank_ai::catalog::{self, AuthKind, CredentialFormat, ModelRow, ProviderRow}
 use frank_ai::credentials;
 use frank_ai::retry::ProviderError;
 use frank_archive::accounts;
+use frank_archive::metrics::forecast::{self, Outlook};
 use frank_archive::metrics::plan_value::{self, PlanValue};
-use frank_archive::metrics::quota::{self, BalanceReading, LatestWindow};
+use frank_archive::metrics::quota::{self, BalanceReading, LatestWindow, WindowClimb};
 use frank_runtime::runtime;
 use frank_runtime::runtime::setup::Setup;
 use frank_tui::table::{self, Align};
@@ -60,6 +61,8 @@ async fn report(
         .global_only
         .settings
         .get::<frank_settings::providers::AccountsSettings>();
+    let lookback_ms = i64::from(accounts_settings.forecast_lookback_mins) * 60_000;
+    let climbs = quota::window_climb(&conn, now.saturating_sub(lookback_ms))?;
     let providers = catalog::providers(&setup.agent_dir)?;
     let names = accounts::account_names(&setup.agent_dir);
     let mut table = vec![
@@ -71,6 +74,7 @@ async fn report(
             "freshness",
             "expires",
             "usage left",
+            "hours left",
             "api value",
             "balance",
         ]
@@ -102,12 +106,11 @@ async fn report(
                 ));
             }
         }
+        let own = windows.iter().filter(|window| {
+            window.account_key == account.label && window.provider == account.provider
+        });
         let shown = if frank_archive::accounts::usage::polls_account(account) {
-            windows
-                .iter()
-                .filter(|window| {
-                    window.account_key == account.label && window.provider == account.provider
-                })
+            own.clone()
                 .max_by(|a, b| a.used_percent.total_cmp(&b.used_percent))
         } else {
             None
@@ -142,6 +145,7 @@ async fn report(
             },
             expires(&account.credential),
             usage_left(account, shown, now),
+            hours_left(account, own, &climbs, lookback_ms, now),
             api_value(account, shown, &values),
             balance_column(account, spec, &balances, now),
         ]);
@@ -160,6 +164,7 @@ async fn report(
             "-".to_owned(),
             "n/a".to_owned(),
             "n/a".to_owned(),
+            "n/a".to_owned(),
             match provider.auth {
                 AuthKind::ApiKey => "no account".to_owned(),
                 AuthKind::None | AuthKind::OAuth | AuthKind::Device => "off".to_owned(),
@@ -167,7 +172,7 @@ async fn report(
         ]);
     }
     let mut text = String::new();
-    for line in table::lines(&table, &[Align::Left; 9]) {
+    for line in table::lines(&table, &[Align::Left; 10]) {
         text.push_str(&line);
         text.push('\n');
     }
@@ -219,6 +224,69 @@ fn usage_left(account: &AccountRow, shown: Option<&LatestWindow>, now: i64) -> S
             }
         }
         None => "unpolled".to_owned(),
+    }
+}
+
+/// `hours left` for an account, at the pace of [`forecast::window_forecast`] over its `windows`:
+/// `0h` when one is used up, `too little data` when one has no pace (too few readings, or it has
+/// started again since the last one), else `~<N>h (<window>)` for the window that runs out first
+/// among those that run out before they start again. When every climbing window starts again
+/// first, the cell says so after the window. `no climb` when none moved.
+fn hours_left<'a>(
+    account: &AccountRow,
+    windows: impl Iterator<Item = &'a LatestWindow>,
+    climbs: &[WindowClimb],
+    lookback_ms: i64,
+    now: i64,
+) -> String {
+    if !frank_archive::accounts::usage::polls_account(account) {
+        return "n/a".to_owned();
+    }
+    let mut seen = false;
+    let mut unknown = false;
+    // Ordered so that a window that runs out before it starts again comes first.
+    let mut soonest: Option<(bool, i64, &str)> = None;
+    for window in windows {
+        seen = true;
+        // The reading is from before the window started again, so it says nothing about this one.
+        if window.cycle_end_ms.is_some_and(|end| end <= now) {
+            unknown = true;
+            continue;
+        }
+        let row = forecast::window_forecast(window, climbs, lookback_ms, now);
+        match row.outlook {
+            Outlook::Out => return "0h".to_owned(),
+            Outlook::Unknown => unknown = true,
+            Outlook::Flat => {}
+            Outlook::RunsOut | Outlook::ResetsFirst => {
+                if let Some(out) = row.runs_out_ms {
+                    let found = (
+                        row.outlook == Outlook::ResetsFirst,
+                        out,
+                        window.window_id.as_str(),
+                    );
+                    soonest = Some(soonest.map_or(found, |best| best.min(found)));
+                }
+            }
+        }
+    }
+    if !seen {
+        return "unpolled".to_owned();
+    }
+    if unknown {
+        return "too little data".to_owned();
+    }
+    let Some((resets_first, out, window_id)) = soonest else {
+        return "no climb".to_owned();
+    };
+    let hours = match (out - now) / 3_600_000 {
+        0 => "<1h".to_owned(),
+        hours => format!("~{hours}h"),
+    };
+    if resets_first {
+        format!("{hours} ({window_id}, resets first)")
+    } else {
+        format!("{hours} ({window_id})")
     }
 }
 

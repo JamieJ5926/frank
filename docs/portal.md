@@ -302,7 +302,7 @@ Cost attribution to a project goes through the shared project rule (`frank_panel
 
 When a window runs out is this sum:
 
-1. pace = how far the window's used percent climbed over the last `accounts.forecastLookbackMins`, per hour;
+1. pace = how far the window's used percent climbed over the last `accounts.forecastLookbackMins`, divided by the hours between the first and newest reading in that time;
 2. time left = (100 − used percent) ÷ pace, and it runs out that long from now;
 3. it says "enough until it starts again" if the window starts again first, and "too early to say" if Frank has watched it for less than half that time or it has started again since the last reading.
 

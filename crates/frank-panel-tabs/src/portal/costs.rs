@@ -18,7 +18,7 @@ use frank_archive::metrics::cost_split::account_tokens_expr;
 use frank_archive::metrics::cost_split::{
     AccountUse, ProviderKind, account_cost_expr, attach_account_use, kind_of, paid_cost_expr,
 };
-use frank_archive::metrics::forecast::{Outlook, Subject, cap_forecast};
+use frank_archive::metrics::forecast::{Outlook, window_forecast};
 use frank_archive::metrics::{
     self, CostSourceMix, Filter, Group, GroupBy, ReadSource, Report, Totals, failures, quota,
 };
@@ -1587,21 +1587,10 @@ pub fn allowances(agent_dir: &Path) -> Result<Vec<Allowance>> {
     Ok(named)
 }
 
-/// Every active window with its provider and account label. The pace is the one `frank usage` prints: the climb over
-/// the lookback divided by the lookback.
+/// Every active window with its provider and account label. The pace is the one `frank usage` prints.
 fn windows(conn: &Connection, lookback_ms: i64) -> Result<Vec<(String, String, Window)>> {
     let now_ms = Utc::now().timestamp_millis();
-    let since_ms = now_ms.saturating_sub(lookback_ms);
-    let climbs = quota::window_climb(conn, since_ms)?;
-    let mut statement = conn.prepare(
-        "SELECT account_key, provider, provider_window_id, MAX(observed_at_ms) - MIN(observed_at_ms) \
-         FROM account_quota_snapshots WHERE observed_at_ms >= ?1 GROUP BY 1, 2, 3",
-    )?;
-    let watched: HashMap<(String, String, String), i64> = statement
-        .query_map([since_ms], |row| {
-            Ok(((row.get(0)?, row.get(1)?, row.get(2)?), row.get(3)?))
-        })?
-        .collect::<std::result::Result<_, _>>()?;
+    let climbs = quota::window_climb(conn, now_ms.saturating_sub(lookback_ms))?;
     let mut found = Vec::new();
     for window in quota::latest_active(conn)? {
         let kind = window_kind(&window.window_id);
@@ -1623,43 +1612,16 @@ fn windows(conn: &Connection, lookback_ms: i64) -> Result<Vec<(String, String, W
             ));
             continue;
         }
-        let key = (window.account_key, window.provider, window.window_id);
-        // Readings over less than half the lookback would be spread over all of it and read too slow.
-        let long_enough = watched
-            .get(&key)
-            .is_some_and(|watched_ms| *watched_ms > 0 && watched_ms * 2 >= lookback_ms);
-        let per_hour = climbs
-            .iter()
-            .find(|climb| {
-                climb.account_key == key.0 && climb.provider == key.1 && climb.window_id == key.2
-            })
-            .and_then(|climb| climb.climb)
-            .filter(|_| long_enough)
-            .map(|climb| climb * HOUR_MS as f64 / lookback_ms as f64);
-        let (account, provider, window_id) = key;
-        let estimate = cap_forecast(
-            Subject::Window {
-                account: account.clone(),
-                window_id,
-            },
-            100.0,
-            window.used_percent,
-            per_hour,
-            now_ms,
-        );
-        let starts_first = estimate
-            .runs_out_ms
-            .zip(window.cycle_end_ms)
-            .is_some_and(|(out, again)| again <= out);
+        let estimate = window_forecast(&window, &climbs, lookback_ms, now_ms);
         let pace = match estimate.outlook {
             Outlook::Out => Pace::UsedUp,
-            Outlook::RunsOut if !starts_first => Pace::RunsOut,
-            Outlook::RunsOut | Outlook::ResetsFirst | Outlook::Flat => Pace::Enough,
+            Outlook::RunsOut => Pace::RunsOut,
+            Outlook::ResetsFirst | Outlook::Flat => Pace::Enough,
             Outlook::Unknown => Pace::Early,
         };
         found.push((
-            provider,
-            account,
+            window.provider,
+            window.account_key,
             Window {
                 name,
                 kind,

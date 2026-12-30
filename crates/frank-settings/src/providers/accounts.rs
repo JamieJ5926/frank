@@ -30,7 +30,7 @@ pub struct AccountsSettings {
     pub low_balance_usd: f64,
     /// Usage percent left under which `frank accounts` warns. `0` is off.
     pub low_usage_percent: f64,
-    /// Minutes of stored history the `frank usage` runs-out forecast reads for its rate.
+    /// Minutes of stored history the runs-out forecast reads for its rate.
     pub forecast_lookback_mins: u32,
     /// Which accounts the Home tab's ACCOUNTS block lists: provider ids or account names.
     pub home_accounts: Vec<String>,

@@ -62,8 +62,8 @@ pub struct Forecast {
     pub plan_value: Option<PlanValue>,
 }
 
-/// Every forecast row at `now_ms` over `lookback_ms` of stored history. A window row reads its
-/// climb over the lookback; a balance row its newest remaining and the fall between its first and
+/// Every forecast row at `now_ms` over `lookback_ms` of stored history. A window row is
+/// [`window_forecast`]'s; a balance row its newest remaining and the fall between its first and
 /// last readings in the lookback; a Daily or Refill row appears only when its cap is set above 0.
 /// The Refill usage row reads the highest window's climb since local midnight, the figure the
 /// refill pause compares to `refill_usage_percent`.
@@ -90,27 +90,7 @@ pub fn forecast(
                     && value.label == window.account_key
             })
             .map(|index| values.swap_remove(index));
-        let climb = climbs
-            .iter()
-            .find(|climb| {
-                climb.account_key == window.account_key
-                    && climb.provider == window.provider
-                    && climb.window_id == window.window_id
-            })
-            .and_then(|climb| climb.climb);
-        let per_hour = climb.and_then(|climb| (hours > 0.0).then_some(climb / hours));
-        let mut row = forecast_row(
-            Subject::Window {
-                account: window.account_key,
-                window_id: window.window_id,
-            },
-            Axis::UsagePercent,
-            100.0,
-            window.used_percent,
-            per_hour,
-            window.cycle_end_ms,
-            now_ms,
-        );
+        let mut row = window_forecast(&window, &climbs, lookback_ms, now_ms);
         row.api_usd = plan_value.as_ref().map(|value| value.api_usd);
         row.plan_value = plan_value;
         rows.push(row);
@@ -190,6 +170,38 @@ pub fn forecast(
         }
     }
     Ok(rows)
+}
+
+/// One window's row: its newest reading against 100%, at the points per hour it climbed between the
+/// first and the newest reading in `climbs`. There is no rate until those two readings are at least
+/// half the lookback apart. `frank usage`, `frank accounts` and the Costs page all read this.
+pub fn window_forecast(
+    window: &quota::LatestWindow,
+    climbs: &[quota::WindowClimb],
+    lookback_ms: i64,
+    now_ms: i64,
+) -> Forecast {
+    let per_hour = climbs
+        .iter()
+        .find(|climb| {
+            climb.account_key == window.account_key
+                && climb.provider == window.provider
+                && climb.window_id == window.window_id
+        })
+        .filter(|climb| climb.watched_ms > 0 && climb.watched_ms.saturating_mul(2) >= lookback_ms)
+        .and_then(|climb| Some(climb.climb? * 3_600_000.0 / climb.watched_ms as f64));
+    forecast_row(
+        Subject::Window {
+            account: window.account_key.clone(),
+            window_id: window.window_id.clone(),
+        },
+        Axis::UsagePercent,
+        100.0,
+        window.used_percent,
+        per_hour,
+        window.cycle_end_ms,
+        now_ms,
+    )
 }
 
 /// One USD cap row: a cap, its spend and a spend rate per hour over the lookback, in the same

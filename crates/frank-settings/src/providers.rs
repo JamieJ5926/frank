@@ -296,7 +296,7 @@ pub const ROWS: &[SettingMeta] = &[
         category: Category::Keys,
         ty: SettingTy::Int,
         default: "360",
-        doc: "Minutes of stored history the runs-out forecast in `frank usage` reads for its rate. Default 360. Global layer only.",
+        doc: "Minutes of stored history the runs-out forecast in `frank usage`, `frank accounts` and the Costs page reads for its rate. Default 360. Global layer only.",
         project_settable: false,
         apply: Apply::NewAgent,
         scope: Scope::Machine,

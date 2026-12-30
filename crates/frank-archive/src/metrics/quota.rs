@@ -123,7 +123,8 @@ pub fn latest_active(conn: &Connection) -> anyhow::Result<Vec<LatestWindow>> {
 
 /// One window's usage climb over a lookback: the sum of the positive steps between consecutive
 /// polls, with a drop read as a reset and left out, beside its newest reading. `climb` is `None`
-/// until the window has two points in the lookback.
+/// until the window has two points in the lookback, and `watched_ms` is the time between the first
+/// and the newest of them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WindowClimb {
     pub account_key: String,
@@ -132,6 +133,7 @@ pub struct WindowClimb {
     pub used_percent: f64,
     pub cycle_end_ms: Option<i64>,
     pub climb: Option<f64>,
+    pub watched_ms: i64,
 }
 
 /// The usage climb of every window with a snapshot at or after `since_ms`, in account, provider,
@@ -139,7 +141,8 @@ pub struct WindowClimb {
 /// before it is a reset and adds nothing either.
 pub fn window_climb(conn: &Connection, since_ms: i64) -> anyhow::Result<Vec<WindowClimb>> {
     let mut stmt = conn.prepare(
-        "SELECT account_key, provider, provider_window_id, used_percent, cycle_end_ms \
+        "SELECT account_key, provider, provider_window_id, used_percent, cycle_end_ms, \
+           observed_at_ms \
          FROM account_quota_snapshots \
          WHERE observed_at_ms >= ?1 \
          ORDER BY account_key, provider, provider_window_id, observed_at_ms",
@@ -151,13 +154,14 @@ pub fn window_climb(conn: &Connection, since_ms: i64) -> anyhow::Result<Vec<Wind
             row.get::<_, String>(2)?,
             row.get::<_, f64>(3)?,
             row.get::<_, Option<i64>>(4)?,
+            row.get::<_, i64>(5)?,
         ))
     })?;
     let mut climbs: Vec<WindowClimb> = Vec::new();
-    let mut previous: Option<(String, String, String, f64)> = None;
+    let mut previous: Option<(String, String, String, f64, i64)> = None;
     for row in rows {
-        let (account_key, provider, window_id, used_percent, cycle_end_ms) = row?;
-        if let Some((prev_account, prev_provider, prev_window, prev_used)) = &previous
+        let (account_key, provider, window_id, used_percent, cycle_end_ms, observed_at_ms) = row?;
+        if let Some((prev_account, prev_provider, prev_window, prev_used, prev_at)) = &previous
             && *prev_account == account_key
             && *prev_provider == provider
             && *prev_window == window_id
@@ -171,6 +175,7 @@ pub fn window_climb(conn: &Connection, since_ms: i64) -> anyhow::Result<Vec<Wind
             last.climb = Some(last.climb.unwrap_or(0.0) + step);
             last.used_percent = used_percent;
             last.cycle_end_ms = cycle_end_ms;
+            last.watched_ms += observed_at_ms - *prev_at;
         } else {
             climbs.push(WindowClimb {
                 account_key: account_key.clone(),
@@ -179,9 +184,10 @@ pub fn window_climb(conn: &Connection, since_ms: i64) -> anyhow::Result<Vec<Wind
                 used_percent,
                 cycle_end_ms,
                 climb: None,
+                watched_ms: 0,
             });
         }
-        previous = Some((account_key, provider, window_id, used_percent));
+        previous = Some((account_key, provider, window_id, used_percent, observed_at_ms));
     }
     Ok(climbs)
 }
