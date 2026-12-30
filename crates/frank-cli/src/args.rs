@@ -1545,6 +1545,9 @@ pub enum SessionsCmd {
     FillLabels {
         /// Writable SQLite archive copy to fill, with `lane_runs` and `lane_results`. Copy the live store first.
         file: PathBuf,
+        /// `labels.sqlite`: after the labels are written, copies the fields its usable hand checks name into the rows still NULL.
+        #[arg(long, value_name = "PATH")]
+        labels: Option<PathBuf>,
     },
     /// Copy the older lane runs and reviews of a history file into the archive's history tables; a rerun adds only what is new.
     ImportHistory {

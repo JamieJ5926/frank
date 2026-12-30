@@ -133,15 +133,16 @@ pub(crate) fn run(cmd: &SessionsCmd, trust_override: Option<bool>) -> ExitCode {
         }
         SessionsCmd::Fetch { session } => fetch(session, trust_override),
         SessionsCmd::Locate { paths } => locate(paths),
-        SessionsCmd::FillLabels { file } => fill_labels(file, trust_override),
+        SessionsCmd::FillLabels { file, labels } => fill_labels(file, labels.as_deref(), trust_override),
         SessionsCmd::ImportHistory { file } => import_history(file, trust_override),
     })
 }
 
 /// `frank sessions import-history`: take the older lane runs and reviews of a history file into the archive.
-/// `frank sessions fill-labels FILE`: writes the job labels of every finished job in the archive copy at FILE, with the
-/// inputs the daemon gives a job as it ends. A job that cannot be labelled is named and the rest go on.
-fn fill_labels(file: &Path, trust_override: Option<bool>) -> anyhow::Result<()> {
+/// `frank sessions fill-labels FILE [--labels PATH]`: writes the job labels of every finished job in the archive copy at
+/// FILE, with the inputs the daemon gives a job as it ends. A job that cannot be labelled is named and the rest go on.
+/// With `--labels`, the usable hand checks of that labels file then fill the blank fields.
+fn fill_labels(file: &Path, labels: Option<&Path>, trust_override: Option<bool>) -> anyhow::Result<()> {
     let setup = Setup::load(trust_override)?;
     frank_config::app::refuse_lane_live_write(frank_rpc::daemon::LANE_DAEMON_SOCKET_ENV, &setup.app)?;
     let settings = setup.loaded.settings.get::<SessionSearchSettings>();
@@ -164,6 +165,10 @@ fn fill_labels(file: &Path, trust_override: Option<bool>) -> anyhow::Result<()> 
     println!("job labels: {} finished job(s) read, {} not labelled", filled.jobs, filled.failed.len());
     for failure in &filled.failed {
         println!("  not labelled: {failure}");
+    }
+    if let Some(labels) = labels {
+        let copied = session_archive::job_labels::copy_hand_labels(&conn, labels)?;
+        println!("hand-checked labels: {copied} row(s) filled");
     }
     Ok(())
 }

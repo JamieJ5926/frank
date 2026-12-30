@@ -191,7 +191,7 @@ Owner: `frank-cli` (`commands/sessions.rs`, `locate` and `stat_finds`), `frank-s
 
 Owner: `frank-archive` (`session_archive::job_labels::label_all_jobs`), `frank-cli` (`commands/sessions.rs`, `fill_labels`)
 
-`frank sessions fill-labels FILE` writes the `lane_results` job labels of every finished job on `lane_runs` in the writable archive copy at FILE, with the same labelling the job-end path uses. It prints `job labels: N finished job(s) read, M not labelled`, then one `not labelled:` line per job it could not write, and exits 0 when it ran. A rerun rewrites the same rows. Run it on a copy of the store, never the live one. See [sessions.md](sessions.md#job-results).
+`frank sessions fill-labels FILE` writes the `lane_results` job labels of every finished job on `lane_runs` in the writable archive copy at FILE, with the same labelling the job-end path uses. It prints `job labels: N finished job(s) read, M not labelled`, then one `not labelled:` line per job it could not write, and exits 0 when it ran. A rerun rewrites the same rows. `--labels PATH` (a `labels.sqlite`) then copies the usable hand-checked `kind`, `first_verdict` and `helper_writer_model` into the rows still NULL, and prints `hand-checked labels: N row(s) filled`; a second run fills 0. Run it on a copy of the store, never the live one. See [sessions.md](sessions.md#job-results).
 
 ## frank sessions redact: remove one message's text
 

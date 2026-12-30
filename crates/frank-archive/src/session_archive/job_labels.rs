@@ -1536,6 +1536,84 @@ fn outside_of(completed: bool, cause: Option<&str>) -> Option<i64> {
     }
 }
 
+/// Copies the usable hand-checked fields of the `labels.sqlite` at `labels` into the `lane_results` rows that still have
+/// one of them NULL. Returns the rows the copy matched; a second run matches none.
+pub fn copy_hand_labels(conn: &Connection, labels: &Path) -> anyhow::Result<usize> {
+    let path = labels
+        .to_str()
+        .with_context(|| format!("{} is not UTF-8", labels.display()))?
+        .replace('%', "%25")
+        .replace('?', "%3f")
+        .replace('#', "%23");
+    // Attached read-only, as import_history does; detached and the temp table dropped on every path below.
+    conn.execute("ATTACH DATABASE ?1 AS labels", params![format!("file:{path}?mode=ro")])
+        .with_context(|| format!("cannot open labels file {}", labels.display()))?;
+    let copied = copy_usable_labels(conn);
+    let cleanup = conn.execute_batch("DROP TABLE IF EXISTS temp.labelled; DETACH DATABASE labels");
+    let total = copied?;
+    cleanup?;
+    Ok(total)
+}
+
+/// Copies the usable hand-checked fields of `labels.sqlite` (attached as `labels`) into the `lane_results` rows that
+/// still have one of them NULL. Only the three fields its `hand_check` view calls usable are copied; a value the row
+/// already has is kept. Returns the rows the update matched.
+fn copy_usable_labels(conn: &Connection) -> anyhow::Result<usize> {
+    let usable: Vec<String> = conn
+        .prepare("SELECT label FROM labels.hand_check WHERE usable = 1")?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    // The names are spliced into SQL, so only these three literal columns of lane_results are ever allowed.
+    let fields: Vec<&str> = usable
+        .iter()
+        .map(String::as_str)
+        .filter(|field| matches!(*field, "kind" | "first_verdict" | "helper_writer_model"))
+        .collect();
+    if fields.is_empty() {
+        return Ok(0);
+    }
+    // One temp table of the usable columns for the labelled job lanes, indexed on the lane and its start, so the
+    // update is a join rather than a scan of the labels table per row.
+    let columns = fields
+        .iter()
+        .map(|field| format!("MAX({field}) AS {field}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    conn.execute_batch(&format!(
+        "DROP TABLE IF EXISTS temp.labelled; \
+         CREATE TEMP TABLE labelled AS SELECT lane, started_ms, {columns} FROM labels.jobs \
+           WHERE lane IN (SELECT lane FROM lane_runs) GROUP BY lane, started_ms; \
+         CREATE INDEX temp.labelled_lane ON labelled(lane, started_ms);"
+    ))?;
+    let sets = fields
+        .iter()
+        .map(|field| {
+            format!(
+                "{field} = COALESCE({field}, (SELECT l.{field} FROM temp.labelled l \
+                 JOIN lane_runs r ON r.lane = l.lane AND r.started_ms = l.started_ms \
+                 WHERE l.lane = lane_results.lane AND l.{field} IS NOT NULL))"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    // A row matches only when one of its NULL fields has a value in the labels file for the same job, so the count is
+    // the rows the update changes, and a second run matches none.
+    let nulls = fields
+        .iter()
+        .map(|field| {
+            format!(
+                "({field} IS NULL AND lane_results.lane IN (SELECT l.lane FROM temp.labelled l \
+                 JOIN lane_runs r ON r.lane = l.lane AND r.started_ms = l.started_ms WHERE l.{field} IS NOT NULL))"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" OR ");
+    Ok(conn.execute(
+        &format!("UPDATE lane_results SET {sets} WHERE ({nulls}) AND lane IN (SELECT l.lane FROM temp.labelled l JOIN lane_runs r ON r.lane = l.lane AND r.started_ms = l.started_ms)"),
+        [],
+    )?)
+}
+
 /// Writes the labels of the job `lane` onto its `lane_results` row, and only those columns. Writes nothing for a lane
 /// that is still running, made no model call or is a helper. `priced` says the metrics index is attached. Returns
 /// whether `lane` is a finished lane that made a model call, a helper included.
@@ -1791,6 +1869,11 @@ fn label_job(conn: &Connection, lane: &str, inputs: &LabelInputs<'_>, priced: bo
                 ELSE excluded.first_main_ms END".to_owned(),
             "landed_sha" => "landed_sha = CASE WHEN lane_results.checked_ms IS NOT NULL AND COALESCE(lane_results.landed_sha, '') <> '' THEN lane_results.landed_sha \
                 ELSE excluded.landed_sha END".to_owned(),
+            // A kind or verdict the row already has is kept, so a rerun never overwrites a filled cell and a hand check can
+            // fill the rest. helper_writer_model stays out: the archive pass repairs it (the `mixed` rows), so it is overwritten.
+            "kind" | "first_verdict" => {
+                format!("{name} = COALESCE(lane_results.{name}, excluded.{name})")
+            }
             _ => format!("{name} = excluded.{name}"),
         })
         .collect();
