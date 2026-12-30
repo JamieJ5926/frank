@@ -608,6 +608,17 @@ pub(crate) fn toggle_setting(
         _ if id == "fx.startup.preset" => "none",
         _ => return None,
     };
+    // A `--config` key, or a profile key with no profile file to write, stays set by its layer after a
+    // global write, so the toggle is refused with the reason instead of reporting a saved value.
+    let profile_file_write = row.write_to.starts_with("profile:");
+    if row.source == SettingSource::Overlay
+        || (matches!(row.source, SettingSource::Profile(_)) && !profile_file_write)
+    {
+        return Some(Err(anyhow::anyhow!(
+            "{id} is set by {}, so a saved value would not change it",
+            row.source.label()
+        )));
+    }
     let written = write_toggle(&row.write_to, trust, id, next, who);
     Some(written.and_then(|()| read_saved(rows, trust, id)))
 }
