@@ -325,6 +325,23 @@ pub fn backfill_lane_verdicts(
     Ok(verdicts.len())
 }
 
+/// Rebuilds one lane's `lane_runs.report` from its final transcript: it clears the stored report, then refills
+/// it through `backfill_lane_reports` for this lane alone, granting a write when the lane's record holds one.
+fn rebuild_lane_report(
+    conn: &Connection,
+    lane: &str,
+    record: Option<&LaneRecord>,
+    report_page_bytes: usize,
+) -> anyhow::Result<()> {
+    conn.execute("UPDATE lane_runs SET report = NULL WHERE lane = ?1", params![lane])?;
+    let mut write_granted = HashSet::new();
+    if record.is_some_and(|record| record.write) {
+        write_granted.insert(lane.to_owned());
+    }
+    super::review::backfill_lane_reports(conn, report_page_bytes, &write_granted, Some(lane))?;
+    Ok(())
+}
+
 /// Writes a settled verifier lane's `verdict` row and `lane_runs.report` at daemon settle through
 /// the same backfills the archive pass runs: it synthesizes the lane's `lane_runs` row from its
 /// transcript when no pass has archived it yet (the parse `synthesize_lane_run` gives a reviewer),
@@ -381,15 +398,36 @@ pub fn ingest_verdict_lane(
         super::review::store_run_windows(conn, std::slice::from_ref(record))?;
     }
     // Rebuild the report from the final transcript (a revive can append a new result to the same file).
-    conn.execute("UPDATE lane_runs SET report = NULL WHERE lane = ?1", params![lane])?;
-    let mut write_granted = HashSet::new();
-    if record.is_some_and(|record| record.write) {
-        write_granted.insert(lane.to_owned());
-    }
-    super::review::backfill_lane_reports(conn, report_page_bytes, &write_granted, Some(lane))?;
+    rebuild_lane_report(conn, lane, record, report_page_bytes)?;
     backfill_lane_verdicts(conn, verifier_seat, None, Some(lane))?;
     // Leave the checkpoint to the next archive pass, so that pass still triggers the PASS queue if
     // the settle trigger ran before the lane that reported the head was eligible.
     conn.execute("DELETE FROM verdict_checkpoint WHERE lane = ?1", params![lane])?;
     super::verdict_pass_head(conn, lane)
+}
+
+/// Writes the `lane_runs.report` of one settled lane from its final transcript, for any seat but
+/// the verifier (`ingest_verdict_lane` does it for the verifier with its verdict write). The daemon
+/// calls it at settle so a finished lane's report is readable at once instead of after the next
+/// archive pass. A transcript that cannot be read leaves the row as it is; a later pass's
+/// `backfill_lane_reports` picks it up.
+pub fn ingest_lane_report(
+    conn: &Connection,
+    lane: &str,
+    transcript: &Path,
+    record: Option<&LaneRecord>,
+    report_page_bytes: usize,
+) -> anyhow::Result<()> {
+    let resolved = resolve_transcript(transcript).unwrap_or_else(|| transcript.to_path_buf());
+    if read_transcript(&resolved).is_err() {
+        return Ok(());
+    }
+    // A queued lane that a pass archived before its session existed holds a stub row with an empty
+    // transcript (`mark_lane_settled` keeps the stored path on conflict), so the row takes the path
+    // the daemon settled from; `backfill_lane_reports` reads the stored path, not the given one.
+    conn.execute(
+        "UPDATE lane_runs SET transcript = ?2 WHERE lane = ?1 AND COALESCE(transcript, '') = ''",
+        params![lane, transcript.to_string_lossy()],
+    )?;
+    rebuild_lane_report(conn, lane, record, report_page_bytes)
 }

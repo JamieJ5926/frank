@@ -168,7 +168,10 @@ ON CONFLICT(lane) DO UPDATE SET session_id = excluded.session_id, transcript = e
   job_wait_s = COALESCE(excluded.job_wait_s, lane_runs.job_wait_s),
   failure_class = CASE WHEN ", rearmed!(), " THEN NULL ELSE lane_runs.failure_class END,
   failure_cause = CASE WHEN ", rearmed!(), " THEN NULL ELSE lane_runs.failure_cause END,
-  report = excluded.report,
+  -- A settled lane keeps the report its settle wrote; the pass's own run carries none and the pass
+  -- backfills any settled row whose report is NULL. A row whose new state is 'running' clears it, on
+  -- the same guard as `state` above (a stored terminal state kept after settle is not running).
+  report = CASE WHEN excluded.state = 'running' AND (lane_runs.state IS NULL OR lane_runs.state = 'running' OR ", after_settle!(), ") THEN excluded.report ELSE COALESCE(excluded.report, lane_runs.report) END,
   deliverable_kind = COALESCE(lane_runs.deliverable_kind, excluded.deliverable_kind),
   target_repo = COALESCE(lane_runs.target_repo, excluded.target_repo)");
 

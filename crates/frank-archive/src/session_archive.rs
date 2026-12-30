@@ -83,7 +83,7 @@ pub(crate) use checkpoint::{Checkpoint, appended_entries, checkpoint_position, o
 use checkpoint::{read_checkpoint, renamed, stem_name};
 use lane_run::{LaneInput, LaneRun, backfill_lane_facts, delete_left_behind_reviews, keep_stored_identity, lane_run, rebuild_lost_rows, upsert_lane, upsert_stub, write_outcome_inputs};
 pub use lane_run::LaneRepair;
-use review::{backfill_lane_reports, backfill_ready_shas, backfill_review_runs, store_run_windows, write_granted_ids}; use verdicts::backfill_lane_verdicts; pub use verdicts::ingest_verdict_lane;
+use review::{backfill_lane_reports, backfill_ready_shas, backfill_review_runs, store_run_windows, write_granted_ids}; use verdicts::backfill_lane_verdicts; pub use verdicts::{ingest_lane_report, ingest_verdict_lane};
 pub use review::{HeadReviewBlocker, HeadReviewOutcome, HeadReviewUnresolved, ReviewIngestOutcome, full_sha, full_sha_in, head_has_review_row, head_review_blocker, head_review_blocker_donor, head_review_blocker_fallback, head_review_outcome, head_sha_of, ingest_review_lane, ingest_review_run, ingest_review_run_deadline, reported_head};
 pub use asks::{record_entry, record_one, repeat_siblings}; pub use lane_settle::mark_lane_settled;
 pub use review::{review_head, transcript_head, transcript_report};

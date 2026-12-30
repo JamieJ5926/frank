@@ -1,4 +1,5 @@
 use super::*;
+use rusqlite::OptionalExtension;
 
 /// The outcome of one `ingest_review_lane` ingest, kept distinct from a
 /// hard `Err` (a database or query failure the caller propagates): `Ingested` wrote a row;
@@ -39,9 +40,16 @@ pub fn ingest_review_lane(
         |row| row.get(0),
     )?;
     if seated == 0
-        && let Some(run) = synthesize_lane_run(&resolved, lane, record, reviewer_seat, playbook_of)
+        && let Some(mut run) = synthesize_lane_run(&resolved, lane, record, reviewer_seat, playbook_of)
         && run.seat.as_deref() == Some(reviewer_seat)
     {
+        // The settle that just ran wrote this lane's report before this synthesis replaced its stub row;
+        // `upsert_lane` writes `report` from the run, so the stored report is carried onto it.
+        let report: Option<String> = conn
+            .query_row("SELECT report FROM lane_runs WHERE lane = ?1", params![lane], |row| row.get(0))
+            .optional()?
+            .flatten();
+        run.report = report;
         let now_ms = i64::try_from(frank_types::now_ms()).unwrap_or(i64::MAX);
         let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
         upsert_lane(&tx, &run, now_ms)?;

@@ -444,7 +444,8 @@ fn started_ms_of(started_at: Option<u64>) -> Option<i64> {
 /// Writes the state a lane settled with onto its `lane_runs` row, for every seat: the archive pass
 /// refreshes that row only on its interval, so until then it would read `running`. A lane with no
 /// transcript has no row the pass could refresh from; the pass writes it from the lane's record.
-/// A verifier lane also gets its `verdict` row and `lane_runs.report` written here
+/// Every settled lane gets its `lane_runs.report` written here from its final transcript
+/// (`session_archive::ingest_lane_report`). A verifier lane also gets its `verdict` row
 /// (`session_archive::ingest_verdict_lane`), and a PASS head is queued on its own thread.
 pub async fn record_settle_state(
     orch: &Rc<RefCell<Orch>>,
@@ -477,6 +478,14 @@ pub async fn record_settle_state(
                 now_ms,
             )?;
             if !verifier {
+                recap(conn)?;
+                session_archive::ingest_lane_report(
+                    conn,
+                    &lane,
+                    &transcript,
+                    Some(&record),
+                    lanes.report_page_bytes,
+                )?;
                 return Ok(None);
             }
             recap(conn)?;
