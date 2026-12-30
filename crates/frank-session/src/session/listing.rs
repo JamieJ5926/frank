@@ -4,7 +4,8 @@ use std::fs;
 use std::hash::{DefaultHasher, Hasher};
 use std::io;
 use std::os::unix::fs::{FileExt as _, MetadataExt as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use frank_types::Message;
@@ -488,16 +489,73 @@ fn in_lane_worktree(sessions_root: &Path, project: &str) -> bool {
     project.starts_with(&format!("{}-lane-", name.trim_matches('-')))
 }
 
+/// A cache file's length, mtime and inode. A change to the file, or its replacement by a rename,
+/// changes one of them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    mtime_ns: u128,
+    inode: u64,
+}
+
+impl FileStamp {
+    /// The stamp of `path`, or `None` when its metadata cannot be read.
+    fn of(path: &Path) -> Option<Self> {
+        let meta = fs::metadata(path).ok()?;
+        Some(Self {
+            len: meta.len(),
+            mtime_ns: mtime_ns(meta.modified().ok()?),
+            inode: meta.ino(),
+        })
+    }
+}
+
+/// The cache file this process last read or wrote, with the stamp it had then and its entries.
+/// One is kept, as the Sessions panel reads one directory at a time.
+struct CacheMemo {
+    path: PathBuf,
+    stamp: FileStamp,
+    entries: Arc<BTreeMap<String, CacheEntry>>,
+}
+
+/// Held only to check or replace the memo: never across a file read or a parse, and never together
+/// with another lock.
+static CACHE_MEMO: Mutex<Option<CacheMemo>> = Mutex::new(None);
+
 /// The cache's entries, or none when the file is missing, unreadable, another version, or not
 /// JSON of the expected shape. A cache is rebuilt from the session files, so none of those is an
-/// error.
-fn read_cache(path: &Path) -> BTreeMap<String, CacheEntry> {
-    fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<CacheFile>(&bytes).ok())
-        .filter(|file| file.format == CACHE_FORMAT)
-        .map(|file| file.entries)
-        .unwrap_or_default()
+/// error. A file whose stamp is the memo's is neither read nor parsed again.
+fn read_cache(path: &Path) -> Arc<BTreeMap<String, CacheEntry>> {
+    // The stamp is taken before the read: a change after it leaves the memo's stamp behind the file,
+    // so the next call reads the file again.
+    let Some(stamp) = FileStamp::of(path) else {
+        return Arc::default();
+    };
+    let memoised = CACHE_MEMO
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .filter(|memo| memo.path.as_path() == path && memo.stamp == stamp)
+        .map(|memo| Arc::clone(&memo.entries));
+    if let Some(entries) = memoised {
+        return entries;
+    }
+    let Ok(bytes) = fs::read(path) else {
+        return Arc::default();
+    };
+    let entries = Arc::new(
+        serde_json::from_slice::<CacheFile>(&bytes)
+            .ok()
+            .filter(|file| file.format == CACHE_FORMAT)
+            .map(|file| file.entries)
+            .unwrap_or_default(),
+    );
+    *CACHE_MEMO.lock().unwrap_or_else(PoisonError::into_inner) = Some(CacheMemo {
+        path: path.to_path_buf(),
+        stamp,
+        entries: Arc::clone(&entries),
+    });
+    entries
 }
 
 fn write_cache(path: &Path, entries: BTreeMap<String, CacheEntry>) {
@@ -505,10 +563,23 @@ fn write_cache(path: &Path, entries: BTreeMap<String, CacheEntry>) {
         format: CACHE_FORMAT.to_owned(),
         entries,
     };
-    if let Ok(bytes) = serde_json::to_vec(&file) {
-        // A failed write leaves the listing correct; the next run parses the changed files again.
-        let _ = frank_fs::durable_write::atomic_replace_private(path, &bytes);
+    let Ok(bytes) = serde_json::to_vec(&file) else {
+        return;
+    };
+    // A failed write leaves the listing correct, and the memo as it was; the next run parses the
+    // changed files again.
+    if frank_fs::durable_write::atomic_replace_private(path, &bytes).is_err() {
+        return;
     }
+    // The memo takes the stamp of the file just written, so the next scan does not parse it again.
+    // A file whose metadata cannot be read after the write is not memoised.
+    let stamp = FileStamp::of(path);
+    let entries = Arc::new(file.entries);
+    *CACHE_MEMO.lock().unwrap_or_else(PoisonError::into_inner) = stamp.map(|stamp| CacheMemo {
+        path: path.to_path_buf(),
+        stamp,
+        entries,
+    });
 }
 
 /// Nanoseconds since the Unix epoch. A time before the epoch maps to 0.

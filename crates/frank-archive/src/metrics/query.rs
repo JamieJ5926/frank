@@ -414,6 +414,73 @@ pub fn report(
     Ok(report)
 }
 
+/// Session ids bound per statement: SQLite's oldest variable limit is 999.
+const SESSION_CHUNK: usize = 500;
+
+/// Each listed session's own totals over `call` and the model with the most calls in it, keyed by
+/// session id: the fields a `report` filtered to that session and grouped by `Model` carries, read
+/// for every listed session in two grouped statements per chunk instead of one report each. A
+/// session with no call is absent. The model is `None` when every call of the session has a NULL
+/// model; on a tie in call count the last model in ascending key order wins, NULL first, as
+/// `report` ordered by its group key and `max_by_key` on calls picks it.
+pub fn session_facts(
+    conn: &Connection,
+    ids: &[String],
+) -> anyhow::Result<HashMap<String, (Totals, Option<String>)>> {
+    let mut facts = HashMap::new();
+    if ids.is_empty() {
+        return Ok(facts);
+    }
+    let split = split_sums("call.provider")?;
+    for chunk in ids.chunks(SESSION_CHUNK) {
+        let marks = vec!["?"; chunk.len()].join(",");
+        // `copied = 0` as `conditions` applies it: a copied row counts once, at its origin.
+        let sql = format!(
+            "SELECT call.session_id, {MEASURES}, {split} FROM call \
+             WHERE call.copied = 0 AND call.session_id IN ({marks}) GROUP BY call.session_id"
+        );
+        let mut statement = conn.prepare(&sql)?;
+        let rows = statement
+            .query_map(params_from_iter(chunk.iter()), |row| {
+                aggregate_row(row, TimingStat::P50)
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (key, totals) in rows {
+            if let Some(key) = key {
+                facts.insert(key, (totals, None));
+            }
+        }
+
+        let sql = format!(
+            "SELECT call.session_id, COALESCE(call.model_served, call.model_requested), COUNT(*) \
+             FROM call WHERE call.copied = 0 AND call.session_id IN ({marks}) \
+             GROUP BY 1, 2 ORDER BY 1, 2"
+        );
+        let mut statement = conn.prepare(&sql)?;
+        let models = statement.query_map(params_from_iter(chunk.iter()), |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })?;
+        // Ascending order, so a later model with an equal count replaces the kept one.
+        let mut most: HashMap<String, (i64, Option<String>)> = HashMap::new();
+        for row in models {
+            let (session, model, count) = row?;
+            if most.get(&session).is_none_or(|(kept, _)| count >= *kept) {
+                most.insert(session, (count, model));
+            }
+        }
+        for (session, (_, model)) in most {
+            if let Some((_, slot)) = facts.get_mut(&session) {
+                *slot = model;
+            }
+        }
+    }
+    Ok(facts)
+}
+
 /// One group's calls, token and cost sums. A sum is `None` when no call of the group reported it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Spend {

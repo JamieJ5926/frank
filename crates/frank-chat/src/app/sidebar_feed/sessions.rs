@@ -13,8 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::Notify;
 
 use frank_ai::catalog::USER_MODELS_FILE;
-use frank_archive::metrics;
-use frank_archive::metrics::query::{Filter, GroupBy, Report};
+use frank_archive::metrics::query::Totals;
 use frank_chat_state::state::session_listings;
 use frank_panel_wire::{SessionPhase, SessionRowView};
 use frank_session::session::SessionListing;
@@ -31,7 +30,7 @@ use super::super::Ui;
 use crate::state::sidebar::RecentInput;
 use crate::tab_mode::activity;
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(crate) struct Facts {
     pub(crate) model: String,
     pub(crate) cost: Option<f64>,
@@ -351,32 +350,21 @@ fn read_facts(path: &Path, ids: &[String], busy_timeout_ms: u64) -> HashMap<Stri
     let Ok(conn) = frank_archive::index::open(path, busy_timeout_ms) else {
         return HashMap::new();
     };
-    let mut facts = HashMap::new();
-    for id in ids {
-        let Ok(report) = metrics::report(
-            &conn,
-            &Filter {
-                session: Some(id.clone()),
-                ..Filter::default()
-            },
-            Some(GroupBy::Model),
-            false,
-        ) else {
-            continue;
-        };
-        facts.insert(id.clone(), facts_of(&report));
-    }
-    facts
+    let Ok(rows) = frank_archive::metrics::query::session_facts(&conn, ids) else {
+        return HashMap::new();
+    };
+    ids.iter()
+        .map(|id| {
+            let facts = match rows.get(id) {
+                Some((totals, model)) => facts_of(totals, model.clone().unwrap_or_default()),
+                None => Facts::default(),
+            };
+            (id.clone(), facts)
+        })
+        .collect()
 }
 
-fn facts_of(report: &Report) -> Facts {
-    let model = report
-        .groups
-        .iter()
-        .max_by_key(|group| group.totals.calls)
-        .and_then(|group| group.key.clone())
-        .unwrap_or_default();
-    let totals = &report.totals;
+fn facts_of(totals: &Totals, model: String) -> Facts {
     // The priced sum. Empty only when no call has a price, so one unpriced call does not hide the rest.
     let cost = (totals.calls > totals.unknown_cost).then_some(totals.cost_nano as f64 / 1e9);
     // `input` excludes cache and `output` includes reasoning; empty when no call carries counts.
