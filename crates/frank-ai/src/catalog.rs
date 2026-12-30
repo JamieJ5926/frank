@@ -990,8 +990,8 @@ fn user_row_key(value: &toml::Value) -> Option<(&str, &str)> {
 /// The row selected by `id` among `rows`: first the row whose canonical
 /// `provider/id` equals it. Otherwise the
 /// bare `model.id` must name exactly one row: two or more rows sharing it is an error that lists
-/// them as `provider/id`, so the caller can pick one. The error for no match lists the configured
-/// ids as `provider/id`.
+/// them as `provider/id`, so the caller can pick one. The error for no match lists the named
+/// provider's ids (eight at most) and says how to list every model.
 pub fn find_in_rows(rows: &[ModelRow], id: &str) -> Result<ModelRow> {
     if let Some(row) = rows.iter().find(|row| row.model.key().to_string() == id) {
         return Ok(row.clone());
@@ -1011,10 +1011,22 @@ pub fn find_in_rows(rows: &[ModelRow], id: &str) -> Result<ModelRow> {
             selectors.join(", ")
         )
     }
-    let known: Vec<String> = rows.iter().map(|row| row.model.key().to_string()).collect();
+    // The closest ids are the named provider's: a bare id has no provider to show.
+    let provider = id.split_once('/').map(|(provider, _)| provider);
+    let same: Vec<String> = rows
+        .iter()
+        .filter(|row| Some(row.model.provider.as_str()) == provider)
+        .take(8)
+        .map(|row| row.model.key().to_string())
+        .collect();
+    let list = format!("`frank model list` lists all {} models", rows.len());
+    if same.is_empty() {
+        bail!("unknown model '{id}'; {list}")
+    }
     bail!(
-        "unknown model '{id}'; configured models: {}",
-        known.join(", ")
+        "unknown model '{id}'; {} models: {}; {list}",
+        provider.unwrap_or_default(),
+        same.join(", ")
     )
 }
 

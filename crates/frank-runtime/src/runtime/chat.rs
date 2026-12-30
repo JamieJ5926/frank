@@ -7683,7 +7683,10 @@ pub(crate) fn default_model_for_run(
             }
             None => match setup.credentialed_model(accounts, catalog.rows(), disabled)? {
                 Some(row) => Ok(row),
-                None => bail!(no_credential(&setup.agent_dir, None)?),
+                None => {
+                    let wanted = default_model_opt(loaded, app, catalog)?.map(|row| row.model.provider);
+                    bail!(no_credential(&setup.agent_dir, wanted.as_deref())?)
+                }
             },
         },
     }

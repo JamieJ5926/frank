@@ -81,17 +81,13 @@ The `repo` should be inside the folder the chat runs in. A `repo` outside it mak
 
 ## Runs without the screen
 
-Print mode (`frank -p`) and the other runs with no screen do not ask. With no model named and nobody signed in, they stop with this message, which goes on to list every provider you can sign in to. `frank -p` then exits 1.
+Print mode (`frank -p`) and the other runs with no screen do not ask. With no model named and nobody signed in, they stop with this message. It names the default model's provider first, then the other providers you can sign in to. `frank -p` then exits 1.
 
 ```text
-no credential: run `frank login <provider>` with one of anthropic, chatgpt, openai, google, ...
+no credential: run `frank login anthropic` or set ANTHROPIC_API_KEY; other providers: chatgpt, openai, google, ... (`frank login` lists them)
 ```
 
-When you named a model whose provider has no credential, the message names that provider's catalog id and its credential environment variable. For an `anthropic` model it is:
-
-```text
-no credential: run `frank login anthropic` or set ANTHROPIC_API_KEY
-```
+When you named a model whose provider has no credential, the message names that provider's catalog id and its credential environment variable, and then the other providers the same way. With no default model at all, it reads `no credential: run `frank login <provider>` with one of ...` and lists every provider you can sign in to.
 
 If the provider's catalog row has no `credentialEnv` (for example, `chatgpt`), the `or set ...` part is omitted. See [settings.md](settings.md#models). When the provider refuses the key you give `frank login`, that is an error too: nothing is saved, and the command exits 1.
 

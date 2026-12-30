@@ -39,17 +39,19 @@ pub mod profile_snapshot;
 /// a profile's `[models]` row for this name is the chat's own model.
 pub const ROOT_ROLE: &str = "root";
 
-/// The no-credential message. `named` is the provider a person named (`--model`, `/model`, a
-/// `defaultModel`): its short line, with the variable its catalog row names. `None` names every
-/// provider that can sign in, in catalog order, for the first-use message.
+/// The no-credential message. `named` is the provider the run's model needs (`--model`, `/model`, the
+/// `defaultModel`): its line comes first, with the variable its catalog row names, and the other
+/// providers that can sign in follow briefly. `None` (no model names a provider) lists every provider
+/// that can sign in, in catalog order.
 pub fn no_credential(agent_dir: &Path, named: Option<&str>) -> Result<String> {
     let providers = frank_ai::catalog::providers(agent_dir)?;
+    let ids: Vec<&str> = providers
+        .iter()
+        .filter(|row| row.auth != frank_ai::catalog::AuthKind::None)
+        .map(|row| row.id.as_str())
+        .filter(|id| Some(*id) != named)
+        .collect();
     let Some(id) = named else {
-        let ids: Vec<&str> = providers
-            .iter()
-            .filter(|row| row.auth != frank_ai::catalog::AuthKind::None)
-            .map(|row| row.id.as_str())
-            .collect();
         return Ok(format!(
             "no credential: run `frank login <provider>` with one of {}",
             ids.join(", ")
@@ -59,10 +61,14 @@ pub fn no_credential(agent_dir: &Path, named: Option<&str>) -> Result<String> {
         .iter()
         .find(|row| row.id == id)
         .and_then(|row| row.credential_env.as_deref());
-    Ok(match env {
+    let first = match env {
         Some(env) => format!("no credential: run `frank login {id}` or set {env}"),
         None => format!("no credential: run `frank login {id}`"),
-    })
+    };
+    Ok(format!(
+        "{first}; other providers: {} (`frank login` lists them)",
+        ids.join(", ")
+    ))
 }
 
 /// The tool filter a run's tools take: the `[tools]` settings with the command line's `--allow`,
