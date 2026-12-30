@@ -55,11 +55,11 @@ fn git_ignores(dir: &Path, rel: &Path) -> Result<bool, String> {
 }
 
 /// Saves every uncommitted change in the worktree `dir` as one commit on `frank/wip/<lane>` and
-/// returns it, or `None` when nothing was uncommitted or the tree already is the wip tip's tree. The
-/// bool is whether the wip ref holds a saved commit afterwards, written now or by an earlier save. The
-/// parent is the wip ref's tip, or the lane branch's tip on the first save; a HEAD that neither the
-/// wip tip nor the branch tip holds (the lane's own detached commit) becomes the parent instead, with
-/// the wip tip kept as a second parent, so neither commit leaves the ref. The move is a
+/// returns it, or `None` when nothing was uncommitted or the tree already is HEAD's tree. The bool is
+/// whether the wip ref holds a saved commit afterwards, written now or by an earlier save. The first
+/// parent is HEAD itself, on a branch or detached, so the snapshot replays against the commit its work
+/// was made on; the lane branch tip is not a parent. A detached HEAD that no branch or wip tip holds
+/// is anchored by a ref, so it outlives the folder. The move is a
 /// compare-and-swap on the wip ref, which must not exist on the first save. Untracked
 /// `target.partial.*` build output, which tools/build-slot.sh writes beside the target, stays out of
 /// the commit, as do the untracked paths matching the `exclude` globs (`lanes.settleExclude`); a
@@ -108,9 +108,6 @@ pub(super) fn save_dirt(
     let add_refs: Vec<&str> = add.iter().map(String::as_str).collect();
     git_out(dir, &add_refs)?;
     git_out(dir, &["reset", "-q", "--", ".frank"])?;
-    let staged = !git_out(dir, &["diff", "--cached", "--name-only"])?
-        .trim()
-        .is_empty();
     let reference = format!("refs/heads/frank/wip/{lane}");
     let branch = crate::lanes::git_peer::workspace_branch(branch, lane);
     let branch_tip = git_out(dir, &["rev-parse", "--verify", &format!("refs/heads/{branch}")])?
@@ -119,50 +116,31 @@ pub(super) fn save_dirt(
     let previous = named_commit(dir, &reference)?;
     let tip = previous.clone().unwrap_or_else(|| branch_tip.clone());
     let head_now = named_commit(dir, "HEAD")?;
-    let parent = match &head_now {
-        Some(head) if !is_ancestor(dir, head, &branch_tip)? && !is_ancestor(dir, head, &tip)? => head.clone(),
-        _ => tip.clone(),
-    };
-    // The snapshot's tree includes the branch tip's commits current at this save, but the parent
-    // chain may not: a second save parents only the previous wip, never the branch that advanced
-    // since. Join the branch tip as a parent only when the snapshot actually incorporates it --
-    // HEAD is the branch tip itself, or the branch tip is an ancestor of HEAD. A detached
-    // checkout at an older commit does not hold a branch that advanced separately, so its
-    // snapshot must not claim that tip: a revive merging against it would delete the file the
-    // branch commit added.
-    let mut parents = vec![parent.clone()];
-    if parent != tip {
-        parents.push(tip.clone());
-    }
-    let incorporates = match &head_now {
-        Some(head) => head == &branch_tip || is_ancestor(dir, &branch_tip, head)?,
-        None => false,
-    };
-    if incorporates
-        && branch_tip != parent
-        && !is_ancestor(dir, &branch_tip, &parent)?
-        && !is_ancestor(dir, &branch_tip, &tip)?
-    {
-        parents.push(branch_tip.clone());
-    }
-    if !staged && parents.len() == 1 && parents[0] == tip {
-        return Ok((None, previous.is_some()));
-    }
+    // The first parent is the commit HEAD is on when the snapshot is saved, on a branch or detached. A
+    // revive replays the snapshot against that parent alone, so only the uncommitted work comes back.
+    let parent = head_now.clone().unwrap_or_else(|| tip.clone());
     let tree = git_out(dir, &["write-tree"])?.trim().to_owned();
-    if parents.len() == 1 && parents[0] == tip
-        && git_out(dir, &["rev-parse", &format!("{tip}^{{tree}}")])?.trim() == tree
-    {
-        return Ok((None, previous.is_some()));
+    if let Some(head) = &head_now {
+        if git_out(dir, &["rev-parse", &format!("{head}^{{tree}}")])?.trim() == tree {
+            // Nothing uncommitted, so no snapshot. A detached HEAD that no branch or wip tip holds
+            // is anchored by a ref instead, so the lane's own commit outlives its worktree.
+            if !is_ancestor(dir, head, &branch_tip)? && !is_ancestor(dir, head, &tip)? {
+                git_out(dir, &["update-ref", &format!("refs/frank/detached/{lane}"), head.as_str()])?;
+            }
+            return Ok((None, previous.is_some()));
+        }
     }
-    let mut args = vec!["commit-tree", &tree];
-    for parent in &parents {
-        args.extend(["-p", parent]);
+    // The earlier save stays a parent, so this save descends from it and the push of the wip ref is a
+    // fast-forward. Replay reads only the first parent.
+    let mut args = vec!["commit-tree", tree.as_str(), "-p", parent.as_str()];
+    if let Some(earlier) = previous.as_deref().filter(|earlier| *earlier != parent) {
+        args.extend(["-p", earlier]);
     }
     args.extend(["-m", subject]);
     if !trailer.is_empty() {
         args.extend(["-m", trailer]);
     }
     let commit = git_out(dir, &args)?.trim().to_owned();
-    git_out(dir, &["update-ref", &reference, &commit, &previous.unwrap_or_default()])?;
+    git_out(dir, &["update-ref", &reference, &commit, previous.as_deref().unwrap_or_default()])?;
     Ok((Some(commit), true))
 }

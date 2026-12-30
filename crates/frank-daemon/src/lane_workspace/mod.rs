@@ -1463,8 +1463,8 @@ pub enum WipApply {
 
 /// Applies `frank/wip/<lane>` in the fresh worktree `wt` as uncommitted changes. The saved commit
 /// carries the old lane's whole leftover on several parents' trees, so the pick is made of a
-/// synthetic commit-tree whose tree is the wip tip's and whose parent is the merge-base of HEAD
-/// and the wip tip: cherry-picking it with `--no-commit` three-way merges the whole saved change
+/// synthetic commit-tree whose tree is the wip tip's and whose parent is the wip commit's first
+/// parent (the HEAD it was saved on): cherry-picking it with `--no-commit` three-way merges the whole saved change
 /// (tracked deletions and renames included) against the successor's base, a base that moved past
 /// the saved tip keeps its later commits, and a detached-HEAD commit past the branch (the wip
 /// commit's first parent) lands too. The ref is deleted only after a clean apply,
@@ -1479,12 +1479,31 @@ pub fn reapply_wip(wt: &Path, lane: &str) -> Result<WipApply, String> {
     let Some(wip) = named_commit(wt, &full)? else {
         return Ok(WipApply::Clean(lane.to_owned(), String::new()));
     };
-    // The pick's parent: the merge-base of the successor's HEAD and the saved tip. git 2.55
-    // exits 1 here only when the two share no ancestor at all.
-    let head = named_commit(wt, "HEAD")?
-        .ok_or_else(|| "successor worktree has no HEAD".to_owned())?;
-    let base = git_answer(wt, &["merge-base", &head, &wip])?
-        .ok_or_else(|| format!("no common ancestor between the successor base and {reference}"))?;
+    // The first parent is HEAD when the snapshot was saved, or an earlier wip for a chain saved before the
+    // first-parent rule. A chain's first parent holds only the changes since its own save, so it is never
+    // taken as the HEAD for the anchor shortcut below, and the merge-base is kept for it.
+    let first = git_answer(wt, &["rev-parse", "--verify", "-q", &format!("{wip}^1")])?
+        .ok_or_else(|| format!("{reference} has no parent to replay against"))?;
+    let legacy_chain = git_out(wt, &["log", "-1", "--format=%s", &first])?.starts_with("WIP: uncommitted work");
+    // A snapshot whose tree equals its HEAD parent's tree holds no uncommitted work, so there is nothing to
+    // replay: replaying it against the parent would stage that parent's files in their older versions. The
+    // parent is anchored, so the commit it names stays reachable.
+    let wip_tree = git_out(wt, &["rev-parse", &format!("{wip}^{{tree}}")])?.trim().to_owned();
+    if !legacy_chain && git_out(wt, &["rev-parse", &format!("{first}^{{tree}}")])?.trim() == wip_tree {
+        git_out(wt, &["update-ref", &format!("refs/frank/detached/{lane}"), &first])?;
+        release_anchor(wt, lane)?;
+        return Ok(WipApply::Clean(lane.to_owned(), wip));
+    }
+    // The pick's parent is the snapshot's first parent, so the pick holds only the uncommitted work, merged
+    // against the successor's HEAD. A legacy chain replays against the merge-base instead, as before.
+    let base = if legacy_chain {
+        let head = named_commit(wt, "HEAD")?
+            .ok_or_else(|| "successor worktree has no HEAD".to_owned())?;
+        git_answer(wt, &["merge-base", &head, &wip])?
+            .ok_or_else(|| format!("no common ancestor between the successor base and {reference}"))?
+    } else {
+        first
+    };
     let tree = git_out(wt, &["rev-parse", &format!("{wip}^{{tree}}")])?.trim().to_owned();
     let pick = git_out(wt, &["commit-tree", &tree, "-p", &base])?.trim().to_owned();
     let cherry_pick = ["cherry-pick", "--no-commit", pick.as_str()];
@@ -1497,12 +1516,31 @@ pub fn reapply_wip(wt: &Path, lane: &str) -> Result<WipApply, String> {
         }
         return Err(git_failed(wt, &cherry_pick, &end));
     }
+    release_anchor(wt, lane)?;
     // Clean apply. The ref is NOT dropped here: allocation runs before admission, and a spawn
     // refused after allocation (shutdown, settle-while-admitted) would leave a ref-less lane
     // whose retry starts without the saved work. The caller records the exact sha and
     // `consume_applied_wip` compare-and-deletes it once the successor is admitted; if a newer
     // save advanced the ref meanwhile, the CAS fails and the newer save keeps its ref.
     Ok(WipApply::Clean(lane.to_owned(), wip))
+}
+
+/// Deletes the detached anchor of `lane` once the lane's branch holds its commit: the branch then keeps
+/// that commit reachable, so the anchor has done its job. A folder's own HEAD does not count, since the
+/// folder is retired and takes that HEAD with it.
+fn release_anchor(wt: &Path, lane: &str) -> Result<(), String> {
+    let reference = format!("refs/frank/detached/{lane}");
+    let branch = crate::lanes::git_peer::lane_branch(lane);
+    let (Some(anchor), Some(tip)) = (
+        named_commit(wt, &reference)?,
+        named_commit(wt, &format!("refs/heads/{branch}"))?,
+    ) else {
+        return Ok(());
+    };
+    if is_ancestor(wt, &anchor, &tip)? {
+        git_out(wt, &["update-ref", "-d", &reference])?;
+    }
+    Ok(())
 }
 
 /// Compare-and-deletes the source lane's wip ref at the exact sha a clean apply read. A newer
