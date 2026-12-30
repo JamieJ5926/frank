@@ -43,6 +43,10 @@ impl super::Ui<'_> {
             self.state.move_ask_cursor(false);
         } else if id == Some("down") {
             self.state.move_ask_cursor(true);
+        } else if id
+            .and_then(|name| Self::edit(&self.prefs.keys, &mut self.state.input, name))
+            .is_some()
+        {
         } else if let Some(c) = typed_char(key)
             && !self.state.type_into_ask(c)
         {
