@@ -28,15 +28,15 @@ use frank_archive::metrics::recent::{RecentCall, RecentFailure, recent_calls, re
 use frank_archive::metrics::trends::Trends;
 use frank_archive::metrics::{self, Filter, Group, GroupBy, Totals, cost_split};
 use frank_daemon_control::daemon_spawn;
-use frank_rpc::protocol::ForecastRow;
-use frank_sidebar::usage_db::{
-    self, DayUsage, FailedCall, ModelSpend, RecentRequest, SeatSpend, TrendBucket, UsageDump,
-    UsageRow, UsageSnapshot, UsageTrends,
-};
 use frank_panel_wire::{
     DAY_MS, HOUR_MS, PanelState, ProviderBalance, RequestFailure, TOKEN_RANGES, TokenBucket,
     TokenRange, TokenTally, TokenUsage, UsageInfo, UsageRequest, day_label, hour_label,
     minute_label,
+};
+use frank_rpc::protocol::ForecastRow;
+use frank_sidebar::usage_db::{
+    self, DayUsage, FailedCall, ModelSpend, RecentRequest, SeatSpend, TrendBucket, UsageDump,
+    UsageRow, UsageSnapshot, UsageTrends,
 };
 use serde_json::Value;
 
@@ -61,10 +61,7 @@ static LOADER_PARKED: LazyLock<()> = LazyLock::new(|| usage_db::set_visible(fals
 /// v2's usage window is the one writer of old Frank's store, so the Usage, Models and Proxy tabs
 /// all read this chat's own rows.
 pub(super) fn publish(ui: &Ui<'_>) {
-    publish_plan_limits(
-        ui.agent_dir,
-        ui.chat.panel_settings().usage_seat_hold_secs,
-    );
+    publish_plan_limits(ui.agent_dir, ui.chat.panel_settings().usage_seat_hold_secs);
     publish_forecast(ui);
     if let Some(document) = ui.document.as_ref() {
         publish_tokens(document);
@@ -190,7 +187,9 @@ fn forecast_lines(rows: &[ForecastRow], now_ms: i64) -> Vec<frank_sidebar::Forec
 fn forecast_line(row: &ForecastRow, now_ms: i64) -> Option<frank_sidebar::ForecastLine> {
     let subject = match row.kind.as_str() {
         "lane" => Subject::Lane { id: row.id.clone() },
-        "tree" => Subject::Tree { root: row.id.clone() },
+        "tree" => Subject::Tree {
+            root: row.id.clone(),
+        },
         _ => return None,
     };
     let usd = |micros: u64| micros as f64 / 1_000_000.0;
@@ -501,6 +500,8 @@ static HOME_ACCOUNTS: Mutex<Option<HomeAccountsHeld>> = Mutex::new(None);
 #[derive(Clone)]
 struct SeatHeld {
     path: PathBuf,
+    /// Index stamp when the rows were read; used only to retry an empty startup read.
+    stamp: IndexStamp,
     at: Instant,
     seats: Vec<SeatSpend>,
     /// The trends of `TOKEN_RANGES[1..]`, the ranges the hour's day read does not cover.
@@ -509,7 +510,7 @@ struct SeatHeld {
 
 /// The last seat read, with the longer trend ranges read after it. The seat read costs about 150 to
 /// 310 ms over a day of 207k calls with a warm page cache and seconds with a cold one, and the job runs
-/// every `PROBE_FLOOR_MS`, so its rows are held.
+/// every `PROBE_FLOOR_MS`, so its rows are held; only an empty read retries early when the index stamp changes.
 static SEAT_HELD: Mutex<Option<SeatHeld>> = Mutex::new(None);
 /// Buckets per trend range: each range's span is cut into this many buckets.
 const TREND_COLUMNS: usize = 48;
@@ -576,7 +577,7 @@ fn read_plan_limits_job(agent_dir: &Path, seat_hold_secs: u64) {
     // Last, so the slow seat read delays nothing else. It is due on its own clock, so it runs even when
     // the day read was skipped. A missing index has no seat rows, and opening one would create the file.
     if !missing {
-        publish_seat_spend(agent_dir, &path, seat_hold_secs);
+        publish_seat_spend(agent_dir, &path, &stamp, seat_hold_secs);
     }
 }
 
@@ -825,7 +826,7 @@ fn read_day_spend(
 
 /// When the held seat rows are due, reads them and publishes the day again with them. A failed read
 /// leaves the published day standing.
-fn publish_seat_spend(agent_dir: &Path, path: &Path, seat_hold_secs: u64) {
+fn publish_seat_spend(agent_dir: &Path, path: &Path, stamp: &IndexStamp, seat_hold_secs: u64) {
     if !held_seats(path, seat_hold_secs).1 {
         return;
     }
@@ -833,12 +834,12 @@ fn publish_seat_spend(agent_dir: &Path, path: &Path, seat_hold_secs: u64) {
         return;
     };
     // The rows stay due, so the next job reads again.
-    let _ = read_seat_spend(path, busy);
+    let _ = read_seat_spend(path, busy, stamp);
 }
 
 /// Reads the seat rows and the longer trend ranges, holds them, and publishes them into the day with
 /// the hour's trend it already has. A failed read of either holds and publishes nothing.
-fn read_seat_spend(path: &Path, busy_timeout_ms: u64) -> anyhow::Result<()> {
+fn read_seat_spend(path: &Path, busy_timeout_ms: u64, stamp: &IndexStamp) -> anyhow::Result<()> {
     let conn = frank_archive::index::open(path, busy_timeout_ms)?;
     metrics::ensure_generation(&conn)?;
     let now_ms = Utc::now().timestamp_millis();
@@ -870,6 +871,7 @@ fn read_seat_spend(path: &Path, busy_timeout_ms: u64) -> anyhow::Result<()> {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(SeatHeld {
         path: path.to_path_buf(),
+        stamp: stamp.clone(),
         at: Instant::now(),
         seats: seats.clone(),
         trends: trends.clone(),
@@ -889,17 +891,18 @@ fn read_seat_spend(path: &Path, busy_timeout_ms: u64) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The held seat read of `path`, `None` when none is held, and whether it is due for a read: none
-/// held, or older than `seat_hold_secs` (`0` is always due).
+/// The held seat read of `path`, `None` when none is held, and whether it is due: absent, expired,
+/// or empty with a changed index stamp. Non-empty rows honor only the configured hold.
 fn held_seats(path: &Path, seat_hold_secs: u64) -> (Option<SeatHeld>, bool) {
     let slot = SEAT_HELD
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     match slot.as_ref().filter(|held| held.path == path) {
-        Some(held) => (
-            Some(held.clone()),
-            held.at.elapsed() >= Duration::from_secs(seat_hold_secs),
-        ),
+        Some(held) => {
+            let expired = held.at.elapsed() >= Duration::from_secs(seat_hold_secs);
+            let empty_changed = held.seats.is_empty() && held.stamp != index_stamp(path);
+            (Some(held.clone()), expired || empty_changed)
+        }
         None => (None, true),
     }
 }
@@ -1207,7 +1210,10 @@ fn read_plan_limits(
     path: &Path,
     busy_timeout_ms: u64,
     agent_dir: &Path,
-) -> anyhow::Result<(Vec<frank_sidebar::PlanLimit>, Vec<frank_sidebar::BalanceLine>)> {
+) -> anyhow::Result<(
+    Vec<frank_sidebar::PlanLimit>,
+    Vec<frank_sidebar::BalanceLine>,
+)> {
     let conn = frank_archive::index::open(path, busy_timeout_ms)?;
     let windows = frank_archive::metrics::quota::latest_active(&conn)?;
     let file = agent_dir.join(frank_settings::FILE);
@@ -1288,7 +1294,8 @@ fn balance_lines(
         .settings
         .get::<frank_settings::providers::AccountsSettings>()
         .low_balance_usd;
-    let mut groups: BTreeMap<(String, String, String), (BTreeSet<String>, BalanceReading)> = BTreeMap::new();
+    let mut groups: BTreeMap<(String, String, String), (BTreeSet<String>, BalanceReading)> =
+        BTreeMap::new();
     for reading in readings {
         let Some(base_url) = providers
             .iter()

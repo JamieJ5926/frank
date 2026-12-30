@@ -284,7 +284,7 @@ usageWindowDays = 1
 detailRefreshMs = 1000
 # `usageTokenRefreshMs` is the smallest gap between two reads of the Usage tab's token totals from the metrics index; a read runs at most once per this interval and aggregates again only when the index's data version (a committed write to a call row) or the minute has moved, one bounded read served by its `call_ts_tokens` index producing every range the tab shows.
 usageTokenRefreshMs = 5000
-# `usageSeatHoldSecs` is how long, in seconds, the Usage tab's per-seat spend rows are held before a re-read from the metrics index; `0` reads them every time.
+# `usageSeatHoldSecs` is how long, in seconds, the Usage tab's per-seat spend rows are held before a re-read from the metrics index. Empty rows are retried when the index stamp changes; non-empty rows are held for this duration regardless of index changes; `0` reads them every time.
 usageSeatHoldSecs = 300
 usageRows = 200
 # `usageTokens` draws the Usage tab's token graph and its by-model and by-seat token tables from the metrics index.
@@ -1473,7 +1473,7 @@ pub const ROWS: &[SettingMeta] = &[
         category: Category::Panel,
         ty: SettingTy::Int,
         default: "300",
-        doc: "How long, in seconds, the Usage tab's per-seat spend rows are held before a re-read from the metrics index. A day's spend per seat moves slowly, so rows a few minutes old are still current. `0` reads the rows every time.",
+        doc: "How long, in seconds, the Usage tab's per-seat spend rows are held before a re-read from the metrics index. Empty rows are retried when the index stamp changes; non-empty rows are held for this duration regardless of index changes. `0` reads the rows every time.",
         project_settable: true,
         apply: Apply::NewProcess,
         scope: Scope::Machine,
