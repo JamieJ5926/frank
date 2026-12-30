@@ -1,4 +1,7 @@
+use std::future::Future;
 use std::rc::Rc;
+
+use frank_session::session::store::transcript_written;
 
 use super::{Registry, SessionEntry};
 
@@ -18,6 +21,35 @@ impl Registry {
         let at_last_user = chat.last_user_entry_id();
         entry.record_queued(steers, follow_ups, at_last_user);
         self.persist(entry);
+    }
+
+    /// [`Self::persist_queue`] for a reply that acknowledges a queued message: the save is queued
+    /// now, and the future is true once the queue and the transcript lines queued before it are
+    /// written. Awaiting it does not block the loop.
+    pub fn persist_queue_acked(&self, entry: &Rc<SessionEntry>) -> impl Future<Output = bool> + use<> {
+        let saving = entry.chat().map(|chat| {
+            let (steers, follow_ups) = chat.queued_inputs();
+            let at_last_user = chat.last_user_entry_id();
+            entry.record_queued(steers, follow_ups, at_last_user);
+            let descriptor = entry.descriptor();
+            let save = descriptor.session_file.is_some().then(|| self.descriptors.save_acked(&descriptor));
+            (descriptor.id.clone(), save)
+        });
+        async move {
+            let Some((id, Some(save))) = saving else {
+                return true;
+            };
+            let saved = match save {
+                Ok(ack) => ack.await.unwrap_or_else(|| Err(std::io::Error::other("the descriptor writer is gone"))),
+                Err(error) => Err(error),
+            };
+            if let Err(error) = saved {
+                eprintln!("frank-daemon: session {id} descriptor: {error}");
+                return false;
+            }
+            // A turn that drained the message meanwhile saved an empty queue: its line must be written too.
+            transcript_written().await
+        }
     }
 
     /// Saves the queue after the loop took a steer off it, with no mark. The queue was just drained,

@@ -333,6 +333,9 @@ impl Registry {
         // reached the model from the queue (a steer or a follow-up).
         // An ask round is not a user message, so the first one of its turn was typed.
         let prompt_message = Cell::new(matches!(input, Input::Prompt { .. }));
+        // Set at the prompt's own MessageStart and cleared at its MessageEnd, so a `--no-wait` ack
+        // wakes on that line and not on a queued steer the turn drains.
+        let own_user_line = Cell::new(false);
         let worked = Cell::new(false);
         let ask_reply = RefCell::new(None::<String>);
         // Typed messages the model saw in this turn from the queue (a steer or a follow-up), recorded
@@ -371,6 +374,9 @@ impl Registry {
                     // The loop took this message off the queue, so the saved queue must drop it before a
                     // restart could queue it again.
                     self.persist_queue_after_drain(&entry);
+                    if prompt_message.get() {
+                        own_user_line.set(true);
+                    }
                     let submitted = match &user.content {
                         UserMessageContent::Text(text) => {
                             let submitted = prompt.take().or_else(|| entry.take_steer(text));
@@ -416,6 +422,14 @@ impl Registry {
                             message: message.clone(),
                         });
                     }
+                }
+                // The sink appended this message before the event got here, so its line is queued.
+                if let AgentEvent::MessageEnd {
+                    message: message @ Message::User(_),
+                } = &event
+                    && own_user_line.replace(false)
+                {
+                    entry.note_prompt_landed(message);
                 }
                 if let AgentEvent::MessageEnd {
                     message: Message::Assistant(reply),

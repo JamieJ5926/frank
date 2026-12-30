@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
-use frank_fs::ordered_writer::OrderedWriter;
+use frank_fs::ordered_writer::{Ack, OrderedWriter};
 use serde::{Deserialize, Serialize};
 
 /// The descriptor schema this build reads and writes.
@@ -207,6 +207,14 @@ impl Descriptors {
         writer
             .submit_and_wait(move || write(&path, &bytes))
             .ok_or_else(writer_gone)?
+    }
+
+    /// [`Descriptors::save_checked`] without the wait: the ack resolves once this write has run.
+    pub fn save_acked(&self, descriptor: &Descriptor) -> io::Result<Ack<io::Result<()>>> {
+        let (path, bytes) = self.encode(descriptor)?;
+        let writer = writer().ok_or_else(writer_gone)?;
+        pending().remove(&path);
+        Ok(writer.submit_acked(move || write(&path, &bytes)))
     }
 
     /// Remove the descriptor of `id`. A descriptor that is already gone is not an error. A queued

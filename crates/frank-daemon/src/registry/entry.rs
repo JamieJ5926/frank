@@ -342,6 +342,9 @@ pub struct SessionEntry {
     /// user message. A queued line withdrawn with `ClearQueue` leaves this pen without an ask, so only
     /// text that landed is recorded; cleared with the turn.
     unlanded: RefCell<Vec<String>>,
+    /// `daemon send --no-wait` acks waiting for their prompt's transcript line. Woken with the turn's
+    /// own user message once it is queued for the writer; dropped when a turn ends without one.
+    prompt_landed: RefCell<Vec<oneshot::Sender<Message>>>,
     /// Inbox answers held while a compaction has the chat, as `(ask id, answer)`: the inbox item is
     /// settled before the held text goes out, so the ask they belong to is recorded here while the
     /// question is still open and reopened when the held turn starts.
@@ -413,6 +416,7 @@ impl SessionEntry {
             pending_steers: RefCell::new(Vec::new()),
             held_steers: RefCell::new(Vec::new()),
             unlanded: RefCell::new(Vec::new()),
+            prompt_landed: RefCell::new(Vec::new()),
             held_answers: RefCell::new(Vec::new()),
             cancel: RefCell::new(None),
             user_stopped: Cell::new(false),
@@ -1429,8 +1433,24 @@ impl SessionEntry {
         self.status_changed();
     }
 
+    /// The next turn's own user message, once it is queued for the transcript writer. An error is a
+    /// turn that ended without one (a hook block, a cancelled or refused admission).
+    pub fn prompt_landed(&self) -> oneshot::Receiver<Message> {
+        let (tx, rx) = oneshot::channel();
+        self.prompt_landed.borrow_mut().push(tx);
+        rx
+    }
+
+    /// Wakes the acks waiting for this turn's own user message.
+    pub fn note_prompt_landed(&self, message: &Message) {
+        for tx in std::mem::take(&mut *self.prompt_landed.borrow_mut()) {
+            let _ = tx.send(message.clone());
+        }
+    }
+
     /// Clear the turn's flags and token. The chat stays loaded.
     pub fn end_turn(&self) {
+        self.prompt_landed.borrow_mut().clear();
         self.running.set(false);
         self.queued.set(false);
         self.queued_at_ms.set(0);

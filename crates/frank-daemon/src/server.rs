@@ -19,6 +19,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -63,7 +64,12 @@ pub(crate) struct Bound {
     print: bool,
     /// Holds the bound session, whose transcript a `message_end` is checked against.
     registry: Rc<Registry>,
+    /// A headless client's last prompt, which the `Status` it sends next acknowledges.
+    unacked: Option<Unacked>,
 }
+
+/// Resolves once the accepted prompt is written; the error says it is not.
+type Unacked = Pin<Box<dyn Future<Output = Result<(), &'static str>>>>;
 
 impl Bound {
     /// The file the bound session is saved to, `None` for one that saves nothing.
@@ -714,10 +720,20 @@ async fn serve<T: Transport>(
             let reply = wire_error(Some(id), Some(ErrorCode::Unauthorized), "unauthorized");
             return note_failed_hello(daemon, gate, transport, Some(&reply)).await;
         }
-        Op::Status(_) => ServerMsg::DaemonStatus {
-            id,
-            status: daemon.status(),
-        },
+        Op::Status(_) => {
+            // After a `--no-wait` prompt this reply is its ack, so it leaves once the prompt is written.
+            let written = match bound.as_mut().and_then(|bound| bound.unacked.take()) {
+                Some(written) => drain_bound_while(transport, bound, feed, written).await?,
+                None => Ok(()),
+            };
+            match written {
+                Ok(()) => ServerMsg::DaemonStatus {
+                    id,
+                    status: daemon.status(),
+                },
+                Err(message) => wire_error(Some(id), None, message),
+            }
+        }
         Op::Awake(commands::awake::Awake { action }) => ServerMsg::Awake {
             id,
             state: daemon.awake(action),
@@ -816,7 +832,8 @@ async fn serve<T: Transport>(
         }
         Op::Prompt(commands::prompt::Prompt { text, client_id }) => {
             daemon.follow_panel();
-            match prompt(registry, bound.as_ref(), id, text, client_id).await {
+            let acks = *role == Role::Headless;
+            match prompt(registry, bound.as_mut(), id, text, client_id, acks).await {
                 Some(reply) => reply,
                 None => return Ok(()),
             }
@@ -1720,6 +1737,7 @@ fn bind(
         missed,
         print: false,
         registry: Rc::clone(registry),
+        unacked: None,
     });
     registry.watch_wakes(entry);
 }
@@ -1921,10 +1939,11 @@ fn release(registry: &Registry, bound: &mut Option<Bound>) -> Option<u64> {
 /// and `TurnEnded`, so a `Prompt` that was accepted has no reply of its own; a refusal does.
 async fn prompt(
     registry: &Rc<Registry>,
-    bound: Option<&Bound>,
+    bound: Option<&mut Bound>,
     id: u64,
     text: String,
     client_id: Option<String>,
+    acks: bool,
 ) -> Option<ServerMsg> {
     let Some(bound) = bound else {
         return Some(wire_error(
@@ -1959,6 +1978,12 @@ async fn prompt(
             // withdrawn from the queue before then makes no ask.
             entry.note_unlanded(&text);
         }
+        if reply.is_none() && acks {
+            let saved = registry.persist_queue_acked(&entry);
+            bound.unacked = Some(Box::pin(async move {
+                if saved.await { Ok(()) } else { Err("the queued prompt was not saved") }
+            }));
+        }
         return reply;
     }
     entry.yield_idle_compaction().await;
@@ -1966,6 +1991,24 @@ async fn prompt(
         Ok(()) => {
             if let Some(text) = asked {
                 registry.record_user_ask(&entry, &text);
+            }
+            if acks {
+                // No await since the turn was started, so its user line cannot precede this waiter.
+                let landed = entry.prompt_landed();
+                let transcript = bound.transcript();
+                bound.unacked = Some(Box::pin(async move {
+                    // A turn that ended without the line was refused: it keeps its reply.
+                    let Ok(message) = landed.await else {
+                        return Ok(());
+                    };
+                    if transcript_written().await
+                        && !transcript.is_some_and(|transcript| message_unwritten(&transcript, &message))
+                    {
+                        Ok(())
+                    } else {
+                        Err("the prompt was not written to the transcript")
+                    }
+                }));
             }
             None
         }
@@ -2368,12 +2411,19 @@ async fn rpc<T: Transport>(
         if let Some(response) = deferred {
             entry.defer_reply(subscription, id, response);
         }
-        for response in replies {
-            send_owed(transport, bound.as_ref(), &ServerMsg::Rpc { id, response }).await?;
-        }
+        drop(chat);
         if changes {
             entry.announce_queue(bound.as_ref().map(|bound| bound.subscription));
-            registry.persist_queue(&entry);
+            // A reply that acknowledges a queued message leaves once the queue is written.
+            if !accepted {
+                registry.persist_queue(&entry);
+            } else if !registry.persist_queue_acked(&entry).await {
+                let refusal = wire_error(Some(id), None, "the queued message was not saved");
+                return send_owed(transport, bound.as_ref(), &refusal).await;
+            }
+        }
+        for response in replies {
+            send_owed(transport, bound.as_ref(), &ServerMsg::Rpc { id, response }).await?;
         }
         if awaiting {
             return await_settle(transport, bound, feed, &entry, subscription, id).await;

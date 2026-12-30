@@ -270,7 +270,7 @@ One line per command that has no other docs line. Each restates the binary's own
 
 - `frank list` (`frank list themes`): Check what this install loads: `frank list themes` loads every theme strictly. Source: `frank list --help`.
 - `frank panel`: Run the whole side panel in this terminal, fed by the daemon, with no chat. Read-only. q exits. Source: `frank panel --help`.
-- `frank daemon send --no-wait`: Queue the turn and return once the daemon accepts it, without waiting for the turn; a prompt the daemon refuses exits non-zero and prints the daemon's error. With `--json` it prints the object with a null reply. Source: `frank daemon send --help`.
+- `frank daemon send --no-wait`: Queue the turn and return once the daemon accepts it, without waiting for the turn; a prompt the daemon refuses exits non-zero and prints the daemon's error. It returns once the message is written to the transcript, or, while a turn runs, to the session's saved queue, so a daemon killed after that still has it. A turn that waits for a slot or a prompt hook delays the return. With `--json` it prints the object with a null reply. Source: `frank daemon send --help`.
 - `frank decide` (alias `frank decisions`): Classify a message, rate a reply, decide the tool-use check's ask, list the principles a message should load, or list the decision calls already recorded. Subcommands `classify`, `principles`, `tool-use`, `rate` and `list [--last N]`. Source: `frank decide --help`.
 - `frank help`: Print this message or the help of the given subcommand(s). Source: `frank --help`.
 - `/add`: Add a provider: base address, then the API key (the key is never logged). Source: `crates/frank-chat/src/commands/add_provider.rs#run`.
