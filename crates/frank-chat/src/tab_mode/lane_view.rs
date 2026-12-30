@@ -1398,7 +1398,11 @@ fn attach(chat: &mut ChatState, lane: &str, view: u64) -> Option<String> {
             if frank_session::session::store_caps::resolve_transcript(&path).is_none()
                 && matches!(path.try_exists(), Ok(false)) =>
         {
-            Some(missing_transcript_message(lane))
+            // A transcript moved to a far copy names it, with the command that brings it back.
+            match frank_session::session::transcript_offload::refuse_moved(&path) {
+                Err(error) => Some(format!("{error:#}")),
+                Ok(()) => Some(missing_transcript_message(lane)),
+            }
         }
         Some(path) => {
             match chat.open_read_only(path, child_mark(lane)) {
@@ -1429,6 +1433,9 @@ fn missing_transcript_message(lane: &str) -> String {
             None => format!("this lane settled {word} without a transcript"),
         },
         _ if row.is_some_and(|row| row.session) => "this chat has no transcript yet".to_owned(),
+        _ if row.is_some_and(|row| row.head.as_ref().is_some_and(|head| head.state == "running")) => {
+            "this lane is waiting to start: it has not written its transcript yet".to_owned()
+        }
         _ => "this lane has no transcript yet".to_owned(),
     }
 }
