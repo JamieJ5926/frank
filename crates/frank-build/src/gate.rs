@@ -4,8 +4,8 @@
 //! Steps: resolve the repository path; fetch the remote's trunk; load every `profiles/*.toml` from its committed tree and take
 //! the git the first profile names; refuse a dirty tracked file and a held head; refuse a head commit not stamped with
 //! `gate.identity` when the trunk sets one; clone the head (`Scratch`), merge the trunk in and run each profile's commands
-//! when a build input changed, refusing a command that changed its clone (`refuse_changed`); after the profiles' commands, the
-//! macOS side is compiled when the change touches it (`darwin_check`); fetch again always. Unmoved
+//! when a build input changed, refusing a command that changed its clone (`refuse_changed`); the rust check and the
+//! macOS side (`darwin_check`) run side by side, the macOS side only when the change touches it; fetch again always. Unmoved
 //! trunk (tip == pass-1 base): single-pass — reuse `checked`/`checked_tree` and the first clone, no second
 //! clone/merge-again/recheck. Moved trunk: `reset --hard` the first clone to the initial head, `merge_trunk` again in it,
 //! then profiles-reload/recheck/held-final as before (recheck unless trunk sha, merged tree and profiles unchanged). Write and
@@ -431,17 +431,34 @@ fn gate_range(
         // The check's scope: its profile when the check names no `{scope}`; `<profile>:<words>` when it does, the words the
         // affected command printed.
         let check_scope = if !uses_scope { lp.profile.name.clone() } else { format!("{}:{}", lp.profile.name, affected.split_whitespace().collect::<Vec<_>>().join(" ")) };
-        scoped_step(step_rows, &chk_name, check_scope, step_route(&lp.profile.check, runner, &settings.direct_runner), || {
+        let route = step_route(&lp.profile.check, runner, &settings.direct_runner);
+        let native = || {
             step(repo, &lp.profile, &lp.profile.check, affected.trim(), runner, &settings.direct_runner, from, None, Some(check_times.as_path()), numbers, Refusal::CheckFailed)
-        })?;
-        if lp.profile.name == "rust" { darwin_check(run_id, label, repo, &lp.profile, from)?; }
+        };
+        if lp.profile.name != "rust" {
+            scoped_step(step_rows, &chk_name, check_scope, route, native)?;
+        } else {
+            // The rust check and the macOS compile run side by side: each has its own target folder and build holder, so neither
+            // waits on the other's build lock. The native row goes to its own list and joins `step_rows` after both finish, so the
+            // rows keep their order. Both are joined before anything returns; the native refusal wins when both fail, so the verdict
+            // is the same on every run.
+            let mut native_rows = Vec::new();
+            let (native_result, darwin_result) = std::thread::scope(|scope| {
+                let native_check = scope.spawn(|| scoped_step(&mut native_rows, &chk_name, check_scope, route, native));
+                let darwin = darwin_check(run_id, label, repo, &lp.profile, from);
+                (native_check.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)), darwin)
+            });
+            step_rows.append(&mut native_rows);
+            native_result?;
+            darwin_result?;
+        }
     }
     refuse_changed(repo, settings)
 }
 
 /// Compiles the macOS side of `base`..HEAD when the change touches code behind a target cfg: `DARWIN_CHECK` decides that, runs the check
-/// through the build slot and writes the `check-darwin` row (PASS, FAIL, or UNRUN with its reason) under this run's id. Only a compile error
-/// refuses the head. A check that could not run is printed as UNRUN and never blocks the landing.
+/// through the build slot and writes the `check-darwin` row (PASS, FAIL, or UNRUN with its reason) under this run's id. Only a compile error,
+/// or a stop of the gate, refuses the head. A check that could not run is printed as UNRUN and never blocks the landing.
 fn darwin_check(run_id: &str, label: &str, repo: &Path, profile: &Profile, base: &str) -> Result<(), Refusal> {
     let script = repo.join(DARWIN_CHECK);
     if !script.is_file() {
@@ -452,7 +469,9 @@ fn darwin_check(run_id: &str, label: &str, repo: &Path, profile: &Profile, base:
     let agent = steps.ancestors().nth(2).unwrap_or(Path::new(""));
     let mut cmd = Command::new("bash");
     cmd.arg(&script).args(["--check-darwin", base]).current_dir(repo);
-    cmd.env("GATE_RUN", run_id).env("GATE_BRANCH", label).env("FRANK_CODING_AGENT_DIR", agent).env_remove("LAND_REPO");
+    // Its own target folder inside the clone's gitignored `target/`, so this compile never waits on the rust check's cargo lock.
+    let target = pass_target::pass_target_dir(repo).join("darwin");
+    cmd.env("GATE_RUN", run_id).env("GATE_BRANCH", label).env("FRANK_CODING_AGENT_DIR", agent).env_remove("LAND_REPO").env("DARWIN_TARGET_DIR", target);
     let why = match bounded::run(&mut cmd, None, profile.timeout_secs, "check-darwin") {
         Ok(out) => {
             let stdout = String::from_utf8_lossy(&out.stdout);
@@ -465,7 +484,13 @@ fn darwin_check(run_id: &str, label: &str, repo: &Path, profile: &Profile, base:
             }
             format!("{} ({})", out.status, String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or_default())
         }
-        Err(err) => format!("{err:#}"),
+        Err(err) => {
+            // A stop cancels the gate: it refuses here, so nothing is published after it.
+            if bounded::stopped() {
+                return Err(Refusal::Failed(format!("check-darwin/stop: {err:#}")));
+            }
+            format!("{err:#}")
+        }
     };
     println!("gate: check-darwin UNRUN (MACOS SIDE NOT COMPILED): {why}");
     Ok(())

@@ -111,6 +111,9 @@ impl Drop for StopOnSignal {
     }
 }
 
+/// Whether a `StopOnSignal` has noted a signal: the gate is stopping, and no command starts from now on.
+pub(crate) fn stopped() -> bool { STOP.load(Ordering::SeqCst) != 0 }
+
 /// Runs `cmd` with `stdin` as its input when one is given, and returns its output. A command still running after `secs`
 /// seconds has its process group killed and an `Expired` error is returned; `what` names the command in that error.
 ///
