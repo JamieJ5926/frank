@@ -3145,6 +3145,7 @@ UPDATE lane_runs SET outcome = derived.outcome FROM (SELECT lane, CASE
   WHEN pushed_to IS NOT NULL OR pr_url IS NOT NULL THEN 'pushed-elsewhere'
   WHEN ready_sha IS NOT NULL THEN 'ready'
   WHEN accepted_yield = 'yielded' THEN 'yielded'
+  WHEN accepted_yield = 'last-message' THEN 'last-message'
   ELSE 'no-result'
 END AS outcome FROM lane_runs) AS derived
 WHERE lane_runs.lane = derived.lane AND lane_runs.outcome IS NOT derived.outcome";
@@ -3166,7 +3167,9 @@ WHERE (outcome = 'no-result' AND (error IS NULL OR error = ''))
 /// Rule 6 accepts the whole-line bold form opener markdown writes (`**ROUTINE: ...**`).
 /// Rule 7 re-reads each lane transcript once more, clearing its stored report so the backfill
 /// refills it from the transcript under the current marker. Rule 8 stamps `yielded`/`blocked` accepted yields.
-const OUTCOME_RULE: i64 = 8;
+/// Rule 9 writes `yielded` only for a `yield` call: a last message taken as the report is `last-message`. A stored
+/// `yielded` from a rule before 9 is not kept over a fresh derivation (`keep_named_row`).
+const OUTCOME_RULE: i64 = 9;
 
 /// Clears one archived file's checkpoint, so the walk that follows takes it as changed and parses it once,
 /// which derives the outcome under the current rule. `reset_unoutcomed` picks the files.

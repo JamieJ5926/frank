@@ -847,7 +847,7 @@ fn issue_state(
 /// pushed elsewhere with no branch. A job with no recorded outcome, or blocked, failed, cancelled or ready, is not.
 fn settled(lanes: &[Joined]) -> bool {
     lanes.iter().all(|joined| match joined.lane.outcome.as_deref() {
-        Some("yielded" | "read-only" | "verdict") => true,
+        Some("yielded" | "last-message" | "read-only" | "verdict") => true,
         Some("pushed-elsewhere") => !joined.lane.branch,
         _ => false,
     })
@@ -855,7 +855,7 @@ fn settled(lanes: &[Joined]) -> bool {
 
 /// Whether every linked job was research or review: no writer ran, so a build request has not been built.
 fn research_only(lanes: &[Joined]) -> bool {
-    lanes.iter().all(|joined| matches!(joined.lane.outcome.as_deref(), Some("read-only" | "verdict" | "yielded")))
+    lanes.iter().all(|joined| matches!(joined.lane.outcome.as_deref(), Some("read-only" | "verdict" | "yielded" | "last-message")))
 }
 
 /// Whether the ask's first verb asks for a change to be built, after the polite lead-ins (`can we`, `please`...).

@@ -611,16 +611,18 @@ pub(super) fn write_outcome_inputs(tx: &Transaction<'_>, run: &LaneRun) -> rusql
 /// Joins a record-less rebuild to the named row `lane`: what is left of the record, so its unit, BLOCKED report,
 /// accepted yield and `completed` state (with its error) win over what the transcript shows.
 fn keep_named_row(conn: &Connection, run: &mut LaneRun, lane: &str) -> rusqlite::Result<()> {
-    let (unit, report_blocked, accepted_yield, state, error) = conn
-        .prepare_cached("SELECT unit, report_blocked, accepted_yield, state, error FROM lane_runs WHERE lane = ?1")?
+    let (unit, report_blocked, accepted_yield, outcome_rule, state, error) = conn
+        .prepare_cached("SELECT unit, report_blocked, accepted_yield, outcome_rule, state, error FROM lane_runs WHERE lane = ?1")?
         .query_row(params![lane], |row| {
-            Ok((row.get::<_, Option<String>>(0)?, row.get::<_, bool>(1)?, row.get::<_, Option<String>>(2)?, row.get::<_, Option<String>>(3)?, row.get::<_, Option<String>>(4)?))
+            Ok((row.get::<_, Option<String>>(0)?, row.get::<_, bool>(1)?, row.get::<_, Option<String>>(2)?, row.get::<_, i64>(3)?, row.get::<_, Option<String>>(4)?, row.get::<_, Option<String>>(5)?))
         })?;
     run.unit = unit.or(run.unit.take());
     run.report_blocked |= report_blocked;
     run.accepted_yield = match accepted_yield.as_deref() {
         Some("blocked") => Some("blocked"),
-        Some("yielded") => Some("yielded"),
+        // A `yielded` stored under a rule before 9 may have no yield call behind it: only a row derived under 9 keeps it.
+        Some("yielded") if outcome_rule >= 9 => run.accepted_yield.or(Some("yielded")),
+        Some("last-message") if outcome_rule >= 9 => run.accepted_yield.or(Some("last-message")),
         _ => run.accepted_yield,
     };
     if state.as_deref() == Some("completed") {

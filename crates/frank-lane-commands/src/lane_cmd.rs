@@ -2826,7 +2826,7 @@ pub async fn show(
 }
 
 /// The first line of a settled lane's report text when no accepted hand-in stands behind its last reply.
-const NO_HAND_IN: &str = "no hand-in: this is the lane's last reply";
+const NO_HAND_IN: &str = "its last message, taken as the report";
 
 /// What transcript recovery contributes to a settled row: its payload and, when a later request cleared
 /// the accepted yield, the entry after which the fallback reply must be read.
