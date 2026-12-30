@@ -67,6 +67,7 @@ pub struct ShowJson<'a> {
     pub model_grants: BTreeMap<String, String>,
     /// The lane's session file, or null for a lane whose chat was never built: a lane a peer runs.
     pub transcript: Option<&'a Path>,
+    /// The text `frank lane show --report` prints: a settled lane's accepted hand-in, else its last reply. Null when it has none.
     pub report: Option<&'a str>,
     /// Why the lane ended without finishing, as the row carries it. Null when it has none, except a
     /// `failed` lane never carries null here: `show_json` substitutes `(empty error)` for a legacy
@@ -81,6 +82,7 @@ pub struct ShowJson<'a> {
 #[derive(Serialize)]
 pub struct ReportJson<'a> {
     pub lane: &'a str,
+    /// The text `frank lane show --report` prints, unpaged: a settled lane's accepted hand-in, else its last reply.
     pub report: &'a str,
 }
 

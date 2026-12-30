@@ -13,13 +13,15 @@ use super::entries::{CURRENT_SESSION_VERSION, SessionEntry, SessionHeader};
 use super::store::{parse_entry_line, user_message_text, Kind, SessionManager};
 
 mod openers;
-use openers::{first_opener, opens_already_fixed, opens_submitted_report};
+pub use openers::{opens_report, opens_submitted_report};
+use openers::{first_opener, opens_already_fixed};
 
 mod verdicts;
 pub use verdicts::{
     accepted_yield_datas, ends_with_verdict, ending_verdict_line, ending_verdict_word, has_torn_record,
     reviewer_signals, reopened_rounds, reviewer_verdict_line, reviewer_verdict_of, reviewer_verdict_of_transcript,
-    reviewer_verdict_sha_of_transcript, round_transcript, REVIEW_ROUND, reviewer_verdict_line_at, run_yield_data, transcript_verdict_sha, transcript_verdict_word, verdict_line,
+    reviewer_verdict_sha_of_transcript, round_transcript, REVIEW_ROUND, reviewer_verdict_line_at, run_yield_data, run_yield_recovery, transcript_verdict_sha, transcript_verdict_word, verdict_line,
+    YieldRecovery,
     verdict_line_sha, verdict_of_recorded, verdict_of_signals, verdict_of_verifier_signals, verdict_prose_lines, verdict_word,
     PICTURES_DETAIL, verifier_bash_runs, verifier_report_images, verifier_verdict_word, yield_report_images, ReviewerSignals,
     VerifierSignals,
@@ -101,6 +103,64 @@ pub fn with_todo_left(report: Option<String>, lines: Option<&str>) -> Option<Str
     }
 }
 
+/// The yield payload `data` as the parent of a lane whose output is `output` reads it. A yielded object reaches
+/// the parent whole, with its findings. Its `report` takes the output when the two differ, because the parent reads
+/// the report as the output. A yield that is not an object takes the output text in its place.
+pub fn data_with_output(output: Option<&str>, data: &Option<serde_json::Value>) -> Option<serde_json::Value> {
+    match (output, data) {
+        (Some(text), Some(serde_json::Value::Object(map)))
+            if frank_types::yield_report(data).is_some_and(|report| report != text) =>
+        {
+            let mut map = map.clone();
+            map.insert("report".to_owned(), serde_json::Value::String(text.to_owned()));
+            Some(serde_json::Value::Object(map))
+        }
+        (Some(text), data)
+            if !matches!(data, Some(serde_json::Value::Object(_)))
+                && frank_types::yield_report(data).as_deref() != Some(text) =>
+        {
+            Some(serde_json::Value::String(text.to_owned()))
+        }
+        _ => data.clone(),
+    }
+}
+
+/// The typed accepted-yield recovery of one run, with its run-bounded `todo-left` lines merged into an
+/// accepted payload just as the live settle does. A cleared request keeps its boundary for the report fallback.
+pub fn run_yield_recovery_with_todo_left(
+    text: &str,
+    start: Option<u64>,
+    settled_at: Option<u64>,
+) -> YieldRecovery {
+    let data = match run_yield_recovery(text, start, settled_at) {
+        YieldRecovery::Accepted { data } => data,
+        other => return other,
+    };
+    let Some(data) = data else {
+        return YieldRecovery::Accepted { data: None };
+    };
+    let data = Some(data);
+    let report = frank_types::yield_report(&data).or_else(|| frank_types::yield_payload_text(&data));
+    let lines = todo_left_in_run(text, start, settled_at);
+    if lines.is_none() {
+        return YieldRecovery::Accepted { data };
+    }
+    let output = with_todo_left(report, lines.as_deref());
+    YieldRecovery::Accepted {
+        data: data_with_output(output.as_deref(), &data),
+    }
+}
+
+/// The accepted yield payload of one run, with its run-bounded `todo-left` lines merged into the output just as
+/// the live settle does. A missing yield stays `None`; a payload with no report can still carry the lines.
+pub fn run_yield_data_with_todo_left(
+    text: &str,
+    start: Option<u64>,
+    settled_at: Option<u64>,
+) -> Option<serde_json::Value> {
+    run_yield_recovery_with_todo_left(text, start, settled_at).into_data()
+}
+
 /// The delivered report, else the lane's last text unless it is a resubmit note, as `report_in` reads it, with its
 /// hand-in's `todo-left` lines under it.
 pub fn shown_report(session: &SessionManager) -> anyhow::Result<Option<String>> {
@@ -109,6 +169,120 @@ pub fn shown_report(session: &SessionManager) -> anyhow::Result<Option<String>> 
         None => report_in(&session.entries()?).filter(|text| !is_resubmit_note(text)),
     };
     Ok(with_todo_left(report, todo_left(session)?.as_deref()))
+}
+
+/// The active branch's entries after `boundary`, or `None` when that entry is not on the branch.
+fn entries_after_boundary<'a>(
+    session: &'a SessionManager,
+    boundary: &str,
+) -> anyhow::Result<Option<Vec<Cow<'a, SessionEntry>>>> {
+    let entries = session.entries_of_kinds(true, |_| true)?;
+    let Some(at) = entries.iter().position(|entry| entry.id() == boundary) else {
+        return Ok(None);
+    };
+    Ok(Some(entries.into_iter().skip(at + 1).collect()))
+}
+
+/// The newest `todo-left` lines in an already bounded branch slice, with the same accepted-yield precedence as
+/// `todo_left`, but without reading an older request's notes.
+fn todo_left_in_entries(entries: &[Cow<'_, SessionEntry>]) -> Option<String> {
+    for entry in entries.iter().rev() {
+        if matches!(&**entry, SessionEntry::Message(message) if is_accepted_yield(&message.message)) {
+            return None;
+        }
+        if let Some(lines) = todo_left_lines(&**entry) {
+            return (!lines.is_empty()).then(|| lines.to_owned());
+        }
+    }
+    None
+}
+
+/// The delivered report, else the last text, read only after a cleared request's boundary. This keeps an older
+/// accepted yield or its todo-left lines from becoming the replacement request's fallback report.
+pub fn shown_report_since(
+    session: &SessionManager,
+    boundary: &str,
+) -> anyhow::Result<Option<String>> {
+    let Some(entries) = entries_after_boundary(session, boundary)? else {
+        return Ok(None);
+    };
+    let messages = entries.iter().rev().filter_map(|entry| match &**entry {
+        SessionEntry::Message(message) => Some(Ok(message.message.clone())),
+        _ => None,
+    });
+    let report = match delivered_in(messages)? {
+        Some(report) => Some(report),
+        None => report_in(&entries).filter(|text| !is_resubmit_note(text)),
+    };
+    Ok(with_todo_left(report, todo_left_in_entries(&entries).as_deref()))
+}
+
+/// The active branch's entries stamped in one run's inclusive bounds.
+fn run_entries<'a>(
+    session: &'a SessionManager,
+    start: Option<u64>,
+    settled_at: Option<u64>,
+) -> anyhow::Result<Vec<Cow<'a, SessionEntry>>> {
+    Ok(session
+        .entries_of_kinds(true, |_| true)?
+        .into_iter()
+        .filter(|entry| verdicts::in_run_stamp(entry.timestamp(), start, settled_at))
+        .collect())
+}
+
+/// The lane row's report, read only from entries in the row's own run. A revive shares the
+/// transcript with its successor, so an unbounded row lookup can otherwise find the successor's reply.
+pub fn row_report_run(
+    session: &SessionManager,
+    line: Option<&str>,
+    clip: fn(&str) -> String,
+    start: Option<u64>,
+    settled_at: Option<u64>,
+) -> anyhow::Result<Option<String>> {
+    let Some(line) = line.filter(|line| !line.is_empty()) else {
+        return Ok(None);
+    };
+    let entries = run_entries(session, start, settled_at)?;
+    let messages = entries.iter().rev().filter_map(|entry| match &**entry {
+        SessionEntry::Message(message) => Some(Ok(message.message.clone())),
+        _ => None,
+    });
+    match row_in(messages, line, clip)? {
+        Some(reply) => Ok(with_todo_left(
+            Some(reply),
+            todo_left_in_entries(&entries).as_deref(),
+        )),
+        None => Ok(None),
+    }
+}
+
+/// The fallback report from one run, optionally after a cleared request's boundary. The upper
+/// timestamp bound is required as well as the ID cut: a revive's successor shares the transcript.
+pub fn shown_report_run(
+    session: &SessionManager,
+    fallback_boundary: Option<&str>,
+    start: Option<u64>,
+    settled_at: Option<u64>,
+) -> anyhow::Result<Option<String>> {
+    let entries = run_entries(session, start, settled_at)?;
+    let entries = match fallback_boundary {
+        Some(boundary) => {
+            let Some(at) = entries.iter().position(|entry| entry.id() == boundary) else {
+                return Ok(None);
+            };
+            entries.into_iter().skip(at + 1).collect::<Vec<_>>()
+        }
+        None => entries,
+    };
+    let messages = entries.iter().rev().filter_map(|entry| match &**entry {
+        SessionEntry::Message(message) => Some(Ok(message.message.clone())),
+        _ => None,
+    });
+    let report = match delivered_in(messages)? {
+        Some(report) => Some(report),
+        None => report_in(&entries).filter(|text| !is_resubmit_note(text)),
+    };
+    Ok(with_todo_left(report, todo_left_in_entries(&entries).as_deref()))
 }
 
 /// The report in `session`: the newest assistant message whose first line opens `READY`,

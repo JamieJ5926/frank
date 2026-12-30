@@ -2302,7 +2302,11 @@ impl LaneRuntime {
                 .and_then(|row| row.transcript.clone());
             let (session_text, session_calls) = if let Some(path) = transcript {
                 let line = row.report.clone();
-                match tokio::task::spawn_blocking(move || super::read_settled(path, completed, line))
+                let start = row.start;
+                let settled_at = row.settled_at;
+                match tokio::task::spawn_blocking(move || {
+                    super::read_settled(path, completed, line, start, settled_at)
+                })
                     .await
                 {
                     Ok(read) => read,
@@ -2391,7 +2395,11 @@ impl LaneRuntime {
         let report = match transcript {
             Some(path) if completed => {
                 let line = row.report.clone();
-                tokio::task::spawn_blocking(move || super::read_settled(path, true, line))
+                let start = row.start;
+                let settled_at = row.settled_at;
+                tokio::task::spawn_blocking(move || {
+                    super::read_settled(path, true, line, start, settled_at)
+                })
                     .await
                     .ok()
                     .and_then(|(text, _)| text)

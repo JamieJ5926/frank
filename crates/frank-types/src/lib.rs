@@ -62,7 +62,7 @@ pub use hook::{
 };
 pub use lanes::{
     Delegation, JudgeTally, LANES_ARCHIVE_FILE, LaneLive, LaneState, LaneTool, LaneTrigger, LiveBlock,
-    RunningCall, WorkflowVerdict, yield_payload_text, yield_report,
+    RunningCall, WorkflowVerdict, yield_hand_in_text, yield_payload_text, yield_report,
 };
 pub use model_key::{ModelKey, ParseModelKeyError};
 pub use queue::QueueMode;

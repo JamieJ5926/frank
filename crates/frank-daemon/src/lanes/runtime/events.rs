@@ -838,20 +838,24 @@ impl LaneRuntime {
             return Ok(report);
         };
         let completed = matches!(report.state, LaneState::Completed | LaneState::Budget);
-        // The run's bounds, only for a lane with no counts: its payload is then read from the file.
+        // The report always uses the run's bounds. Only payload recovery is conditional on counts
+        // being absent: a live counts entry does not make a revived transcript unbounded.
+        let run_bounds = {
+            let orch = self.orch.borrow();
+            orch.lane_or_archived(lane)
+                .map(|row| (row.started_at, row.settled_at))
+        };
         let unheld_run = (!self.counts.borrow().contains_key(lane))
-            .then(|| {
-                let orch = self.orch.borrow();
-                orch.lane_or_archived(lane)
-                    .map(|row| (row.started_at, row.settled_at))
-            })
+            .then_some(run_bounds)
             .flatten();
         // `ended_report` set the output to the row's line.
         let line = report.output.clone();
+        let (start, settled_at) = run_bounds.unzip();
+        let (start, settled_at) = (start.flatten(), settled_at.flatten());
         let joined = tokio::task::spawn_blocking(move || {
             let data = unheld_run
                 .and_then(|(start, settled_at)| read_yield_data(&path, start, settled_at));
-            (read_settled(path, completed, line), data)
+            (read_settled(path, completed, line, start, settled_at), data)
         })
         .await;
         let Ok(((text, calls), data)) = joined else {

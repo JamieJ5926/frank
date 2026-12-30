@@ -368,19 +368,7 @@ pub fn yield_report(data: &Option<serde_json::Value>) -> Option<String> {
     {
         let mut parts = vec![text.to_owned()];
         if let Some(findings) = data.get("findings").and_then(serde_json::Value::as_array) {
-            for finding in findings {
-                let field = |key: &str| finding.get(key).and_then(serde_json::Value::as_str).unwrap_or("");
-                let number = |key: &str| finding.get(key).map(serde_json::Value::to_string).unwrap_or_default();
-                parts.push(format!(
-                    "P{} {}:{}-{} {}\n{}",
-                    number("priority"),
-                    field("file_path"),
-                    number("line_start"),
-                    number("line_end"),
-                    field("title"),
-                    field("body"),
-                ));
-            }
+            parts.extend(findings.iter().map(finding_text));
         }
         let rest: serde_json::Map<String, serde_json::Value> = data
             .as_object()?
@@ -396,6 +384,189 @@ pub fn yield_report(data: &Option<serde_json::Value>) -> Option<String> {
     // Any other object is rendered whole rather than dropped, so no shape is lost silently.
     let object = data.as_object()?;
     (!object.is_empty()).then(|| serde_json::to_string(object).ok()).flatten()
+}
+
+/// One reviewer finding as text: its `P<priority> <file>:<start>-<end> <title>` line, then its body. Each field that
+/// line does not show (`confidence`, or a `file_path`, `title` or `body` that is no string) follows as one JSON object
+/// line. A finding that is no object is its JSON text.
+fn finding_text(finding: &serde_json::Value) -> String {
+    let Some(object) = finding.as_object() else {
+        return finding.to_string();
+    };
+    let field = |key: &str| object.get(key).and_then(serde_json::Value::as_str).unwrap_or("");
+    let number = |key: &str| object.get(key).map(serde_json::Value::to_string).unwrap_or_default();
+    let mut text = format!(
+        "P{} {}:{}-{} {}\n{}",
+        number("priority"),
+        field("file_path"),
+        number("line_start"),
+        number("line_end"),
+        field("title"),
+        field("body"),
+    );
+    // The line above shows every priority and line number, and a path, title or body only when it is a string.
+    let shown = |key: &str| match key {
+        "priority" | "line_start" | "line_end" => true,
+        "file_path" | "title" | "body" => object.get(key).is_some_and(serde_json::Value::is_string),
+        _ => false,
+    };
+    let rest: serde_json::Map<String, serde_json::Value> = object
+        .iter()
+        .filter(|(key, _)| !shown(key.as_str()))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    if !rest.is_empty() {
+        text.push('\n');
+        text.push_str(&serde_json::Value::Object(rest).to_string());
+    }
+    text
+}
+
+/// The trimmed text of a string field, or `None` when the field is absent, not a string or blank.
+fn field_text<'a>(object: &'a serde_json::Map<String, serde_json::Value>, key: &str) -> Option<&'a str> {
+    object
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+}
+
+/// The keys of a yield's object that `yield_report` renders, from the branch it takes: a `report`; a verdict's
+/// `details` and `status`; or an explorer's `summary`, `architecture` and `files`. An `explanation` renders every key
+/// except a `findings` that is no array, and the whole-object rendering renders every key.
+fn rendered_fields(object: &serde_json::Map<String, serde_json::Value>) -> Vec<&str> {
+    if field_text(object, "report").is_some() {
+        return vec!["report"];
+    }
+    if field_text(object, "details").is_some() {
+        return if field_text(object, "status").is_some() {
+            vec!["details", "status"]
+        } else {
+            vec!["details"]
+        };
+    }
+    let mut shown = Vec::new();
+    if field_text(object, "summary").is_some() {
+        shown.push("summary");
+    }
+    if field_text(object, "architecture").is_some() {
+        shown.push("architecture");
+    }
+    let file_lines = object
+        .get("files")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|files| {
+            files
+                .iter()
+                .any(|file| file.get("path").and_then(serde_json::Value::as_str).is_some())
+        });
+    if file_lines {
+        shown.push("files");
+    }
+    if !shown.is_empty() {
+        return shown;
+    }
+    if field_text(object, "explanation").is_some() {
+        return object
+            .iter()
+            .filter(|(key, value)| key.as_str() != "findings" || value.is_array())
+            .map(|(key, _)| key.as_str())
+            .collect();
+    }
+    object.keys().map(String::as_str).collect()
+}
+
+/// The fields of `object` that `shown` does not name, skipping a null or blank one, which has no text to show.
+fn unshown_fields<'a>(
+    object: &'a serde_json::Map<String, serde_json::Value>,
+    shown: &[&str],
+) -> Vec<(&'a str, &'a serde_json::Value)> {
+    object
+        .iter()
+        .filter(|(key, value)| {
+            !shown.contains(&key.as_str())
+                && match value {
+                    serde_json::Value::Null => false,
+                    serde_json::Value::String(text) => !text.trim().is_empty(),
+                    _ => true,
+                }
+        })
+        .map(|(key, value)| (key.as_str(), value))
+        .collect()
+}
+
+/// The text of a yield's accepted payload for `frank lane show --report`: the text `yield_report` renders (or, when it
+/// renders none, the payload's `summary`, `files`, `architecture` and `explanation`), then every field that rendering
+/// left out, under its field name: a string whole, any other value as pretty JSON. A payload that is one report is
+/// that report alone.
+pub fn yield_hand_in_text(data: &Option<serde_json::Value>) -> Option<String> {
+    let report = yield_report(data);
+    let fallback = report.is_none();
+    let rendered = report.or_else(|| yield_payload_text(data));
+    let payload = data.as_ref()?;
+    let Some(top) = payload.as_object() else {
+        return rendered;
+    };
+    let has_report = field_text(top, "report").is_some();
+    // The `data` envelope `yield_report` reads: none when the payload's own report wins.
+    let envelope = if has_report {
+        None
+    } else {
+        innermost_envelope(payload)
+    };
+    // The envelope levels between the payload and the one read, outermost first. Each is a strict part of the level
+    // inside it, so the first one equal to the level read is that level.
+    let mut outer_levels = Vec::new();
+    if let Some(last) = &envelope {
+        let mut next = envelope_object(payload);
+        while let Some(current) = next {
+            if &current == last {
+                break;
+            }
+            next = envelope_object(&current);
+            outer_levels.push(current);
+        }
+    }
+    let level = envelope
+        .as_ref()
+        .and_then(serde_json::Value::as_object)
+        .unwrap_or(top);
+    // `yield_report`'s bare fallback: a payload with no report whose `data` string is no JSON object is that report
+    // text, unless a structured key sits beside it.
+    let has_structured = field_text(top, "status").is_some()
+        || ["details", "summary", "architecture", "files", "explanation"]
+            .iter()
+            .any(|key| top.get(*key).is_some());
+    let bare = !has_report && envelope.is_none() && field_text(top, "data").is_some() && !has_structured;
+    let shown = if bare { vec!["data"] } else { rendered_fields(level) };
+    let mut extra = unshown_fields(level, &shown);
+    if envelope.is_some() {
+        for outer in outer_levels.iter().rev() {
+            if let Some(object) = outer.as_object() {
+                extra.extend(unshown_fields(object, &["data"]));
+            }
+        }
+        // The payload's own `data` is the link down to the level read; its other fields are not rendered. Its text
+        // fields are rendered only when `yield_payload_text` gave the text.
+        let top_shown = if fallback {
+            vec!["data", "summary", "architecture", "files", "explanation"]
+        } else {
+            vec!["data"]
+        };
+        extra.extend(unshown_fields(top, &top_shown));
+    }
+    // Keep a nested `data` envelope even when its report duplicates the top-level report. The
+    // envelope can carry sibling fields (artifacts, routing, details) that the top-level rendering
+    // does not contain; dropping the whole envelope would lose those fields.
+    let mut parts: Vec<String> = rendered.into_iter().collect();
+    parts.extend(extra.into_iter().filter_map(|(key, value)| {
+        let text = match value {
+            serde_json::Value::String(text) => text.trim().to_owned(),
+            other => serde_json::to_string_pretty(other).ok()?,
+        };
+        Some(format!("{key}:\n{text}"))
+    }));
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
 }
 
 /// How far a seat may delegate, from `prompt.delegation` and a role file's `delegation`

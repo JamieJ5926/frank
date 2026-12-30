@@ -9,7 +9,7 @@ use crate::orch::MailOwed;
 use crate::orch::report_line::ReportLine;
 use frank_types::yield_report;
 use frank_lanes::children::with_length_cut;
-use frank_session::session::lane_report::{TODO_LEFT, todo_left, with_todo_left};
+use frank_session::session::lane_report::{TODO_LEFT, data_with_output, todo_left, with_todo_left};
 
 #[path = "turn_holding.rs"]
 mod holding;
@@ -122,29 +122,6 @@ fn closed_todos_note(phases: &[frank_tool_api::todo::TodoPhase]) -> Option<Strin
         })
         .collect();
     (!lines.is_empty()).then(|| format!("Todo items left unfinished:\n{}", lines.join("\n")))
-}
-
-/// The yield payload `data` as the parent of a lane whose output is `output` reads it. A yielded object reaches
-/// the parent whole, with its findings. Its `report` takes the output when the two differ, as `flag_yield_data`
-/// does, because the parent reads the report as the output. A yield that is not an object takes the output text
-/// in its place.
-pub(super) fn data_with_output(output: Option<&str>, data: &Option<serde_json::Value>) -> Option<serde_json::Value> {
-    match (output, data) {
-        (Some(text), Some(serde_json::Value::Object(map)))
-            if yield_report(data).is_some_and(|report| report != text) =>
-        {
-            let mut map = map.clone();
-            map.insert("report".to_owned(), serde_json::Value::String(text.to_owned()));
-            Some(serde_json::Value::Object(map))
-        }
-        (Some(text), data)
-            if !matches!(data, Some(serde_json::Value::Object(_)))
-                && yield_report(data).as_deref() != Some(text) =>
-        {
-            Some(serde_json::Value::String(text.to_owned()))
-        }
-        _ => data.clone(),
-    }
 }
 
 /// The words a seat's stopped text or `yield` report may open with: its `task.resultOpeners` entry.

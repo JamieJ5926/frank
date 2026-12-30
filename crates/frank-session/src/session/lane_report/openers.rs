@@ -6,7 +6,8 @@ pub(super) const ALREADY_FIXED: &str = "ALREADY-FIXED";
 /// The words a delivered report's first line opens with.
 pub(super) const OPENERS: [&str; 4] = ["READY", "ROUTINE", "BLOCKED", ALREADY_FIXED];
 
-pub(super) fn opens_report(text: &str) -> bool {
+/// Whether `text`'s first line opens a delivered report: `READY`, `ROUTINE`, `BLOCKED` or `ALREADY-FIXED`.
+pub fn opens_report(text: &str) -> bool {
     let Some(line) = text.trim_start().lines().next() else {
         return false;
     };
@@ -16,7 +17,7 @@ pub(super) fn opens_report(text: &str) -> bool {
 /// Whether an accepted yield's submitted `text` opens a report: its first word is an opener by the rule
 /// the yield tool reads it with (`frank_archive::claim_check::opener_word` and `landing_sha`; that crate
 /// depends on this one), so any letter case and a leading `**` count.
-pub(super) fn opens_submitted_report(text: &str) -> bool {
+pub fn opens_submitted_report(text: &str) -> bool {
     let Some(word) = text.split_whitespace().next() else {
         return false;
     };

@@ -1,6 +1,11 @@
 use std::borrow::Cow;
 use std::path::Path;
 
+use frank_types::Message;
+
+use super::super::entries::SessionEntry;
+use super::super::store::{parse_entry_line, user_message_text};
+
 mod verdicts_verifier;
 
 pub use verdicts_verifier::{
@@ -367,45 +372,125 @@ pub fn accepted_yield_datas(text: &str) -> Vec<serde_json::Value> {
     datas
 }
 
+/// The recovery state of one run. `Accepted` retains the accepted payload even when that payload
+/// is absent, so acceptance and payload presence cannot get out of sync. `Cleared` records the
+/// entry that ended the accepted request, so a report fallback can stay in that replacement request.
+pub enum YieldRecovery {
+    Missing,
+    Cleared { boundary: Option<String> },
+    Accepted { data: Option<serde_json::Value> },
+}
+
+impl YieldRecovery {
+    fn accept(&mut self, data: Option<serde_json::Value>) {
+        *self = Self::Accepted { data };
+    }
+
+    fn clear(&mut self, boundary: Option<String>) {
+        *self = Self::Cleared { boundary };
+    }
+
+    fn is_accepted(&self) -> bool {
+        matches!(self, Self::Accepted { .. })
+    }
+
+    /// The accepted payload, or `None` when no accepted payload stands.
+    pub fn into_data(self) -> Option<serde_json::Value> {
+        match self {
+            Self::Missing | Self::Cleared { .. } => None,
+            Self::Accepted { data } => data,
+        }
+    }
+
+    /// The entry whose later request cleared an accepted yield, when recovery cleared one.
+    pub fn cleared_boundary(&self) -> Option<&str> {
+        match self {
+            Self::Cleared { boundary } => boundary.as_deref(),
+            _ => None,
+        }
+    }
+}
+
 /// The payload of a lane's last accepted `yield` in its transcript text, of any JSON type. A revived
 /// lane shares the file with its predecessor, so only entries stamped from `start` to `settled_at`
-/// (unix seconds) are its own; a missing bound leaves that side open.
+/// (unix seconds) are its own; a missing bound leaves that side open. A later non-wake user message
+/// ends the accepted request, including a revive or a model step-up; a wake note does not.
 pub fn run_yield_data(
     text: &str,
     start: Option<u64>,
     settled_at: Option<u64>,
 ) -> Option<serde_json::Value> {
-    for line in text.lines().rev() {
-        let Ok(mut entry) = serde_json::from_str::<serde_json::Value>(line) else {
+    run_yield_recovery(text, start, settled_at).into_data()
+}
+
+/// The typed recovery state of one run, including the entry that cleared an accepted request.
+/// The payload reader above keeps its original `Option` shape for existing callers.
+pub fn run_yield_recovery(
+    text: &str,
+    start: Option<u64>,
+    settled_at: Option<u64>,
+) -> YieldRecovery {
+    let mut recovery = YieldRecovery::Missing;
+    for line in text.lines() {
+        let Ok(raw) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
         };
-        let message = &entry["message"];
-        if message["role"] != "toolResult" || message["toolName"] != "yield" {
+        if !in_run(&raw, start, settled_at) {
             continue;
         }
-        if !in_run(&entry, start, settled_at) {
+        let boundary = raw.get("id").and_then(serde_json::Value::as_str).map(str::to_owned);
+        let Some(SessionEntry::Message(message)) = parse_entry_line(line) else {
             continue;
-        }
-        if message["isError"] == true {
-            // A refusal that ended the child voids its earlier yield, as the live daemon's counts do.
-            if message["details"]["yield"]["status"] == "exhausted" {
-                return None;
+        };
+        match message.message {
+            Message::ToolResult(result) if result.tool_name == super::YIELD_TOOL => {
+                if result.is_error {
+                    // A refusal that ended the child voids its earlier yield, as the live daemon's counts do.
+                    let exhausted = result
+                        .details
+                        .as_ref()
+                        .and_then(|details| details.get("yield"))
+                        .and_then(|yielded| yielded.get("status"))
+                        .and_then(serde_json::Value::as_str)
+                        == Some("exhausted");
+                    if exhausted && recovery.is_accepted() {
+                        recovery.clear(boundary);
+                    }
+                } else {
+                    recovery.accept(
+                        result
+                            .details
+                            .as_ref()
+                            .and_then(|details| details.get("data"))
+                            .cloned(),
+                    );
+                }
             }
-            continue;
+            Message::User(user)
+                if recovery.is_accepted()
+                    && !user_message_text(&user.content).starts_with(super::WAKE_OPENING) =>
+            {
+                // A new request, a revive, or a step-up nudge after an accepted yield means that
+                // yield was cleared; a wake note alone does not end the hand-in.
+                recovery.clear(boundary);
+            }
+            _ => {}
         }
-        return entry["message"]["details"]
-            .get_mut("data")
-            .map(serde_json::Value::take);
     }
-    None
+    recovery
 }
 
 /// Whether a transcript entry is stamped from `start` to `settled_at` (unix seconds). A missing
 /// bound leaves that side open, and an entry with no readable stamp counts as inside.
 pub fn in_run(entry: &serde_json::Value, start: Option<u64>, settled_at: Option<u64>) -> bool {
-    let at = entry["timestamp"]
-        .as_str()
-        .and_then(|stamp| chrono::DateTime::parse_from_rfc3339(stamp).ok())
+    in_run_stamp(entry["timestamp"].as_str().unwrap_or(""), start, settled_at)
+}
+
+/// Whether one entry timestamp belongs to the run's inclusive whole-second bounds. An unreadable
+/// stamp stays inside, as it does for `in_run`.
+pub(crate) fn in_run_stamp(stamp: &str, start: Option<u64>, settled_at: Option<u64>) -> bool {
+    let at = chrono::DateTime::parse_from_rfc3339(stamp)
+        .ok()
         .and_then(|stamp| u64::try_from(stamp.timestamp()).ok());
     !at.is_some_and(|at| {
         start.is_some_and(|start| at < start) || settled_at.is_some_and(|end| at > end)

@@ -1,13 +1,6 @@
-use frank_session::session::lane_report::{report_in, run_yield_data, todo_left, todo_left_in_run, with_todo_left};
+use frank_session::session::lane_report::{run_yield_data_with_todo_left, run_yield_recovery};
 
 use super::*;
-use super::turn::data_with_output;
-
-/// The report the session holds: the last READY, ROUTINE or BLOCKED message, or the last
-/// message that carries the acceptance receipts. A later closing note is not the report.
-fn final_report(session: &SessionManager) -> anyhow::Result<Option<String>> {
-    frank_session::session::delivered_report(session)
-}
 
 /// The full report and the lane's own model calls, read from its session file. Called on a
 /// blocking thread: the file is the whole transcript, and the daemon's one thread must not parse it.
@@ -19,6 +12,8 @@ pub(super) fn read_settled(
     path: PathBuf,
     completed: bool,
     line: Option<String>,
+    start: Option<u64>,
+    settled_at: Option<u64>,
 ) -> (Option<String>, Vec<Call>) {
     let Ok(session) = SessionManager::open_read_only(&path) else {
         return (None, Vec::new());
@@ -40,21 +35,30 @@ pub(super) fn read_settled(
             _ => None,
         })
         .collect();
-    let pointed = frank_session::session::row_report(
+    let pointed = frank_session::session::lane_report::row_report_run(
         &session,
         line.as_deref(),
         frank_lanes::children::one_line,
+        start,
+        settled_at,
     );
     let found = match pointed {
-        Ok(None) => final_report(&session).and_then(|text| match text {
-            None if !completed => Ok(None),
-            text => Ok(with_todo_left(
-                text.or_else(|| report_in(&entries)),
-                todo_left(&session)?.as_deref(),
-            )),
-        }),
-        // `row_report` has put the lines under the reply already.
-        pointed => pointed,
+        Ok(Some(report)) => Ok(Some(report)),
+        Ok(None) => {
+            let fallback_boundary =
+                settled_at.and_then(|_| cleared_boundary(&path, start, settled_at));
+            frank_session::session::lane_report::shown_report_run(
+                &session,
+                fallback_boundary.as_deref(),
+                start,
+                settled_at,
+            )
+            .and_then(|text| match text {
+                None if !completed => Ok(None),
+                text => Ok(text),
+            })
+        }
+        Err(error) => Err(error),
     };
     let text = found.unwrap_or_else(|error| {
         eprintln!(
@@ -64,6 +68,18 @@ pub(super) fn read_settled(
         None
     });
     (text, calls)
+}
+
+/// The entry that cleared an accepted yield in the row's own run, if any. The fallback reader uses
+/// this to keep an older reply out of the replacement request's report.
+fn cleared_boundary(path: &Path, start: Option<u64>, settled_at: Option<u64>) -> Option<String> {
+    let resolved = frank_session::session::store_caps::resolve_transcript(path)?;
+    frank_session::session::store::flush_transcript_writer();
+    let bytes = frank_session::session::store_caps::read_transcript(&resolved).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    run_yield_recovery(&text, start, settled_at)
+        .cleared_boundary()
+        .map(str::to_owned)
 }
 
 /// The lane's yield payload read from its session file, for a lane whose counts a restart dropped.
@@ -79,16 +95,7 @@ pub(super) fn read_yield_data(
     match frank_session::session::store_caps::read_transcript(&resolved) {
         Ok(bytes) => {
             let text = String::from_utf8_lossy(&bytes);
-            let data = run_yield_data(&text, start, settled_at);
-            let report = frank_types::yield_report(&data).or_else(|| frank_types::yield_payload_text(&data));
-            // A lane that only stopped has no payload, and a payload with no text leaves the output to be read.
-            if report.is_none() {
-                return data;
-            }
-            match todo_left_in_run(&text, start, settled_at) {
-                Some(lines) => data_with_output(with_todo_left(report, Some(&lines)).as_deref(), &data),
-                None => data,
-            }
+            run_yield_data_with_todo_left(&text, start, settled_at)
         }
         Err(error) => {
             eprintln!(

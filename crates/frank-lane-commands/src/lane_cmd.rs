@@ -19,7 +19,7 @@ use frank_lanes::board::{Call, Snapshot, UpdateAction, View};
 use frank_runtime::generation::{self, Generation};
 use frank_runtime::runtime::setup::Setup;
 use frank_session::session::SessionManager;
-use frank_session::session::lane_report::{show_session_hint, stopped_before_report};
+use frank_session::session::lane_report::{opens_submitted_report, show_session_hint, stopped_before_report};
 use frank_session::session::store_caps::resolve_transcript;
 use frank_settings::Settings;
 use frank_settings::remote::{LOCAL, host_glyph, is_this_machine};
@@ -2422,7 +2422,7 @@ fn show_unwritten(setup: &Setup, row: &LaneRow, report: bool, json: bool) -> Exi
 
 /// `frank lane show`: the lane's saved session drawn as the chat draws it, with each tool card cut
 /// to the theme's body limits. Above the session come the mirrored lane's remote lines, if any, and
-/// the `workflow:` line. `report` prints only the lane's final report, bounded by `limit`
+/// the `workflow:` line. `report` prints only the lane's report, a settled lane's accepted hand-in when it has one, bounded by `limit`
 /// (defaulting to `lanes.reportPageBytes`; `0` prints all) and `offset` bytes. `json` prints one
 /// object: `{lane, state, workflow, transcript, report}`, or `{lane, report}` with `report`; a settled
 /// row without `data` gets it back from the session file. A lane that has not ended answers from its
@@ -2471,27 +2471,40 @@ pub async fn show(
     if json {
         // A lane with a session reads its report from there, as the rendered view does; without one,
         // the report the row carries is the answer.
-        let final_text = match row.transcript.as_deref() {
+        let (final_text, recovered) = match row.transcript.as_deref() {
             Some(recorded) => {
                 let transcript = resolve_transcript(recorded).unwrap_or_else(|| recorded.to_path_buf());
                 match SessionManager::open_read_only(&transcript)
                     .with_context(|| format!("reading {}", transcript.display()))
                     .and_then(|session| {
-                        let text = final_report(&session, row.report.as_deref())?;
+                        let recovered = if live {
+                            RecoveredData::default()
+                        } else {
+                            recovered_data(&row, recorded)?
+                        };
+                        let fallback = final_report(
+                            &session,
+                            row.report.as_deref(),
+                            recovered.fallback_boundary.as_deref(),
+                            row.start,
+                            row.settled_at,
+                            live,
+                        )?;
+                        let text = hand_in_text(&row, live, &recovered.data).or(fallback);
                         if let Some(text) = text.as_deref().filter(|_| report) {
                             print_stopped(&session, text, &transcript)?;
                         }
-                        Ok(text)
+                        Ok((text, recovered))
                     })
                 {
-                    Ok(text) => text,
+                    Ok(shown) => shown,
                     Err(error) => {
                         eprintln!("frank: lane {lane}: {error:#}");
                         return LaneExit::Failed.into();
                     }
                 }
             }
-            None => row.report.clone(),
+            None => (row.report.clone(), RecoveredData::default()),
         };
         if report {
             let Some(text) = final_text else {
@@ -2515,24 +2528,7 @@ pub async fn show(
                 }
             };
         }
-        // The daemon holds `data` in memory only, so a restart leaves a settled row without it.
-        let recovered = match row.transcript.as_deref() {
-            Some(recorded) if row.data.is_none() && row.settled_at.is_some() => {
-                match read_transcript_text(recorded) {
-                    Ok(text) => frank_session::session::lane_report::run_yield_data(
-                        &text,
-                        row.start,
-                        row.settled_at,
-                    ),
-                    Err(error) => {
-                        eprintln!("frank: lane {lane}: {error:#}");
-                        return LaneExit::Failed.into();
-                    }
-                }
-            }
-            _ => None,
-        };
-        let data = row.data.as_ref().or(recovered.as_ref());
+        let data = row.data.as_ref().or(recovered.data.as_ref());
         return match show_json(&row, row.transcript.as_deref(), final_text.as_deref(), data) {
             Ok(encoded) => daemon_out::code(daemon_out::line(encoded), LaneExit::Ok.into()),
             Err(error) => {
@@ -2558,7 +2554,14 @@ pub async fn show(
             return LaneExit::Failed.into();
         }
     };
-    let final_text = match final_report(&session, row.report.as_deref()) {
+    let final_text = match final_report(
+        &session,
+        row.report.as_deref(),
+        None,
+        row.start,
+        row.settled_at,
+        live,
+    ) {
         Ok(text) => text,
         Err(error) => {
             eprintln!("frank: lane {lane}: {error:#}");
@@ -2566,15 +2569,51 @@ pub async fn show(
         }
     };
     if report {
-        let Some(text) = final_text else {
-            if live {
-                return report_pending(lane, json);
+        let recovered = if live {
+            RecoveredData::default()
+        } else {
+            match recovered_data(&row, &transcript) {
+                Ok(recovered) => recovered,
+                Err(error) => {
+                    eprintln!("frank: lane {lane}: {error:#}");
+                    return LaneExit::Failed.into();
+                }
             }
-            eprintln!(
-                "frank: lane {lane}: {} holds no report",
-                transcript.display()
-            );
-            return LaneExit::Failed.into();
+        };
+        let final_text = if recovered.fallback_boundary.is_some() {
+            match final_report(
+                &session,
+                row.report.as_deref(),
+                recovered.fallback_boundary.as_deref(),
+                row.start,
+                row.settled_at,
+                live,
+            ) {
+                Ok(text) => text,
+                Err(error) => {
+                    eprintln!("frank: lane {lane}: {error:#}");
+                    return LaneExit::Failed.into();
+                }
+            }
+        } else {
+            final_text
+        };
+        let (text, no_hand_in) = match hand_in_text(&row, live, &recovered.data) {
+            Some(text) => (text, false),
+            None => {
+                let Some(text) = final_text else {
+                    if live {
+                        return report_pending(lane, json);
+                    }
+                    eprintln!(
+                        "frank: lane {lane}: {} holds no report",
+                        transcript.display()
+                    );
+                    return LaneExit::Failed.into();
+                };
+                let no_hand_in = !live && !opens_submitted_report(&text);
+                (text, no_hand_in)
+            }
         };
         let effective_limit = limit.unwrap_or(
             setup
@@ -2587,10 +2626,12 @@ pub async fn show(
             eprintln!("frank: lane {lane}: {error:#}");
             return LaneExit::Failed.into();
         }
-        let (page, start, end, remaining) = slice_report_page(&text, offset, effective_limit);
+        // The notice is part of the text, so `--offset` and `--limit` count it.
+        let shown = if no_hand_in { format!("{NO_HAND_IN}\n{text}") } else { text };
+        let (page, start, end, remaining) = slice_report_page(&shown, offset, effective_limit);
         let written = daemon_out::line(page).and_then(|()| {
             if let Some(footer) =
-                report_page_footer(lane, start, end, text.len(), remaining, effective_limit)
+                report_page_footer(lane, start, end, shown.len(), remaining, effective_limit)
             {
                 daemon_out::line(footer)
             } else {
@@ -2612,6 +2653,47 @@ pub async fn show(
         }
     };
     daemon_out::code(written, LaneExit::Ok.into())
+}
+
+/// The first line of a settled lane's report text when no accepted hand-in stands behind its last reply.
+const NO_HAND_IN: &str = "no hand-in: this is the lane's last reply";
+
+/// What transcript recovery contributes to a settled row: its payload and, when a later request cleared
+/// the accepted yield, the entry after which the fallback reply must be read.
+#[derive(Default)]
+struct RecoveredData {
+    data: Option<serde_json::Value>,
+    fallback_boundary: Option<String>,
+}
+
+/// The accepted `yield` payload a settled row lacks, read from its own run in the transcript at `recorded`:
+/// `run_yield_recovery` over the row's stamps, so a revived lane's predecessor in the same file is never read.
+/// Empty when the row holds `data` already, or carries no settle stamp.
+fn recovered_data(row: &LaneRow, recorded: &Path) -> anyhow::Result<RecoveredData> {
+    // The daemon holds `data` in memory only, so a restart leaves a settled row without it.
+    if row.data.is_some() || row.settled_at.is_none() {
+        return Ok(RecoveredData::default());
+    }
+    let text = read_transcript_text(recorded)?;
+    let recovery = frank_session::session::lane_report::run_yield_recovery_with_todo_left(
+        &text,
+        row.start,
+        row.settled_at,
+    );
+    let fallback_boundary = recovery.cleared_boundary().map(str::to_owned);
+    Ok(RecoveredData {
+        data: recovery.into_data(),
+        fallback_boundary,
+    })
+}
+
+/// The accepted hand-in `frank lane show --report` prints for a settled lane: the report of the row's `data`, else
+/// of `recovered`. `None` for a running lane, which keeps its report as it is.
+fn hand_in_text(row: &LaneRow, live: bool, recovered: &Option<serde_json::Value>) -> Option<String> {
+    if live {
+        return None;
+    }
+    frank_types::yield_hand_in_text(if row.data.is_some() { &row.data } else { recovered })
 }
 
 /// Writes to stderr the replies stream rules stopped on the way to `report`, read from the transcript.
@@ -3022,9 +3104,28 @@ fn review_line(setup: &Setup, facts: Option<&LaneFacts>) -> (String, bool) {
 /// The lane's report: the reply the row's report line `line` points at (`row_report`), whole. A row
 /// with no matching reply (an older row, a failure notice, a lane that died before it settled) and a
 /// yield seat fall back to the transcript scan (`shown_report`).
-fn final_report(session: &SessionManager, line: Option<&str>) -> anyhow::Result<Option<String>> {
-    match frank_session::session::row_report(session, line, frank_lanes::children::one_line)? {
+fn final_report(
+    session: &SessionManager,
+    line: Option<&str>,
+    fallback_boundary: Option<&str>,
+    start: Option<u64>,
+    settled_at: Option<u64>,
+    live: bool,
+) -> anyhow::Result<Option<String>> {
+    let (start, settled_at) = if live { (None, None) } else { (start, settled_at) };
+    match frank_session::session::lane_report::row_report_run(
+        session,
+        line,
+        frank_lanes::children::one_line,
+        start,
+        settled_at,
+    )? {
         Some(report) => Ok(Some(report)),
-        None => frank_session::session::shown_report(session),
+        None => frank_session::session::lane_report::shown_report_run(
+            session,
+            fallback_boundary,
+            start,
+            settled_at,
+        ),
     }
 }
