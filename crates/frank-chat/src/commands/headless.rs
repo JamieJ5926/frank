@@ -66,7 +66,9 @@ pub async fn run_line(chat: &Chat, setup: &Setup, line: &str) -> Outcome {
     match classify(line, &extensions) {
         Classified::Builtin(command, rest) => run_headless(chat, setup, command, rest).await,
         Classified::Extension(name, rest) => run_extension(chat, name, rest).await,
-        Classified::Other => Outcome::Failed(format!("not a chat command: {line}")),
+        Classified::Other => Outcome::Failed(format!(
+            "not a chat command: {line}; /help lists the commands"
+        )),
     }
 }
 
@@ -151,7 +153,14 @@ async fn title(chat: &Chat, setup: &Setup, rest: &str) -> Outcome {
     if rest.trim().is_empty() {
         return match chat_look(setup) {
             Ok((_, _, theme)) => {
-                Outcome::Done(cmd_session::title_notice(chat.session_name(), &theme))
+                let name = chat.session_name();
+                let named = name.is_some();
+                let notice = cmd_session::title_notice(name, &theme);
+                if named {
+                    Outcome::Done(notice)
+                } else {
+                    Outcome::Failed(notice)
+                }
             }
             Err(error) => failed(error),
         };

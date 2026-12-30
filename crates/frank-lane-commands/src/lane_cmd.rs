@@ -1646,13 +1646,18 @@ fn task_revision(boards: &[Snapshot], parent: &str, id: &str) -> Result<u64, Str
     let board = boards
         .iter()
         .find(|board| board.parent == parent)
-        .ok_or_else(|| format!("no board for parent {parent}"))?;
+        .ok_or_else(|| {
+            "no board holds this session's tasks: pass --parent SESSION to name the board, or add a task with `frank lane board add <title>` to open one; `frank board` lists the boards"
+                .to_owned()
+        })?;
     board
         .tasks
         .iter()
         .find(|view| view.task.id == id)
         .map(|view| view.task.revision)
-        .ok_or_else(|| format!("no task {id} on the board of {parent}"))
+        .ok_or_else(|| {
+            format!("no task {id} on that board: pass --parent SESSION to name its board; `frank board` lists the tasks")
+        })
 }
 
 /// `frank lane board add|claim|update`: one board call. `parent` defaults to the only board and
