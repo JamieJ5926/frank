@@ -45,7 +45,7 @@ pub fn set(name: &str, key: &str, value: &str, trust_override: Option<bool>) -> 
     let setup = Setup::load(trust_override)?;
     let seed = assets::seed_dir(&setup.loaded.settings)?;
     profile_edit::set(&setup.agent_dir, &seed, name, &key, value)?;
-    print_effective(name, &key, trust_override)
+    print_effective(name, &key, trust_override, false)
 }
 
 /// Removes `key` from profile `name`, then prints what the profile now gives it.
@@ -54,12 +54,12 @@ pub fn unset(name: &str, key: &str, trust_override: Option<bool>) -> Result<()> 
     let setup = Setup::load(trust_override)?;
     let seed = assets::seed_dir(&setup.loaded.settings)?;
     profile_edit::unset(&setup.agent_dir, &seed, name, &key)?;
-    print_effective(name, &key, trust_override)
+    print_effective(name, &key, trust_override, true)
 }
 
 /// Prints an edited key as profile `name` now holds it: a setting's effective value, or the
 /// profile's own models or playbooks row.
-fn print_effective(name: &str, key: &Key, trust_override: Option<bool>) -> Result<()> {
+fn print_effective(name: &str, key: &Key, trust_override: Option<bool>, removed: bool) -> Result<()> {
     frank_settings::set_profile_override(Some(name.to_owned()))?;
     let setup = Setup::load(trust_override)?;
     match key {
@@ -78,6 +78,7 @@ fn print_effective(name: &str, key: &Key, trust_override: Option<bool>) -> Resul
                 .and_then(|p| p.models.get(role));
             match rows {
                 Some(rows) => println!("models.{role} = {}", rows.join(", ")),
+                None if removed => println!("removed models.{role} from profile `{name}`"),
                 None => println!("models.{role} is not set in profile `{name}`"),
             }
         }
@@ -89,6 +90,7 @@ fn print_effective(name: &str, key: &Key, trust_override: Option<bool>) -> Resul
                 .and_then(|p| p.playbooks.get(playbook));
             match rows {
                 Some(rows) => println!("playbooks.{playbook} = {}", rows.join(", ")),
+                None if removed => println!("removed playbooks.{playbook} from profile `{name}`"),
                 None => println!("playbooks.{playbook} is not set in profile `{name}`"),
             }
         }

@@ -10,6 +10,17 @@ use frank_types::ThinkingLevel;
 
 use super::config::comma_list;
 
+/// Reads a seat's agent.md. A seat with no such file is named as unknown, with the command that lists the seats.
+pub(super) fn read_seat(seat: &str, path: &std::path::Path) -> Result<String, String> {
+    std::fs::read_to_string(path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            format!("unknown seat `{seat}`: no agent.md at {}; `frank seats` lists the seats", path.display())
+        } else {
+            format!("cannot read {}: {error}", path.display())
+        }
+    })
+}
+
 /// The catalog row an agent.md `model` entry names: a `@role` alias through `modelRoles`, else a catalog id.
 pub(super) fn resolve_entry(
     entry: &str,
@@ -109,8 +120,7 @@ pub(super) fn check_seats(
     for &(seat, field, value) in seats {
         if !texts.contains_key(seat) {
             let path = seat_path(setup, roles_dir, seat);
-            let text = std::fs::read_to_string(&path)
-                .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+            let text = read_seat(seat, &path)?;
             texts.insert(seat, text);
         }
         let (next, _) = seat_text(setup, seat, field, value, &texts[seat], &rows)?;
@@ -134,8 +144,7 @@ pub(super) fn set_seat(
     trust_override: Option<bool>,
 ) -> Result<(), String> {
     let path = seat_path(setup, roles_dir, seat);
-    let text = std::fs::read_to_string(&path)
-        .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    let text = read_seat(seat, &path)?;
     let before = role_show::text(seat, false, trust_override, roles_dir).map_err(|error| format!("{error:#}"))?;
     let rows = catalog::load_merged(&setup.agent_dir).map_err(|error| format!("{error:#}"))?;
     let (next, written) = seat_text(setup, seat, field, value, &text, &rows)?;

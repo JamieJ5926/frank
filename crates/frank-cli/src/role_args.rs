@@ -129,6 +129,9 @@ pub enum RoleCmd {
 /// Subcommands of `frank model`.
 #[derive(Debug, Subcommand)]
 pub enum ModelCmd {
+    /// Any other word: refused with the command that shows one model.
+    #[command(external_subcommand)]
+    Unknown(Vec<String>),
     /// One row per catalog model: its id, provider, context window and cost.
     List {
         /// Print the rows as one JSON array.

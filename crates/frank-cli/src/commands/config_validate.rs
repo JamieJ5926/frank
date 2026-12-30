@@ -52,8 +52,7 @@ pub(crate) fn validate_write(setup: &Setup, pairs: &[(&str, &str)], key: &str, v
                 format!("`{key}` names one seat field: seat.<name>.thinking or seat.<name>.chain")
             })?;
         let path = setup.agent_dir.join("roles").join(seat).join("agent.md");
-        let text = std::fs::read_to_string(&path)
-            .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+        let text = super::config_seat::read_seat(seat, &path)?;
         match field {
             "thinking" => {
                 if value != "inherit" && ThinkingLevel::from_name(value).is_none() {

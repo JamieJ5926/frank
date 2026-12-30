@@ -255,9 +255,7 @@ fn new(
     }
     let source = setup.agent_dir.join("roles").join(from);
     let source_agent = source.join("agent.md");
-    let agent = std::fs::read_to_string(&source_agent).map_err(|error| {
-        Refusal::Invalid(format!("{}: {error}", source_agent.display()))
-    })?;
+    let agent = super::config_seat::read_seat(from, &source_agent).map_err(Refusal::Invalid)?;
     let mut agent = seat_file::set_scalar(&agent, "name", name).map_err(Refusal::Invalid)?;
     if let Some(description) = description {
         let quoted = format!(

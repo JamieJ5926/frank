@@ -13,6 +13,11 @@ use crate::role_args::ModelCmd;
 
 pub(crate) fn run(cmd: &ModelCmd, trust_override: Option<bool>) -> ExitCode {
     match cmd {
+        ModelCmd::Unknown(words) => {
+            let word = words.first().map_or("", String::as_str);
+            eprintln!("frank: `{word}` is not a model command; use `frank model show {word}` for one model, or `frank model list`");
+            ExitCode::from(2)
+        }
         ModelCmd::List { json } => with_setup(trust_override, |setup| list(&setup.agent_dir, *json)),
         ModelCmd::Show { id, json } => with_setup(trust_override, |setup| show(setup, id, *json)),
         ModelCmd::Set { role, id } => with_setup(trust_override, |setup| {

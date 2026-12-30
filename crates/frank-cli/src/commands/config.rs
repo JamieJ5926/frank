@@ -593,8 +593,7 @@ fn preview_pair(setup: &Setup, key: &str, value: &str, why: Option<&str>) -> Res
     if let Some(rest) = key.strip_prefix("seat.") {
         let (seat, field) = rest.rsplit_once('.').ok_or_else(|| format!("`{key}` is not a seat key"))?;
         let path = setup.agent_dir.join("roles").join(seat).join("agent.md");
-        let text = std::fs::read_to_string(&path)
-            .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+        let text = super::config_seat::read_seat(seat, &path)?;
         let next = match field {
             "thinking" => with_why(seat_file::set_scalar(&text, "thinkingLevel", value)?, "thinkingLevel", why)?,
             "chain" => with_why(seat_file::set_list(&text, "model", &comma_list(value))?, "model", why)?,
