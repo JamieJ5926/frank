@@ -33,7 +33,7 @@ const HOME: &[TabKey] = &[
     page_only("PgUp/PgDn", "move ten rows"),
     page_only("Home/End, g/G", "go to the first or last row"),
     page_only("Left/Right, h/l", "close or open the selected row"),
-    page_only("J/K", "scroll WAITING or QUEUE when longer than its box"),
+    page_only("J/K", "scroll QUEUE when longer than its box"),
     page_only("z", "fold or show settled rows"),
     page_only("a", "lift active rows to the top"),
     page_only("e", "open or close every batch"),

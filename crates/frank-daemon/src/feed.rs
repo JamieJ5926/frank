@@ -2143,7 +2143,7 @@ pub fn build_queue(
         .map(|ticket| BuildTicket {
             holder: ticket.holder.clone(),
             owner: build_owner(ticket.cwd.as_deref(), &ticket.holder, lanes),
-            command: String::new(),
+            command: ticket.cmd.clone().unwrap_or_default(),
             machine: None,
             waited_secs: Some(now.saturating_sub(ticket.asked_ms.unwrap_or(ticket.since_ms)) / 1000),
             held_secs: None,

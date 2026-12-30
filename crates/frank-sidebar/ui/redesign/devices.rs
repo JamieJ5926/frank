@@ -500,6 +500,7 @@ fn build_ticket(row: BuildRow, lanes: &[HomeLane]) -> HomeBuild {
         owner,
         held_secs: row.held_secs,
         reason: row.reason,
+        waited_secs: row.waited_secs,
     }
 }
 

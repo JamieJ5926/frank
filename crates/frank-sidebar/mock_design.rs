@@ -5,6 +5,7 @@
 //! loaded theme is light (`is_light`). No file is read.
 //! The slot keys follow the chat theme's own names (`assets/themes/default.toml`) where one exists.
 
+use std::borrow::Cow;
 use std::cell::OnceCell;
 
 use crate::panel_scroll::PanelScroll;
@@ -638,26 +639,27 @@ pub(crate) fn running_row(th: &Theme, row: Row, parts: Vec<Part>) -> Row {
 // ---------------------------------------------------------------------------------------------
 
 /// The Home top half below RUNNING: the ACCOUNTS heading and rows, then QUEUE, DEVICES and WAITING, with no blank
-/// row between RUNNING, ACCOUNTS, QUEUE and DEVICES (approved mock row 16b); one blank row sets WAITING off from the
-/// DEVICES rows. At 110 columns and up QUEUE stands beside DEVICES and WAITING. The docked Home paints it.
-fn home_below(th: &Theme, home: &HomeData, w: usize) -> Vec<Row> {
+/// row between RUNNING, ACCOUNTS, QUEUE and DEVICES (approved mock row 16b). At 110 columns and up QUEUE stands beside
+/// DEVICES. WAITING follows both, the full width, after one blank row, in at most `waiting_cap` rows. The docked Home
+/// paints it.
+fn home_below(th: &Theme, home: &HomeData, w: usize, waiting_cap: usize) -> Vec<Row> {
     let mut rows = vec![section(th, "ACCOUNTS", "window use · ↻ time to reset")];
     rows.extend(accounts_rows(th, &home.accounts, w, true));
     let side_by_side = w >= 110;
-    let left_w = if side_by_side { beside_left(home, w, BUILD_NAME_W) } else { w };
+    let left_w = if side_by_side { beside_left(home, w) } else { w };
     let right_w = if side_by_side { w - left_w - 2 } else { w };
     let queue = queue_section(th, home, left_w, true, BUILD_NAME_W);
-    let mut devices = device_rows(th, &home.devices, right_w);
-    let waiting = waiting_rows(th, home, right_w, BUILD_NAME_W);
-    if !waiting.is_empty() {
-        devices.push(Row::new());
-        devices.extend(waiting);
-    }
+    let devices = device_rows(th, &home.devices, right_w);
     if side_by_side {
         rows.extend(beside(queue, devices, left_w));
     } else {
         rows.extend(queue);
         rows.extend(devices);
+    }
+    let waiting = waiting_rows(th, home, w, waiting_cap);
+    if !waiting.is_empty() {
+        rows.push(Row::new());
+        rows.extend(waiting);
     }
     rows
 }
@@ -948,7 +950,7 @@ pub(crate) fn queue_rows(th: &Theme, home: &HomeData, w: usize) -> Vec<Row> {
 }
 
 /// A QUEUE section. With `running_only`, as on Home, the waiting tickets and their count are left to
-/// [`waiting_rows`].
+/// [`waiting_rows`], each running build takes one row and `name_w` is not used.
 fn queue_section(th: &Theme, home: &HomeData, w: usize, running_only: bool, name_w: usize) -> Vec<Row> {
     let land_count = home.land_heads.as_ref().map_or_else(|| "-".to_owned(), |heads| heads.len().to_string());
     let build_text = home.builds.as_ref().map_or_else(
@@ -984,29 +986,265 @@ fn queue_section(th: &Theme, home: &HomeData, w: usize, running_only: bool, name
         }
         rows.push(row.s(land.status.as_str(), th.fg(land.state.slot())));
     }
-    rows.extend(build_rows(th, home, w, name_w, |build| !running_only || build.running));
+    if running_only {
+        rows.extend(running_build_rows(th, home, w));
+    } else {
+        rows.extend(build_rows(th, home, w, name_w, |_| true));
+    }
     rows
 }
 
-/// Home's WAITING section: its count and the tickets waiting for a build slot. Empty when none waits.
-fn waiting_rows(th: &Theme, home: &HomeData, w: usize, name_w: usize) -> Vec<Row> {
-    let tickets = waiting_tickets(th, home, w, name_w);
-    if tickets.is_empty() {
+/// What a build builds, as a row says it.
+struct Builds {
+    /// The subcommand with every target (`check frank-sidebar, frank-chat`).
+    all: String,
+    /// The subcommand with the first target and the count of the others (`check frank-sidebar +1`).
+    brief: String,
+    /// The targets alone without their `frank-` prefix, for a row too narrow for more.
+    short: String,
+}
+
+/// What a build builds, from its command. The slot records a cargo command as the subcommand and its selectors joined
+/// by `_` (`cargo build_p-frank-cli_bin-frank`), so a row names the targets, else the packages.
+fn builds_what(command: &str) -> Builds {
+    let whole = |text: &str| Builds { all: text.to_owned(), brief: text.to_owned(), short: text.to_owned() };
+    if command.starts_with("check run from this Mac") {
+        return whole("gate check");
+    }
+    let Some(rest) = command.strip_prefix("cargo ") else {
+        return whole(command);
+    };
+    let mut parts = rest.split('_');
+    let sub = parts.next().unwrap_or_default();
+    let (mut targets, mut packages, mut workspace) = (Vec::new(), Vec::new(), false);
+    for part in parts.map(|part| part.trim_start_matches('-')) {
+        match part.split_once('-') {
+            Some(("p" | "package", name)) => packages.push(name),
+            Some(("bin" | "test" | "example" | "bench", name)) => targets.push(name),
+            _ => workspace |= matches!(part, "workspace" | "all"),
+        }
+    }
+    let names = if targets.is_empty() { packages } else { targets };
+    if let Some(first) = names.first() {
+        let more = if names.len() > 1 { format!(" +{}", names.len() - 1) } else { String::new() };
+        let short: Vec<&str> = names.iter().map(|name| name.strip_prefix("frank-").unwrap_or(name)).collect();
+        Builds {
+            all: format!("{sub} {}", names.join(", ")),
+            brief: format!("{sub} {first}{more}"),
+            short: short.join(", "),
+        }
+    } else if workspace {
+        Builds { short: "workspace".to_owned(), ..whole(&format!("{sub} workspace")) }
+    } else {
+        whole(sub)
+    }
+}
+
+/// A build's name and what it builds. A test copy says what it is for: the agent that owns it builds `test copy
+/// <commit>`; with no owner the copy of the commit is the name.
+fn build_words(build: &HomeBuild) -> (Cow<'_, str>, Builds) {
+    let command = builds_what(&build.command);
+    match (build.lane.strip_prefix(TEST_COPY), build.owner.as_deref()) {
+        (Some(commit), Some(owner)) if !owner.starts_with(TEST_COPY) => {
+            let copy = format!("test copy {commit}");
+            (Cow::Borrowed(owner), Builds { all: copy.clone(), brief: copy, short: commit.to_owned() })
+        }
+        (Some(commit), _) => (Cow::Owned(format!("test copy {commit}")), command),
+        (None, _) => (Cow::Borrowed(build.name()), command),
+    }
+}
+
+/// The holder prefix of the builds that make a copy of the program to test; the commit follows it.
+const TEST_COPY: &str = "verify-kit-";
+
+/// A build's time as its status head gives it: `9:00` for `waiting 9:00, …`.
+fn build_time(build: &HomeBuild) -> &str {
+    let head = status_head(&build.status).0;
+    head.split_once(' ').map_or(head, |(_, time)| time)
+}
+
+/// Home's running builds, one row each: the glyph, the name, the machine, what it builds and the time. The name keeps
+/// its whole width while what it builds keeps [`NARROW_WHAT_W`] cells, or the name is down to [`NARROW_NAME_W`]; the
+/// machine goes before what it builds is cut below [`BUILDS_WHAT_MIN`] cells. Below [`NARROW_QUEUE_W`] columns the
+/// rows drop their `build` label.
+fn running_build_rows(th: &Theme, home: &HomeData, w: usize) -> Vec<Row> {
+    let builds: Vec<&HomeBuild> = home.builds.iter().flatten().filter(|build| build.running).collect();
+    let words: Vec<(Cow<'_, str>, Builds)> = builds.iter().map(|build| build_words(build)).collect();
+    let (name, machine, cmd, time) = running_widths(&builds, &words);
+    let narrow = w < NARROW_QUEUE_W;
+    let lead = if narrow { 1 } else { BUILD_CONT };
+    let room = w.saturating_sub(lead + 2 + time + 1);
+    let keeps = cmd.min(NARROW_WHAT_W);
+    let name_w = name.min(room.saturating_sub(keeps + 1).max(NARROW_NAME_W)).min(room);
+    let left = room.saturating_sub(name_w + 1);
+    let machine_w = if machine > 0 && left >= machine + 1 + cmd.min(BUILDS_WHAT_MIN) { machine } else { 0 };
+    let cmd_w = left.saturating_sub(if machine_w > 0 { machine_w + 1 } else { 0 });
+    builds
+        .iter()
+        .zip(&words)
+        .enumerate()
+        .map(|(i, (build, (name, what)))| {
+            let label = match (narrow, i) {
+                (true, _) => " ",
+                (false, 0) => " build ",
+                (false, _) => "       ",
+            };
+            let mut row = Row::new()
+                .s(label, th.fg(Slot::Label))
+                .s(format!("{} ", St::Tool.glyph()), th.fg(St::Tool.slot()))
+                .s(fit(&clip(name, name_w), name_w), th.fg(Slot::Label));
+            if machine_w > 0 {
+                row = row.sp(1).s(fit(build.machine.as_deref().unwrap_or(""), machine_w), th.fg(Slot::Faint));
+            }
+            if cmd_w > 0 {
+                let what = if what.all.width() > cmd_w { &what.short } else { &what.all };
+                row = row.sp(1).s(fit(&clip(what, cmd_w), cmd_w), th.fg(Slot::Body));
+            }
+            row.right(w, Row::new().s(build_time(build).to_owned(), th.fg(St::Tool.slot())))
+        })
+        .collect()
+}
+
+/// The columns under which Home's running rows drop their `build` label.
+const NARROW_QUEUE_W: usize = 40;
+/// The cells what a build builds keeps in a narrow row, the name giving way.
+const NARROW_WHAT_W: usize = 6;
+/// The cells a name keeps however narrow the row is.
+const NARROW_NAME_W: usize = 12;
+
+/// The widest name, machine, built thing and time among Home's running builds.
+fn running_widths(builds: &[&HomeBuild], words: &[(Cow<'_, str>, Builds)]) -> (usize, usize, usize, usize) {
+    let widest = |texts: &mut dyn Iterator<Item = &str>| texts.map(UnicodeWidthStr::width).max().unwrap_or(0);
+    (
+        widest(&mut words.iter().map(|words| &*words.0)),
+        widest(&mut builds.iter().filter_map(|build| build.machine.as_deref())),
+        widest(&mut words.iter().map(|words| words.1.all.as_str())),
+        widest(&mut builds.iter().map(|build| build_time(build))),
+    )
+}
+
+/// The fewest cells what a build builds keeps before its row drops the machine.
+const BUILDS_WHAT_MIN: usize = 12;
+
+/// The seconds of waiting from which a time takes the warning colour.
+const WAIT_WARN_SECS: u64 = 300;
+
+fn wait_style(th: &Theme, secs: Option<u64>) -> Style {
+    th.fg(if secs.is_some_and(|secs| secs > WAIT_WARN_SECS) { Slot::MeterWarm } else { Slot::Label })
+}
+
+/// The blank cells between two cells of the WAITING grid.
+const GRID_GAP: usize = 3;
+
+/// A machine a waiting build's ticket names, as Home shows it, and its colour: `local` is this machine's own name.
+fn machine_look<'a>(home: &'a HomeData, machine: &'a str) -> (&'a str, Slot) {
+    let local = machine == LOCAL_MACHINE;
+    let mut peers = 0;
+    let found = home.devices.iter().find_map(|device| {
+        let slot = device_slot(device.home, &mut peers);
+        (if local { device.home } else { device.name == machine }).then_some((device.name.as_str(), slot))
+    });
+    found.unwrap_or((machine, if local { Slot::DevLocal } else { Slot::Label }))
+}
+
+/// The waiting builds as one even grid `w` cells wide, row by row in the order given: each cell the build's name, what
+/// it builds, the machine when its ticket names one (only that one can then run it) and its wait. The cells are as
+/// many to a row as the widest of each fits, at least one; a cell too narrow keeps the name before what it builds.
+fn wait_grid(th: &Theme, home: &HomeData, builds: &[&HomeBuild], w: usize) -> Vec<Vec<Row>> {
+    let words: Vec<(Cow<'_, str>, Builds)> = builds.iter().map(|build| build_words(build)).collect();
+    let machines: Vec<Option<(&str, Slot)>> =
+        builds.iter().map(|build| build.machine.as_deref().map(|machine| machine_look(home, machine))).collect();
+    let widest = |texts: &mut dyn Iterator<Item = &str>| texts.map(UnicodeWidthStr::width).max().unwrap_or(0);
+    let gap = |width: usize| if width > 0 { width + 1 } else { 0 };
+    let name = widest(&mut words.iter().map(|words| &*words.0));
+    // The machine stands after what its build builds, so only a cell that names one is wider for it.
+    let what = words
+        .iter()
+        .zip(&machines)
+        .map(|(words, machine)| words.1.brief.width() + machine.map_or(0, |machine| machine.0.width() + 1))
+        .max()
+        .unwrap_or(0);
+    let time = widest(&mut builds.iter().map(|build| build_time(build)));
+    let full = name + gap(what) + 1 + time;
+    let per_row = ((w.saturating_sub(1) + GRID_GAP) / (full + GRID_GAP)).max(1);
+    let cell_w = (w.saturating_sub(1) + GRID_GAP) / per_row - GRID_GAP;
+    // What a narrow cell has for the name, then for what it builds and its machine.
+    let room = cell_w.saturating_sub(time + 1);
+    let name_w = name.min(room);
+    let what_w = what.min((room - name_w).saturating_sub(1));
+    let cells: Vec<Row> = builds
+        .iter()
+        .zip(words.iter().zip(&machines))
+        .map(|(build, ((name, what), machine))| {
+            let mut cell = Row::new().s(fit(&clip(name, name_w), name_w), th.fg(Slot::Body));
+            // Under 4 cells there is no room to say anything of what it builds.
+            if what_w >= 4 {
+                let least = what.brief.width().min(what.short.width());
+                let machine = machine.filter(|machine| least + machine.0.width() < what_w);
+                let room = what_w - machine.map_or(0, |machine| machine.0.width() + 1);
+                let what = if what.brief.width() > room { &what.short } else { &what.brief };
+                let what = clip(what, room);
+                let mut used = what.width();
+                cell = cell.sp(1).s(what, th.fg(Slot::Faint));
+                if let Some((machine, slot)) = machine {
+                    used += machine.width() + 1;
+                    cell = cell.sp(1).s(machine.to_owned(), th.fg(slot));
+                }
+                cell = cell.sp(what_w.saturating_sub(used));
+            }
+            let time = Row::new().s(rfit(build_time(build), time), wait_style(th, build.waited_secs));
+            cell.right(cell_w, time)
+        })
+        .collect();
+    let mut cells = cells.into_iter();
+    std::iter::from_fn(|| {
+        let row: Vec<Row> = cells.by_ref().take(per_row).collect();
+        (!row.is_empty()).then_some(row)
+    })
+    .collect()
+}
+
+/// Home's WAITING section in at most `cap` rows: the heading with the count and the longest wait, then the grid of
+/// waiting builds, longest wait first. What does not fit is one `+N more` line, which counts builds. Empty when none
+/// waits.
+fn waiting_rows(th: &Theme, home: &HomeData, w: usize, cap: usize) -> Vec<Row> {
+    let mut waiting: Vec<&HomeBuild> = home.builds.iter().flatten().filter(|build| !build.running).collect();
+    if waiting.is_empty() || cap == 0 {
         return Vec::new();
     }
-    let mut rows = vec![waiting_heading(th, tickets.len())];
-    rows.extend(tickets.into_iter().flatten());
+    waiting.sort_by(|a, b| b.waited_secs.cmp(&a.waited_secs).then_with(|| a.lane.cmp(&b.lane)));
+    let longest = waiting[0];
+    let title = || Row::new().s("WAITING", th.bold(Slot::Title)).sp(2);
+    let head = title()
+        .s(format!("{} · longest ", waiting.len()), th.fg(Slot::Label))
+        .s(build_time(longest).to_owned(), wait_style(th, longest.waited_secs))
+        .sp(1);
+    if cap == 1 {
+        // With room for the heading alone, the heading carries the note, without the longest wait where both do not fit.
+        let note = format!("+{} more ", waiting.len());
+        let head = if head.width() + note.width() > w {
+            title().s(format!("{} ", waiting.len()), th.fg(Slot::Label))
+        } else {
+            head
+        };
+        return vec![head.s(note, th.fg(Slot::Faint)).rule(th.fg(Slot::Border))];
+    }
+    let mut grid = wait_grid(th, home, &waiting, w);
+    let cut = grid.len() >= cap;
+    if cut {
+        grid.truncate(cap - 2);
+    }
+    let shown: usize = grid.iter().map(Vec::len).sum();
+    let mut rows = vec![head.rule(th.fg(Slot::Border))];
+    rows.extend(grid.into_iter().map(|cells| {
+        cells.into_iter().enumerate().fold(Row::new().sp(1), |row, (i, cell)| {
+            if i > 0 { row.sp(GRID_GAP).join(cell) } else { row.join(cell) }
+        })
+    }));
+    if cut {
+        rows.push(Row::new().sp(1).s(format!("+{} more", waiting.len() - shown), th.fg(Slot::Faint)));
+    }
     rows
-}
-
-/// The WAITING tickets, one group of rows each: a ticket's row and its continuation line, if it has one.
-fn waiting_tickets(th: &Theme, home: &HomeData, w: usize, name_w: usize) -> Vec<Vec<Row>> {
-    build_tickets(th, home, w, name_w, |build| !build.running)
-}
-
-/// WAITING's heading: its count is the waiting builds (tickets), not the rows that show them.
-fn waiting_heading(th: &Theme, tickets: usize) -> Row {
-    section(th, "WAITING", &tickets.to_string())
 }
 
 /// The agent-name column a build row shows on Home, in cells; a caller passes its own width to [`build_rows`].
@@ -1044,16 +1282,18 @@ fn build_widths(home: &HomeData) -> (usize, usize, usize) {
     (machine, if cmd == 0 { 0 } else { cmd.max(6) }, status)
 }
 
-/// Width of the left column when QUEUE stands beside DEVICES and WAITING in a `w`-cell pane: what its build rows
+/// Width of the left column when QUEUE stands beside DEVICES in a `w`-cell pane: what its running builds' rows
 /// need, up to half the pane, and never under [`BESIDE_LEFT`].
-fn beside_left(home: &HomeData, w: usize, name_w: usize) -> usize {
-    let (machine, cmd, status) = build_widths(home);
-    let need = build_lead(name_w) + status + if machine > 0 { machine + 1 } else { 0 } + cmd;
+fn beside_left(home: &HomeData, w: usize) -> usize {
+    let builds: Vec<&HomeBuild> = home.builds.iter().flatten().filter(|build| build.running).collect();
+    let words: Vec<(Cow<'_, str>, Builds)> = builds.iter().map(|build| build_words(build)).collect();
+    let (name, machine, cmd, time) = running_widths(&builds, &words);
+    let need = BUILD_CONT + 2 + name + if machine > 0 { machine + 1 } else { 0 } + 1 + cmd + 1 + time;
     need.min(w.saturating_sub(2) / 2).max(BESIDE_LEFT)
 }
 
-/// The build tickets `keep` accepts as rows, each ticket's group after the last. The columns are sized over every
-/// ticket, so the QUEUE and WAITING rows share one layout. The agent name takes `name_w` cells.
+/// The build tickets `keep` accepts as rows, each ticket's group after the last, as Devices draws them. The columns
+/// are sized over every ticket, so the running and waiting rows share one layout. The agent name takes `name_w` cells.
 pub(crate) fn build_rows(th: &Theme, home: &HomeData, w: usize, name_w: usize, keep: impl Fn(&HomeBuild) -> bool) -> Vec<Row> {
     build_tickets(th, home, w, name_w, keep).into_iter().flatten().collect()
 }
@@ -1095,10 +1335,11 @@ fn build_tickets(th: &Theme, home: &HomeData, w: usize, name_w: usize, keep: imp
         }
         let mut ticket = vec![row.s(rfit(head, status_w), th.fg(st.slot()))];
         let mut rest = Vec::new();
+        // The reason comes first: what a narrow row cuts is then the command.
+        rest.extend(note);
         if !cmd_fits {
             rest.push(build.command.as_str());
         }
-        rest.extend(note);
         if !rest.is_empty() {
             ticket.push(
                 Row::new()
@@ -1334,8 +1575,8 @@ fn relative_luminance((r, g, b): (u8, u8, u8)) -> f64 {
 }
 
 /// What `paint_docked_body` painted: the tree area under the AGENTS rule (height 0 when there is none), whether
-/// the condensed layout ran, the screen rect of the section that scrolls (WAITING when its rows overflow, else
-/// QUEUE when its rows do, else empty), and that section's body row count without its heading.
+/// the condensed layout ran, the screen rect of QUEUE when it scrolls (else empty), and its body row count without its
+/// heading.
 pub(crate) struct DockedHome {
     pub(crate) tree: Rect,
     pub(crate) condensed: bool,
@@ -1345,17 +1586,24 @@ pub(crate) struct DockedHome {
 
 /// Fewest rows, the AGENTS rule included, before the Home layout condenses.
 const TREE_MIN: usize = 6;
-/// Least width of the left column when QUEUE stands beside DEVICES and WAITING.
+/// Least width of the left column when QUEUE stands beside DEVICES.
 const BESIDE_LEFT: usize = 48;
 
 /// Rows the condensed Home gives each band and the tree. Bands are in priority order, each `(wanted, min, head)`
 /// with its minimum already capped at its want and the `head` rows of its heading counted in both. Every band gets
 /// one row, then the rest of its heading, then its minimum. The tree takes its share, its floor at `TREE_MIN` while
-/// every band keeps a heading row, and whatever the bands do not want. With `chat` true the bottom half holds the open
-/// chat, which keeps the whole split share while every band keeps a row.
-fn condensed_heights(body: usize, share_h: usize, bands: &[(usize, usize, usize)], chat: bool) -> (Vec<usize>, usize) {
+/// every band keeps a heading row, and whatever the bands do not want. With `keeps_share` true, as with an open chat in
+/// the bottom half or while builds wait, the tree keeps the whole split share while every band keeps a row. Past the
+/// minimums the band `first` takes rows up to its want, then the others share the rest a row each in turn.
+fn condensed_heights(
+    body: usize,
+    share_h: usize,
+    bands: &[(usize, usize, usize)],
+    keeps_share: bool,
+    first: usize,
+) -> (Vec<usize>, usize) {
     let n = bands.len();
-    let mut tree_h = if chat {
+    let mut tree_h = if keeps_share {
         share_h.min(body.saturating_sub(n))
     } else {
         let sum_min: usize = bands.iter().map(|&(_, min, _)| min).sum();
@@ -1380,6 +1628,9 @@ fn condensed_heights(body: usize, share_h: usize, bands: &[(usize, usize, usize)
         got[i] += add;
         room -= add;
     }
+    let add = bands[first].0.saturating_sub(got[first]).min(room);
+    got[first] += add;
+    room -= add;
     loop {
         let mut moved = false;
         for i in 0..n {
@@ -1443,51 +1694,6 @@ fn list_rows(rows: Vec<Row>, height: usize, scroll: Option<&mut PanelScroll>, th
     window_rows(rows, height, scroll.offset, Some(&note), th)
 }
 
-/// Windows WAITING, its heading then its tickets, to `height` rows. `offset` counts lines, as J/K and the wheel do: the
-/// window starts at the first ticket whose row is at or past it, and takes whole tickets only, so a ticket never shows
-/// without its continuation line. Its `+N more` note counts the tickets not shown, and the scroll indicator counts tickets.
-fn window_waiting(th: &Theme, heading: Row, tickets: Vec<Vec<Row>>, height: usize, offset: usize) -> Vec<Row> {
-    if height == 0 || tickets.is_empty() {
-        return Vec::new();
-    }
-    let lines: usize = tickets.iter().map(Vec::len).sum();
-    if lines < height {
-        let mut rows = vec![heading];
-        rows.extend(tickets.into_iter().flatten());
-        return rows;
-    }
-    let total = tickets.len();
-    let budget = height - 1;
-    let (mut used, mut first, mut end, mut at) = (0, None, 0, 0);
-    let mut body = Vec::new();
-    for (i, ticket) in tickets.into_iter().enumerate() {
-        let row_at = at;
-        at += ticket.len();
-        if row_at < offset {
-            continue;
-        }
-        if used + ticket.len() > budget {
-            break;
-        }
-        used += ticket.len();
-        first.get_or_insert(i);
-        end = i + 1;
-        body.extend(ticket);
-    }
-    let start = first.unwrap_or(end);
-    let note = if height == 1 {
-        format!("+{total} more  ")
-    } else {
-        let indicator = crate::ui::kit::scroll_indicator(start, end - start, total).unwrap_or_default();
-        format!("{indicator} J/K scroll  ")
-    };
-    let mut head = heading;
-    insert_note(&mut head, &note, th.bold(Slot::Key));
-    let mut rows = vec![head];
-    rows.extend(body);
-    rows
-}
-
 /// Paints the Home head into the first two rows of `area`: the live tab strip on row 0 and the rule under it with the
 /// active tab lit on row 1. A one-row `area` gets the strip alone.
 pub(crate) fn paint_docked_head(frame: &mut Frame, area: Rect, active: usize) {
@@ -1498,7 +1704,7 @@ pub(crate) fn paint_docked_head(frame: &mut Frame, area: Rect, active: usize) {
 /// Paints the docked Home body into `area`, the rows under the head: the top half from `feed` and the AGENTS line,
 /// through this module's row code. `None` is no feed yet: RUNNING says it is waiting and
 /// the other sections draw empty. A body too short for the tree's minimum switches to the
-/// condensed layout, which bounds every section and scrolls WAITING, or else QUEUE, through `scroll`. Returns the
+/// condensed layout, which bounds every section and scrolls QUEUE through `scroll`. Returns the
 /// tree area under the AGENTS line, which the caller fills with the Agents tree (that tree is the Agents tab's own,
 /// so the caller draws it), and the scrolled section's extent. With `chat` true the bottom half holds the open chat, which keeps the whole
 /// split share, so the last top rows are cut instead.
@@ -1516,22 +1722,26 @@ pub(crate) fn paint_docked_body(
         let empty = HomeData::default();
         let home = feed.map_or(&empty, |feed| &feed.data);
         let rate = feed.and_then(|feed| rate_row(th, feed, w));
-        let below = home_below(th, home, w);
         let running = match feed {
             Some(_) => running_head(th, w, None, home.jobs.len()),
             None => vec![section(th, "RUNNING", "waiting for the daemon feed")],
         };
+        let share_h = (body * share / 100).max(1);
+        // The roomy layout lists every waiting build; where that costs the tree its share, the Home condenses.
+        let below = home_below(th, home, w, usize::MAX);
         // The tree yields rows until ACCOUNTS, QUEUE, DEVICES, WAITING and the RUNNING heading with one lane fit.
         let list_min = below.len() + running.len() + 3;
-        let share_h = (body * share / 100).max(1);
         // `TREE_MIN` holds one row of the tree's counts. The rows they take beyond it come on top, so they hide no lane; an
         // open chat has no such counts.
         let counts_more = if chat { 0 } else { crate::ui::tabs::agents::classic_header_rows(w).saturating_sub(1) };
         let tree_min = share_h.min(TREE_MIN) + counts_more;
-        if body.saturating_sub(list_min) >= tree_min {
+        // While builds run or wait, the tree also keeps its whole split share: a short body condenses instead.
+        let builds = home.builds.iter().flatten().next().is_some();
+        let tree_keeps = if builds { share_h.max(tree_min) } else { tree_min };
+        if body.saturating_sub(list_min) >= tree_keeps {
             // A list can give up rows, a chat keeps its share and the top rows are cut from the end.
-            // The tree gives the rate row its line too, while it keeps its own minimum.
-            let rate_line = rate.is_some() && body.saturating_sub(list_min + 1) >= tree_min;
+            // The tree gives the rate row its line too, while it keeps what it keeps.
+            let rate_line = rate.is_some() && body.saturating_sub(list_min + 1) >= tree_keeps;
             let top_min = if chat { running.len() + 3 } else { list_min + usize::from(rate_line) };
             let top_h = body - share_h.max(tree_min).min(body.saturating_sub(top_min));
             let rate = rate.filter(|_| top_h > list_min);
@@ -1562,11 +1772,10 @@ pub(crate) fn paint_docked_body(
         }
 
         let side_by_side = w >= 110;
-        let left_w = if side_by_side { beside_left(home, w, BUILD_NAME_W) } else { w };
+        let left_w = if side_by_side { beside_left(home, w) } else { w };
         let right_w = if side_by_side { w - left_w - 2 } else { w };
         let queue_all = queue_section(th, home, left_w, true, BUILD_NAME_W);
         let device_all = device_rows(th, &home.devices, right_w);
-        let waiting_all = waiting_tickets(th, home, right_w, BUILD_NAME_W);
         let mut accounts_all = vec![section(th, "ACCOUNTS", "window use · ↻ time to reset")];
         accounts_all.extend(accounts_rows(th, &home.accounts, w, false));
         let active_lanes = home.lanes.iter().filter(|lane| lane.state.active()).count() + home.jobs.len();
@@ -1583,16 +1792,13 @@ pub(crate) fn paint_docked_body(
         let accounts_wanted = accounts_all.len();
         let queue_wanted = queue_all.len();
         let device_wanted = device_all.len();
-        let waiting_wanted = if waiting_all.is_empty() { 0 } else { 1 + waiting_all.iter().map(Vec::len).sum::<usize>() };
+        let waiting_wanted = waiting_rows(th, home, w, usize::MAX).len();
         let bands: Vec<(usize, usize, usize)> = if side_by_side {
             vec![
-                (
-                    queue_wanted.max(device_wanted + waiting_wanted),
-                    4usize.min(queue_wanted).max(3usize.min(device_wanted) + 1usize.min(waiting_wanted)),
-                    1,
-                ),
+                (queue_wanted.max(device_wanted), 4usize.min(queue_wanted).max(3usize.min(device_wanted)), 1),
                 running_band,
                 (accounts_wanted, 3usize.min(accounts_wanted), 1),
+                (waiting_wanted, 3usize.min(waiting_wanted), 1),
             ]
         } else {
             vec![
@@ -1603,12 +1809,10 @@ pub(crate) fn paint_docked_body(
                 (waiting_wanted, 3usize.min(waiting_wanted), 1),
             ]
         };
-        let (heights, tree_h) = condensed_heights(body, share_h, &bands, chat);
+        // WAITING, the last band, takes the rows left over the minimums before the others grow.
+        let (heights, tree_h) = condensed_heights(body, share_h, &bands, chat || builds, bands.len() - 1);
         let (queue_h, running_h, accounts_h, device_h, waiting_h) = if side_by_side {
-            // DEVICES and WAITING share the right column; WAITING keeps its heading row when there are two.
-            let kept = usize::from(waiting_wanted > 0 && heights[0] > 1);
-            let device_h = device_wanted.min(heights[0] - kept);
-            (heights[0], heights[1], heights[2], device_h, waiting_wanted.min(heights[0] - device_h))
+            (heights[0], heights[1], heights[2], device_wanted.min(heights[0]), heights[3])
         } else {
             (heights[0], heights[1], heights[2], heights[3], heights[4])
         };
@@ -1630,19 +1834,10 @@ pub(crate) fn paint_docked_body(
             Some(&format!("+{} more  ", accounts_wanted.saturating_sub(accounts_h))),
             th,
         );
-        // One section scrolls: WAITING, the long list, when it overflows, else QUEUE.
-        let waiting_scrolls = waiting_h > 0 && waiting_wanted > waiting_h;
-        let queue_scrolls = !waiting_scrolls && queue_h > 0 && queue_wanted > queue_h;
-        let list_total = if waiting_scrolls {
-            waiting_wanted - 1
-        } else {
-            queue_wanted.saturating_sub(1)
-        };
+        let queue_scrolls = queue_h > 0 && queue_wanted > queue_h;
+        let list_total = queue_wanted.saturating_sub(1);
         let queue_view = list_rows(queue_all, queue_h, queue_scrolls.then_some(&mut *scroll), th);
-        if waiting_scrolls {
-            scroll.clamp(waiting_wanted - 1, waiting_h.saturating_sub(1));
-        }
-        let waiting_view = window_waiting(th, waiting_heading(th, waiting_all.len()), waiting_all, waiting_h, if waiting_scrolls { scroll.offset } else { 0 });
+        let waiting_view = waiting_rows(th, home, w, waiting_h);
         let device_view = window_rows(
             device_all,
             device_h,
@@ -1661,44 +1856,18 @@ pub(crate) fn paint_docked_body(
             y += 1;
         }
         let mut list = Rect::default();
-        if side_by_side {
-            if queue_scrolls {
-                list = Rect { x: area.x, y, width: (left_w as u16).min(area.width), height: queue_h as u16 };
-            } else if waiting_scrolls {
-                let left = left_w as u16 + 2;
-                list = Rect {
-                    x: area.x + left,
-                    y: y + device_view.len() as u16,
-                    width: area.width.saturating_sub(left),
-                    height: waiting_h as u16,
-                };
-            }
-            let mut right = device_view;
-            right.extend(waiting_view);
-            let paired = beside(queue_view, right, left_w);
-            for row in &paired {
-                paint(buf, th, area, y, row);
-                y += 1;
-            }
+        if queue_scrolls {
+            let width = if side_by_side { (left_w as u16).min(area.width) } else { area.width };
+            list = Rect { x: area.x, y, width, height: queue_h as u16 };
+        }
+        let top = if side_by_side {
+            beside(queue_view, device_view, left_w)
         } else {
-            if queue_scrolls {
-                list = Rect { x: area.x, y, width: area.width, height: queue_h as u16 };
-            }
-            for row in &queue_view {
-                paint(buf, th, area, y, row);
-                y += 1;
-            }
-            for row in &device_view {
-                paint(buf, th, area, y, row);
-                y += 1;
-            }
-            if waiting_scrolls {
-                list = Rect { x: area.x, y, width: area.width, height: waiting_h as u16 };
-            }
-            for row in &waiting_view {
-                paint(buf, th, area, y, row);
-                y += 1;
-            }
+            queue_view.into_iter().chain(device_view).collect()
+        };
+        for row in top.iter().chain(&waiting_view) {
+            paint(buf, th, area, y, row);
+            y += 1;
         }
         let tree = if tree_h == 0 {
             Rect { height: 0, ..area }

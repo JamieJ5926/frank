@@ -549,6 +549,7 @@ fn home_build(ticket: &BuildTicket, lanes: &[LaneInfo]) -> HomeBuild {
         owner: ticket.owner.clone().or_else(|| holder_owner(&ticket.holder, lanes)),
         held_secs: ticket.held_secs,
         reason: ticket.reason.clone(),
+        waited_secs: ticket.waited_secs,
     }
 }
 

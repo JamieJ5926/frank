@@ -1,7 +1,7 @@
 //! The Home tab: its top half is the Home rows and its bottom half is the live Agents tree, which keeps
 //! the Agents tab's selection and keys (`agents::STATE`, so the two tabs show one selected row). `s`
 //! steps the share of the body the tree half takes: 50%, 33%, 67% and round again. On a short body
-//! every section is bounded and one list scrolls, WAITING when it overflows, else QUEUE: `J`/`K` or the wheel
+//! every section is bounded and QUEUE scrolls when it overflows: `J`/`K` or the wheel
 //! over its rect move it. With `panel.agentsChatSplit` on and the panel wide enough, the open chat takes the right
 //! pane and the feed and tree stay on the left, laid out by the Agents split (`lane_detail::draw_agents`).
 
@@ -27,7 +27,7 @@ thread_local! {
     static LIST: RefCell<ListState> = const { RefCell::new(ListState::new()) };
 }
 
-/// The scrolling list (WAITING or QUEUE): its offset, the screen rect its section painted into (empty when
+/// The scrolling list (QUEUE): its offset, the screen rect its section painted into (empty when
 /// neither overflows) and its body row count without the heading.
 struct ListState {
     scroll: PanelScroll,
@@ -194,6 +194,8 @@ pub struct HomeBuild {
     pub held_secs: Option<u64>,
     /// Why the ticket waits, such as a short machine; None when the feed names none.
     pub reason: Option<String>,
+    /// Seconds the ticket has waited for a build slot; None while it holds one.
+    pub waited_secs: Option<u64>,
 }
 
 impl HomeBuild {
@@ -286,7 +288,7 @@ pub(super) fn cycle_split() {
 
 /// The Home body: the live tab strip, the top half painted from the published sections, then the live Agents
 /// tree in the bottom half, or the open chat in its place. A short body paints the condensed top half, whose
-/// overflowing WAITING or QUEUE list scrolls.
+/// overflowing QUEUE list scrolls.
 pub(super) fn render(frame: &mut Frame<'_>, area: Rect, active: usize) {
     if area.width == 0 || area.height == 0 {
         return;
@@ -375,7 +377,7 @@ fn list_step(up: bool) -> bool {
     })
 }
 
-/// The Home tab's keys: `s` steps the split, `J`/`K` scroll the WAITING or QUEUE list while it overflows, Enter on a live lane
+/// The Home tab's keys: `s` steps the split, `J`/`K` scroll the QUEUE list while it overflows, Enter on a live lane
 /// or a standing chat row opens its chat (`lane_detail::open`), and every other key is the Agents tab's own (the shared
 /// selection tree's j/k/PgUp/PgDn/g/G and its expand and collapse keys).
 pub(super) fn handle_key(key: KeyCode) -> bool {
@@ -402,7 +404,7 @@ pub(super) fn handle_key(key: KeyCode) -> bool {
     }
 }
 
-/// The wheel over the Home tab: scrolls the WAITING or QUEUE list by `rows` when it overflows and the pointer is inside its
+/// The wheel over the Home tab: scrolls the QUEUE list by `rows` when it overflows and the pointer is inside its
 /// painted rect; otherwise moves the Agents tree's selection as the wheel does. With a chat open the tree is not on
 /// screen unless the Agents split shows it beside the chat, so any other turn over the top rows is not taken then.
 pub(super) fn handle_wheel(up: bool, at: Option<Position>, rows: usize) -> bool {

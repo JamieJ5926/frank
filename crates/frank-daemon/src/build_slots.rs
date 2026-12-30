@@ -32,6 +32,8 @@ pub struct Ticket {
     pub asked_ms: Option<u64>,
     /// Plain words why the ticket waits, from its `reason=` line.
     pub reason: Option<String>,
+    /// The command the build waits to run, from its `cmd=` line, read as [`Hold::cmd`] is.
+    pub cmd: Option<String>,
     /// No execute bit: a claim that holds the execute bit is not counted by [`ahead`].
     pub runnable: bool,
 }
@@ -62,6 +64,14 @@ pub struct Hold {
     pub coord: bool,
     /// The machine a coordinator's compile runs on, the name in its `compiling/` folder; `None` while none runs.
     pub compiling_on: Option<String>,
+}
+
+/// A command record as words: `cargo_check` reads `cargo check`, every other record stays as written.
+fn command_words(record: String) -> String {
+    match record.strip_prefix("cargo_") {
+        Some(sub) => format!("cargo {sub}"),
+        None => record,
+    }
 }
 
 /// The waiting builds in `dir`, oldest first. A ticket whose pid is gone, or whose name does not
@@ -96,11 +106,14 @@ pub fn live_tickets(dir: &Path) -> Vec<Ticket> {
             let cwd = non_empty(lines.next().unwrap_or_default());
             let mut asked_ms = None;
             let mut reason = None;
+            let mut cmd = None;
             for line in lines {
                 if let Some(secs) = line.strip_prefix("asked=") {
                     asked_ms = secs.trim().parse::<u64>().ok().map(|secs| secs.saturating_mul(1000));
                 } else if let Some(words) = line.strip_prefix("reason=") {
                     reason = non_empty(words);
+                } else if let Some(record) = line.strip_prefix("cmd=") {
+                    cmd = non_empty(record).map(command_words);
                 }
             }
             let runnable = fs::metadata(&path).ok()?.permissions().mode() & 0o111 == 0;
@@ -111,6 +124,7 @@ pub fn live_tickets(dir: &Path) -> Vec<Ticket> {
                 since_ms: stamp_ms(stamp),
                 asked_ms,
                 reason,
+                cmd,
                 runnable,
             })
         })
@@ -176,10 +190,7 @@ pub fn live_holds(dir: &Path) -> Vec<Hold> {
             let cmd = fs::read_to_string(path.join("cmd"))
                 .ok()
                 .and_then(|cmd| non_empty(&cmd))
-                .map(|cmd| match cmd.strip_prefix("cargo_") {
-                    Some(sub) => format!("cargo {sub}"),
-                    None => cmd,
-                });
+                .map(command_words);
             let step = match fs::read_to_string(path.join("step"))
                 .unwrap_or_default()
                 .trim()
