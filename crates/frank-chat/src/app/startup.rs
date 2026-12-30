@@ -256,11 +256,12 @@ pub async fn run_chat(
         build,
         early,
         runtime,
+        leaving,
     ))
     .await
     {
         Ok(Some(started)) => started,
-        // The person left the first screen: the chat ends as a normal quit does.
+        // The person or a signal left the first screen: the chat ends as a normal quit does.
         Ok(None) => {
             note_chat_end(&Ok(()), false, leaving.is_cancelled(), None);
             return Ok(());
@@ -941,6 +942,7 @@ async fn start_chat(
     build: &BuildId,
     early: terminal::EarlyRaw,
     runtime: Arc<dyn ChatRuntime>,
+    leaving: &CancellationToken,
 ) -> Result<Option<Started>> {
     probe_background(setup);
     let (prefs, warnings) = ChatPrefs::resolve(
@@ -1069,17 +1071,20 @@ async fn start_chat(
         && !flags.continue_session
         && frank_commands::first_start::needed(setup).await?
     {
-        let Some(reply) = first_start::run(
-            &mut terminal,
-            &mut keys,
-            &look,
-            &prefs,
-            &theme,
-            header,
-            setup,
-        )
-        .await?
-        else {
+        // This screen waits on keys alone, so a signal that says the process is ending closes it here.
+        let answered = tokio::select! {
+            answered = first_start::run(
+                &mut terminal,
+                &mut keys,
+                &look,
+                &prefs,
+                &theme,
+                header,
+                setup,
+            ) => answered?,
+            () = leaving.cancelled() => None,
+        };
+        let Some(reply) = answered else {
             super::super::hangup::set_running(false);
             return Ok(None);
         };

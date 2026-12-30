@@ -4,7 +4,7 @@ Frank needs a model before it can answer. The first time you run `frank` with no
 
 ## When the screen opens
 
-The screen opens when bare `frank` starts and no account is signed in and the chosen model has no key. It does not open with `--model`, with `--session`, `--continue` or `--fork`, or in safe mode. With nobody signed in, bare `--resume` opens it when the current project has no resumable session; with a stored session it opens the picker instead. A signed-in person never sees it. A Claude keychain login on this computer counts as signed in only when the chosen model reads it and its credential resolves to a usable, unexpired token: then the screen does not open and its provider stays on. An expired or unreadable keychain entry does not count, so the screen opens.
+The screen opens when bare `frank` starts and no account is signed in and the chosen model has no key. It does not open with `--model`, with `--session`, `--continue` or `--fork`, or in safe mode. With nobody signed in, bare `--resume` opens it when the current project has no resumable session; with a stored session it opens the picker instead. A signed-in person never sees it. Esc on the list, Ctrl-C or Ctrl-D leaves it. SIGTERM ends it too, as it ends the chat: the terminal is restored and `frank` exits 0. A Claude keychain login on this computer counts as signed in only when the chosen model reads it and its credential resolves to a usable, unexpired token: then the screen does not open and its provider stays on. An expired or unreadable keychain entry does not count, so the screen opens.
 
 ## The lines
 
