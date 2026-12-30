@@ -20,6 +20,7 @@ use frank_panel::tabs::{
 use frank_runtime::panel::{self, PanelInputs, PanelSession};
 use frank_runtime::runtime::setup::{Setup, listing, load_rules};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
+use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use frank_settings::Origin;
@@ -72,10 +73,10 @@ pub fn run(name: &str, trust_override: Option<bool>) -> Result<()> {
     let socket = daemon_socket(&setup)?;
     let load = body_loader(socket.clone());
     let answer = reply_sender(socket);
-    let mut rows = |width: u16| {
+    let mut rows = |body: Rect| {
         let mut host = host.borrow_mut();
         watch.poll(host.as_mut());
-        host.as_mut().map_or_else(Vec::new, |host| host.lines(width))
+        host.as_mut().map_or_else(Vec::new, |host| host.lines(body))
     };
     let mut host_key = |code| host.borrow_mut().as_mut().is_some_and(|host| host.key(code));
     let host_paste = |text: &str| paste_column(&mut host.borrow_mut(), text);
@@ -99,10 +100,10 @@ pub fn run_panel(trust_override: Option<bool>) -> Result<()> {
     let editor = &setup.loaded.settings.get::<ChatSettings>().external_editor;
     // The main composer's editor run; with no input pump here the child inherits stdin.
     let edit = |draft: &str| crate::input::edit_draft(draft, editor, frank_tui::terminal::child_stdin());
-    let mut rows = |width: u16| {
+    let mut rows = |body: Rect| {
         let mut host = host.borrow_mut();
         watch.poll(host.as_mut());
-        host.as_mut().map_or_else(Vec::new, |host| host.lines(width))
+        host.as_mut().map_or_else(Vec::new, |host| host.lines(body))
     };
     let mut host_key = |code| host.borrow_mut().as_mut().is_some_and(|host| host.key(code));
     let host_paste = |text: &str| paste_column(&mut host.borrow_mut(), text);
@@ -357,8 +358,8 @@ impl RowsHost {
         taken
     }
 
-    /// The shown tab's lines at `width` cells; none for a tab the column draws itself.
-    fn lines(&mut self, width: u16) -> Vec<Line<'static>> {
+    /// The shown tab's lines in the body area `body`; none for a tab the column draws itself.
+    fn lines(&mut self, body: Rect) -> Vec<Line<'static>> {
         let id = frank_sidebar::active_tab();
         let shown = self
             .registry
@@ -398,7 +399,8 @@ impl RowsHost {
             },
             agent_rows: self.panel.agent_rows,
             views: &self.views,
-            width,
+            width: body.width,
+            height: body.height,
             chat: &self.look,
             theme_path: self.theme_path.as_deref(),
             theme_name: self.theme_name.as_deref(),
@@ -413,7 +415,7 @@ impl RowsHost {
         if id == PanelTab::Settings.id()
             && let Some(notice) = &self.notice
         {
-            insert_notice(&mut rows, notice, &self.look.panel, usize::from(width));
+            insert_notice(&mut rows, notice, &self.look.panel, usize::from(body.width));
         }
         rows
     }

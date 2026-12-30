@@ -81,8 +81,7 @@ pub struct TabSource<'a> {
     pub tokens: TokenFormat<'a>,
     /// This tab's registry id.
     pub tab: &'a str,
-    /// The tab body's first visible row. Only the Extensions tab reads it: its Selected Detail pane
-    /// follows this row.
+    /// The tab body's first visible row. The Inbox tab reads it to place its item rows.
     pub top: usize,
     /// `panel.detailPreviewBytes`.
     pub preview_bytes: usize,
@@ -95,6 +94,9 @@ pub struct TabSource<'a> {
     pub views: &'a TabViews,
     /// The body's width in cells, the width the chat's own renderer lays rows out at.
     pub width: u16,
+    /// The body's height in rows: what the window shows of the tab body. A tab sizes its own blocks
+    /// by it, such as the Config tab's description.
+    pub height: u16,
     /// The chat's text table and theme, which the chat's message cards draw with.
     pub chat: &'a frank_tui_chat::chat::Look,
     /// The theme file the loaded look came from, which the Theme tab lists on its path line.
@@ -112,6 +114,7 @@ pub struct TabViews {
     pub agents: agents::subscribe::AgentsView,
     pub settings: settings::View,
     pub hooks: hooks::select::Cursor,
+    pub extensions: hooks::select::Cursor,
 }
 
 /// The built-in tabs, in `PanelTab` order. The extension tail appends after this at startup.

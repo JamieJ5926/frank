@@ -7,10 +7,10 @@ use std::thread;
 use std::time::{Duration, SystemTime};
 
 use crossterm::event::KeyCode;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Paragraph, Widget};
+use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
 use crate::extension_sources::{SourceRow, claude_home, opencode_plugins, pi_extensions, skill_files};
@@ -454,18 +454,90 @@ fn cached_extensions() -> Arc<ExtensionSnapshot> {
         .unwrap_or_else(|_| Arc::new(ExtensionSnapshot::default()))
 }
 
-fn entries(test_mode: bool) -> Vec<Entry> {
-    if test_mode {
-        return entries_uncached(&plugin_entries_uncached());
-    }
-    cached_extensions().entries.to_vec()
+/// What the cursor can stand on, in the order it walks them: a plugin, an omp hook (on its `hooks · pre · post` line), an
+/// MCP server, a skill row of the Skills counts, or a row of the lower Skills list. Foreign harness entries are counts only.
+#[derive(Clone, Copy)]
+enum Stop {
+    Plugin(usize),
+    Entry(usize),
+    Mcp(usize),
+    Listed(usize),
 }
+
+/// The lines one part of the body paints, and the cursor stops among them, each with its line in that part.
+type Section = (Vec<Line<'static>>, Vec<(usize, Stop)>);
+
+/// The Extensions tab's upper pane at one width: its lines, its cursor stops with their lines in drawn order, and the
+/// cursor's index among those stops (clamped to the last one; 0 when there are none).
+struct Body {
+    lines: Vec<Line<'static>>,
+    stops: Vec<(usize, Stop)>,
+    cursor: usize,
+}
+
+impl Body {
+    /// The stop the cursor stands on.
+    fn stop(&self) -> Option<Stop> {
+        self.stops.get(self.cursor).map(|&(_, stop)| stop)
+    }
+}
+
+/// The width the keys lay the body out at: the stops and their order are the same at every width.
+const ONE_COLUMN: usize = 99;
 
 fn section(title: &str, width: usize, right: &str) -> Line<'static> {
     kit::section_header(title, width, right)
 }
 
-fn plugins(width: usize, selected: usize, plugins: &[Entry], offset: usize, live: bool) -> Vec<Line<'static>> {
+fn highlight(line: &mut Line<'static>) {
+    for span in &mut line.spans {
+        span.style = span.style.bg(Color::Indexed(237));
+    }
+}
+
+/// Highlights the cursor's stop at `index` among the section's own stops, and returns it.
+fn highlight_stop(section: &mut Section, index: usize) -> Option<Stop> {
+    let &(line, stop) = section.1.get(index)?;
+    highlight(&mut section.0[line]);
+    Some(stop)
+}
+
+/// The sections stacked one under another, their stops moved down to the lines they sit on.
+fn join(sections: impl IntoIterator<Item = Section>) -> Section {
+    let mut lines = Vec::new();
+    let mut stops = Vec::new();
+    for (section_lines, section_stops) in sections {
+        let at = lines.len();
+        stops.extend(section_stops.into_iter().map(|(line, stop)| (at + line, stop)));
+        lines.extend(section_lines);
+    }
+    (lines, stops)
+}
+
+/// Two columns side by side, each clipped to its width, with the `│` rule between them on every row.
+fn side_by_side(left: Vec<Line<'static>>, right: Vec<Line<'static>>, left_width: usize, right_width: usize) -> Vec<Line<'static>> {
+    let rows = left.len().max(right.len());
+    let mut left = left;
+    let mut right = right;
+    left.resize_with(rows, Line::default);
+    right.resize_with(rows, Line::default);
+    left.into_iter()
+        .zip(right)
+        .map(|(left, right)| {
+            let left = kit::clip_line(left, left_width);
+            let pad = left_width.saturating_sub(left.width());
+            let mut spans = left.spans;
+            spans.push(Span::raw(" ".repeat(pad)));
+            spans.push(Span::raw(" "));
+            spans.push(Span::styled("│", Style::default().fg(kit::LINE)));
+            spans.push(Span::raw(" "));
+            spans.extend(kit::clip_line(right, right_width).spans);
+            Line::from(spans)
+        })
+        .collect()
+}
+
+fn plugins(width: usize, plugins: &[Entry], live: bool) -> Section {
     let total = plugins.len();
     let loaded = plugins.iter().filter(|plugin| plugin.state == "loaded").count();
     let enabled = runtime::enabled_plugin_count(&plugins.iter().map(|plugin| (plugin.name.as_str(), plugin.identity.as_str())).collect::<Vec<_>>(), live);
@@ -473,6 +545,7 @@ fn plugins(width: usize, selected: usize, plugins: &[Entry], offset: usize, live
         section("Plugins", width, &format!("{loaded}/{total} loaded · {enabled}/{total} enabled")),
         Line::default(),
     ];
+    let mut stops = Vec::with_capacity(plugins.len());
     for (index, plugin) in plugins.iter().enumerate() {
         let mut spans = vec![
             Span::styled("● ", Style::default().fg(Color::Rgb(95, 215, 95))),
@@ -486,20 +559,24 @@ fn plugins(width: usize, selected: usize, plugins: &[Entry], offset: usize, live
         }
         spans.push(Span::styled(format!("  {}", plugin.state), Style::default().fg(kit::DIM)));
         spans.push(Span::styled(format!("  {}", plugin.path), Style::default().fg(kit::DIM)));
-        if selected == offset + index {
-            for span in &mut spans { span.style = span.style.bg(Color::Indexed(237)); }
-        }
+        stops.push((lines.len(), Stop::Plugin(index)));
         lines.push(Line::from(spans));
     }
     lines.push(Line::default());
-    lines
+    (lines, stops)
 }
 
-fn harnesses(width: usize, selected: usize, entries: &[Entry]) -> Vec<Line<'static>> {
-    let extensions = entries.iter().enumerate().filter(|(_, e)| e.kind == "omp hook" || e.kind == "skill").collect::<Vec<_>>();
-    let hooks = extensions.iter().filter(|(_, entry)| entry.kind == "omp hook");
-    let pre_hooks = hooks.clone().filter(|(_, entry)| entry.provides == "pre").count();
-    let post_hooks = hooks.filter(|(_, entry)| entry.provides == "post").count();
+fn harnesses(width: usize, entries: &[Entry]) -> Section {
+    let hooks = entries.iter().filter(|entry| entry.kind == "omp hook");
+    let pre_hooks = hooks.clone().filter(|entry| entry.provides == "pre").count();
+    let post_hooks = hooks.filter(|entry| entry.provides == "post").count();
+    // Each omp hook is a cursor stop, and every one of them highlights the hooks count line.
+    let hook_stops: Vec<Stop> = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.kind == "omp hook")
+        .map(|(index, _)| Stop::Entry(index))
+        .collect();
     let omp_skills = entries.iter().filter(|entry| entry.kind == "skill" && entry.note == "omp").count();
     let own_skills = entries.iter().filter(|entry| entry.kind == "skill" && entry.note == "frank").count();
     let pi_count = entries.iter().filter(|entry| entry.kind == "pi extension").count();
@@ -507,6 +584,7 @@ fn harnesses(width: usize, selected: usize, entries: &[Entry]) -> Vec<Line<'stat
     let claude_count = entries.iter().filter(|entry| entry.kind == "Claude Code extension").count();
     let jcode_count = entries.iter().filter(|entry| entry.kind == "jcode extension").count();
     let mut lines = vec![section("Harness Extensions", width, "imported"), Line::default()];
+    let mut stops = Vec::new();
     for (origin, rows) in [
         ("Frank", vec![format!("skills · {own_skills}")]),
         ("omp", vec![format!("hooks · pre {pre_hooks} · post {post_hooks}"), format!("skills · {omp_skills}")]),
@@ -518,21 +596,14 @@ fn harnesses(width: usize, selected: usize, entries: &[Entry]) -> Vec<Line<'stat
         lines.push(Line::from(Span::styled(origin, Style::default().fg(kit::HEADER).add_modifier(Modifier::BOLD))));
         for (index, name) in rows.iter().enumerate() {
             let prefix = if index + 1 == rows.len() { "  └─ " } else { "  ├─ " };
-            let mut line = Line::from(Span::styled(format!("{prefix}{name}"), Style::default().fg(Color::Rgb(220, 220, 220))));
-            let selected_row = match (origin, index) {
-                ("Frank", 0) => extensions.iter().any(|(entry_index, entry)| selected == *entry_index && entry.note == "frank"),
-                ("omp", 0) => extensions.iter().any(|(entry_index, entry)| selected == *entry_index && entry.kind == "omp hook"),
-                ("omp", 1) => extensions.iter().any(|(entry_index, entry)| selected == *entry_index && entry.kind == "skill" && entry.note == "omp"),
-                _ => false,
-            };
-            if selected_row {
-                line.spans.iter_mut().for_each(|span| span.style = span.style.bg(Color::Indexed(237)));
+            if (origin, index) == ("omp", 0) {
+                stops.extend(hook_stops.iter().map(|&stop| (lines.len(), stop)));
             }
-            lines.push(line);
+            lines.push(Line::from(Span::styled(format!("{prefix}{name}"), Style::default().fg(Color::Rgb(220, 220, 220)))));
         }
     }
     lines.push(Line::default());
-    lines
+    (lines, stops)
 }
 
 fn mcp_config_files() -> Vec<PathBuf> {
@@ -591,14 +662,9 @@ fn mcp_servers_uncached() -> Vec<Entry> {
     result
 }
 
-fn mcp_lines(
-    width: usize,
-    selected: usize,
-    servers: &[Entry],
-    offset: usize,
-    live: bool,
-) -> Vec<Line<'static>> {
+fn mcp_lines(width: usize, servers: &[Entry], live: bool) -> Section {
     let mut lines = vec![section("MCP Servers", width, "transport · tools"), Line::default()];
+    let mut stops = Vec::with_capacity(servers.len());
     for (index, server) in servers.iter().enumerate() {
         let mut spans = vec![
             kit::state_dot("queue"),
@@ -614,9 +680,7 @@ fn mcp_lines(
             (transport, None) => format!("  {transport}  n/a tools"),
         };
         spans.push(Span::styled(text, Style::default().fg(kit::DIM)));
-        if selected == offset + index {
-            for span in &mut spans { span.style = span.style.bg(Color::Indexed(237)); }
-        }
+        stops.push((lines.len(), Stop::Mcp(index)));
         lines.push(Line::from(spans));
         lines.push(Line::from(Span::styled(format!("    {}", server.state), Style::default().fg(kit::DIM))));
     }
@@ -625,10 +689,10 @@ fn mcp_lines(
         lines.extend(runtime::published_mcp_rows(&configured));
     }
     lines.push(Line::default());
-    lines
+    (lines, stops)
 }
 
-fn skills(width: usize, selected: usize, entries: &[Entry], offset: usize, live: bool) -> Vec<Line<'static>> {
+fn skills(width: usize, entries: &[Entry], live: bool) -> Section {
     let skill_entries = entries
         .iter()
         .enumerate()
@@ -647,19 +711,31 @@ fn skills(width: usize, selected: usize, entries: &[Entry], offset: usize, live:
     }
     lines.extend(runtime::invocations_block(live));
     lines.push(Line::default());
+    let mut stops = Vec::new();
     for (entry_index, entry) in skill_entries {
-        let mut spans = vec![Span::styled(format!("  {:<13}", entry.name), Style::default().fg(Color::Rgb(220, 220, 220)))];
-        if selected == offset + entry_index {
-            for span in &mut spans { span.style = span.style.bg(Color::Indexed(237)); }
-        }
-        lines.push(Line::from(spans));
+        stops.push((lines.len(), Stop::Entry(entry_index)));
+        lines.push(Line::from(Span::styled(format!("  {:<13}", entry.name), Style::default().fg(Color::Rgb(220, 220, 220)))));
     }
     lines.push(Line::default());
-    lines
+    (lines, stops)
 }
 
-fn detail(width: usize, selected: usize, entries: &[Entry]) -> Vec<Line<'static>> {
-    let Some(entry) = entries.get(selected) else {
+/// The Selected Detail of the cursor's stop: a lower-list skill shows its name, description and source, any other stop its
+/// entry. Empty when the stop names nothing.
+fn detail(width: usize, stop: Stop, snapshot: &ExtensionSnapshot, listed: &[(usize, super::skills::SkillEntry)]) -> Vec<Line<'static>> {
+    if let Stop::Listed(index) = stop {
+        let Some((_, skill)) = listed.get(index) else {
+            return Vec::new();
+        };
+        return vec![
+            section("Selected Detail", width, "skill"),
+            Line::default(),
+            Line::from(Span::styled(skill.name.clone(), Style::default().fg(kit::HEADER).add_modifier(Modifier::BOLD))),
+            Line::from(vec![Span::styled("Provides ", Style::default().fg(kit::DIM)), Span::raw(skill.description.clone())]),
+            Line::from(vec![Span::styled("Source   ", Style::default().fg(kit::DIM)), Span::raw(skill.source)]),
+        ];
+    }
+    let Some(entry) = stop_entry(stop, snapshot) else {
         return Vec::new();
     };
     let mut lines = vec![
@@ -690,223 +766,151 @@ fn detail(width: usize, selected: usize, entries: &[Entry]) -> Vec<Line<'static>
     lines
 }
 
-fn section_rows(width: usize, snapshot: &ExtensionSnapshot) -> usize {
-    if !snapshot.loaded {
-        return 3;
-    }
-    let entries = snapshot.entries.as_slice();
-    let plugin_entries = snapshot.plugins.as_slice();
-    let mcp_servers = snapshot.mcp.as_slice();
-    let selected = SELECTED
-        .with(Cell::get)
-        .min(entries.len().saturating_sub(1));
-    if width >= 100 {
-        let gap = 3;
-        let left_width = (width - gap) / 2;
-        let right_width = width - left_width - gap;
-        let left = [
-            plugins(left_width, selected, plugin_entries, 0, true),
-            harnesses(left_width, selected, entries),
-        ]
-        .concat();
-        let mut right = [
-            mcp_lines(
-                right_width,
-                selected,
-                mcp_servers,
-                entries.len().saturating_sub(mcp_servers.len()),
-                true,
-            ),
-            skills(right_width, selected, entries, 0, true),
-        ]
-        .concat();
-        if DETAIL.with(Cell::get) {
-            right.push(Line::default());
-            right.extend(detail(right_width, selected, entries));
-        }
-        2 + left.len().max(right.len())
-    } else {
-        let mut rows = 2
-            + plugins(width, selected, plugin_entries, 0, true).len()
-            + harnesses(width, selected, entries).len()
-            + mcp_lines(
-                width,
-                selected,
-                mcp_servers,
-                entries.len().saturating_sub(mcp_servers.len()),
-                true,
-            )
-            .len()
-            + skills(width, selected, entries, 0, true).len();
-        if DETAIL.with(Cell::get) {
-            rows += 1 + detail(width, selected, entries).len();
-        }
-        rows
+/// The entry a stop names, when it names one of the snapshot's entries (a lower-list row names a skill, not an entry).
+fn stop_entry(stop: Stop, snapshot: &ExtensionSnapshot) -> Option<&Entry> {
+    match stop {
+        Stop::Plugin(index) => snapshot.plugins.get(index),
+        Stop::Entry(index) => snapshot.entries.get(index),
+        Stop::Mcp(index) => snapshot.mcp.get(index),
+        Stop::Listed(_) => None,
     }
 }
-pub fn handle_key(key: KeyCode) -> bool {
-    handle_key_with_test_mode(key, false) || super::skills::handle_key(key)
+
+/// The Extensions tab's whole upper pane at `width` cells, with the cursor at `requested` (clamped). The Skills list is
+/// built from the same cache the Skills tab reads, filtered by the Skills filter.
+fn body(snapshot: &ExtensionSnapshot, width: usize, requested: usize) -> Body {
+    let entries = snapshot.entries.as_slice();
+    let wide = snapshot.loaded && width >= 100;
+    let gap = 3;
+    let left_width = width.saturating_sub(gap) / 2;
+    let right_width = width.saturating_sub(left_width + gap);
+    let mut left: Section = if !snapshot.loaded {
+        (vec![Line::from(Span::styled("Loading extensions…", Style::default().fg(kit::DIM)))], Vec::new())
+    } else if wide {
+        join([plugins(left_width, &snapshot.plugins, true), harnesses(left_width, entries)])
+    } else {
+        join([
+            plugins(width, &snapshot.plugins, true),
+            harnesses(width, entries),
+            mcp_lines(width, &snapshot.mcp, true),
+            skills(width, entries, true),
+        ])
+    };
+    let mut right: Section = if wide {
+        join([mcp_lines(right_width, &snapshot.mcp, true), skills(right_width, entries, true)])
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    let left_count = left.1.len();
+    let section_stops = left_count + right.1.len();
+    let mut list = super::skills::list(width);
+    let total = section_stops + list.rows.len();
+    let cursor = requested.min(total.saturating_sub(1));
+    let mut found = None;
+    if cursor < left_count {
+        found = highlight_stop(&mut left, cursor);
+    } else if cursor < section_stops {
+        found = highlight_stop(&mut right, cursor - left_count);
+    } else if let Some(line) = list.rows.get(cursor - section_stops).map(|&(line, _)| line) {
+        highlight(&mut list.lines[line]);
+        found = Some(Stop::Listed(cursor - section_stops));
+    }
+    if let Some(stop) = found && DETAIL.with(Cell::get) {
+        let detail_width = if wide { right_width } else { width };
+        let extra = detail(detail_width, stop, snapshot, &list.rows);
+        let target = if wide { &mut right } else { &mut left };
+        target.0.push(Line::default());
+        target.0.extend(extra);
+    }
+    let mut lines = vec![section("Extensions", width, "plugins · harnesses · MCP · skills"), Line::default()];
+    let base = lines.len();
+    let mut stops: Vec<(usize, Stop)> = left
+        .1
+        .iter()
+        .chain(&right.1)
+        .map(|&(line, stop)| (base + line, stop))
+        .collect();
+    if wide {
+        lines.extend(side_by_side(left.0, right.0, left_width, right_width));
+    } else {
+        lines.extend(left.0);
+    }
+    lines.push(Line::from(Span::styled("── Skills ──", Style::default().fg(kit::HEADER).add_modifier(Modifier::BOLD))));
+    let listed_at = lines.len();
+    stops.extend(list.rows.iter().enumerate().map(|(index, &(line, _))| (listed_at + line, Stop::Listed(index))));
+    lines.extend(list.lines);
+    Body { lines, stops, cursor }
+}
+
+/// The body the keys walk, laid out one column wide.
+fn cursor_body(snapshot: &ExtensionSnapshot) -> Body {
+    body(snapshot, ONE_COLUMN, SELECTED.with(Cell::get))
+}
+
+/// The body line of the cursor when the tab is painted `width` cells wide, two columns narrower when the last paint
+/// overflowed the panel (`overflowed`), as `render_scratch_scrolled` paints it then.
+pub(super) fn cursor_line(width: u16, overflowed: bool) -> Option<usize> {
+    let width = if overflowed { width.saturating_sub(2) } else { width };
+    let snapshot = cached_extensions();
+    let upper = body(&snapshot, usize::from(width), SELECTED.with(Cell::get));
+    upper.stops.get(upper.cursor).map(|&(line, _)| line)
+}
+
+pub fn handle_key(key: KeyCode, page: usize) -> bool {
+    // A key that opens or changes the cursor's row only brings back a row the wheel scrolled off screen, and stops there.
+    if matches!(key, KeyCode::Enter | KeyCode::Char(' ' | 'e')) && super::reveal_hidden_cursor() {
+        return true;
+    }
+    match key {
+        KeyCode::Char('j' | 'k') | KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown | KeyCode::Home | KeyCode::End => {
+            move_cursor(key, page)
+        }
+        KeyCode::Enter | KeyCode::Char(' ') => {
+            DETAIL.with(|detail| detail.set(!detail.get()));
+            true
+        }
+        KeyCode::Char('e') => {
+            let snapshot = cached_extensions();
+            toggle_selected_enabled(cursor_body(&snapshot).stop(), &snapshot);
+            true
+        }
+        _ => super::skills::handle_key(key),
+    }
+}
+
+/// Moves the cursor one stop, a page, or to either end. A move that leaves the cursor where it was returns false, so the
+/// page scroll takes the key.
+fn move_cursor(key: KeyCode, page: usize) -> bool {
+    let snapshot = cached_extensions();
+    let upper = cursor_body(&snapshot);
+    let last = upper.stops.len().saturating_sub(1);
+    let at = upper.cursor;
+    let next = match key {
+        KeyCode::Char('j') | KeyCode::Down => (at + 1).min(last),
+        KeyCode::Char('k') | KeyCode::Up => at.saturating_sub(1),
+        KeyCode::PageDown => at.saturating_add(page).min(last),
+        KeyCode::PageUp => at.saturating_sub(page),
+        KeyCode::Home => 0,
+        KeyCode::End => last,
+        _ => at,
+    };
+    SELECTED.with(|selected| selected.set(next));
+    next != at
 }
 
 pub fn render(frame: &mut Frame<'_>, area: Rect) {
-    let parts = Layout::vertical([Constraint::Percentage(60), Constraint::Percentage(40)]).split(area);
-    render_body(frame, parts[0]);
-    super::hooks::render(frame, parts[1], super::Pane::Embedded);
-}
-
-fn render_body(frame: &mut Frame<'_>, area: Rect) {
     let snapshot = cached_extensions();
-    let extension_height = section_rows(area.width as usize, &snapshot);
-    let first_height = extension_height.min(usize::from(area.height)) as u16;
-    render_extensions_section(frame, Rect::new(area.x, area.y, area.width, first_height));
-    let remaining = area.height.saturating_sub(first_height);
-    if remaining == 0 {
-        return;
-    }
-    Paragraph::new(Line::from(Span::styled(
-        "── Skills ──",
-        Style::default().fg(kit::HEADER).add_modifier(Modifier::BOLD),
-    )))
-    .render(
-        Rect::new(area.x, area.y + first_height, area.width, 1),
-        frame.buffer_mut(),
-    );
-    super::skills::render(
+    let upper = body(&snapshot, usize::from(area.width), SELECTED.with(Cell::get));
+    kit::paint_stacked(
         frame,
-        Rect::new(
-            area.x,
-            area.y + first_height + 1,
-            area.width,
-            remaining.saturating_sub(1),
-        ),
+        area,
+        |frame, area| frame.render_widget(Paragraph::new(upper.lines), area),
+        |frame, area| super::hooks::render(frame, area, super::Pane::Embedded),
     );
 }
-fn render_extensions_section(frame: &mut Frame<'_>, area: Rect) {
-    let snapshot = cached_extensions();
-    let entries = snapshot.entries.as_slice();
-    let plugin_entries = snapshot.plugins.as_slice();
-    let mcp_servers = snapshot.mcp.as_slice();
-    let width = area.width as usize;
-    let height = area.height as usize;
-    let selected = SELECTED
-        .with(Cell::get)
-        .min(entries.len().saturating_sub(1));
-    let show_detail = DETAIL.with(Cell::get);
-    let head = vec![
-        section("Extensions", width, "plugins · harnesses · MCP · skills"),
-        Line::default(),
-    ];
-    let mut lines = head;
-    if !snapshot.loaded {
-        lines.push(Line::from(Span::styled(
-            "Loading extensions…",
-            Style::default().fg(kit::DIM),
-        )));
-        Paragraph::new(lines).render(area, frame.buffer_mut());
-        return;
-    }
-    if width >= 100 {
-        let gap = 3usize;
-        let left_width = (width - gap) / 2;
-        let right_width = width - left_width - gap;
-        let left = [
-            plugins(left_width, selected, plugin_entries, 0, true),
-            harnesses(left_width, selected, entries),
-        ]
-        .concat();
-        let mut right = [
-            mcp_lines(
-                right_width,
-                selected,
-                mcp_servers,
-                entries.len().saturating_sub(mcp_servers.len()),
-                true,
-            ),
-            skills(right_width, selected, entries, 0, true),
-        ]
-        .concat();
-        if show_detail {
-            right.push(Line::default());
-            right.extend(detail(right_width, selected, entries));
-        }
-        let rows = height.saturating_sub(2).min(left.len().max(right.len()));
-        Paragraph::new(lines).render(
-            Rect {
-                x: area.x,
-                y: area.y,
-                width: area.width,
-                height: 2.min(area.height),
-            },
-            frame.buffer_mut(),
-        );
-        let chunks = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([
-                Constraint::Length(left_width as u16),
-                Constraint::Length(gap as u16),
-                Constraint::Min(0),
-            ])
-            .split(Rect {
-                x: area.x,
-                y: area.y + 2,
-                width: area.width,
-                height: rows as u16,
-            });
-        Paragraph::new(left).render(chunks[0], frame.buffer_mut());
-        Paragraph::new(
-            (0..rows)
-                .map(|_| {
-                    Line::from(vec![
-                        Span::raw(" "),
-                        Span::styled("│", Style::default().fg(kit::LINE)),
-                        Span::raw(" "),
-                    ])
-                })
-                .collect::<Vec<_>>(),
-        )
-        .render(chunks[1], frame.buffer_mut());
-        Paragraph::new(right).render(chunks[2], frame.buffer_mut());
-    } else {
-        lines.extend(plugins(width, selected, plugin_entries, 0, true));
-        lines.extend(harnesses(width, selected, entries));
-        lines.extend(mcp_lines(
-            width,
-            selected,
-            mcp_servers,
-            entries.len().saturating_sub(mcp_servers.len()),
-            true,
-        ));
-        lines.extend(skills(width, selected, entries, 0, true));
-        if show_detail {
-            lines.push(Line::default());
-            lines.extend(detail(width, selected, entries));
-        }
-        Paragraph::new(lines).render(area, frame.buffer_mut());
-    }
-}
 
-fn handle_key_with_test_mode(key: KeyCode, test_mode: bool) -> bool {
-    let len = entries(test_mode).len();
-    match key {
-        KeyCode::Char('j') | KeyCode::Down => {
-            SELECTED.with(|selected| selected.set((selected.get() + 1).min(len.saturating_sub(1))))
-        }
-        KeyCode::Char('k') | KeyCode::Up => {
-            SELECTED.with(|selected| selected.set(selected.get().saturating_sub(1)))
-        }
-        KeyCode::Enter | KeyCode::Char(' ') => DETAIL.with(|detail| detail.set(!detail.get())),
-        KeyCode::Char('e') => toggle_selected_enabled(test_mode, len),
-        _ => return false,
-    }
-    true
-}
-fn toggle_selected_enabled(test_mode: bool, len: usize) {
-    if test_mode || len == 0 {
-        return;
-    }
-    let entries = entries(false);
-    let selected = SELECTED.with(Cell::get).min(len - 1);
-    let Some(key) = entries.get(selected).and_then(entry_key) else {
+fn toggle_selected_enabled(stop: Option<Stop>, snapshot: &ExtensionSnapshot) {
+    let Some(key) = stop.and_then(|stop| stop_entry(stop, snapshot)).and_then(entry_key) else {
         return;
     };
     let prefs_path = crate::prefs::prefs_path_for_session(None);
@@ -930,4 +934,3 @@ fn entry_key(entry: &Entry) -> Option<String> {
         _ => None,
     }
 }
-

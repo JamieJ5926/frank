@@ -37,14 +37,14 @@ pub fn tab_index(name: &str) -> Option<usize> {
 /// Run tab `active` until `q` or Ctrl-C. Keys and the mouse wheel go to the same
 /// handlers the panel strip uses. The redesign adds a footer row and the `?` key page, which takes the keys and the
 /// wheel while it is open. A reply to an Inbox question goes to `answer` and an opened item's body is asked of
-/// `load`, as in `run_column`. `rows` gives
+/// `load`, as in `run_column`. `rows` takes the tab body's area and gives
 /// the lines a Rows-face tab paints, and the panel asks it on every frame because that call is also what picks up a
 /// `panel.design` change; a line list is painted only when such a tab is active, and under the designs these hosts
 /// map the only Rows-face tab is the Agents tab. `host_key` is offered the redesign Config tab's plain keys before `q`,
 /// `?` and the column, and says whether it took one; an open filter or edit there takes them all. `host_paste` takes
 /// a paste while a Config filter or edit is open, and only then is bracketed paste on: every other text field here
 /// reads a paste as typed keys.
-pub fn run(active: usize, wheel_rows: usize, answer: &dyn Fn(String, String), load: &dyn Fn(String), rows: &mut dyn FnMut(u16) -> Vec<ratatui::text::Line<'static>>, host_key: &mut dyn FnMut(KeyCode) -> bool, host_paste: &dyn Fn(&str)) -> anyhow::Result<()> {
+pub fn run(active: usize, wheel_rows: usize, answer: &dyn Fn(String, String), load: &dyn Fn(String), rows: &mut dyn FnMut(Rect) -> Vec<ratatui::text::Line<'static>>, host_key: &mut dyn FnMut(KeyCode) -> bool, host_paste: &dyn Fn(&str)) -> anyhow::Result<()> {
     tab_gate::set_visible(strip::builtin_label_at(active));
     // The reply box is open only on the shown tab, which it reads from the strip's active index.
     crate::show_index(active);
@@ -66,16 +66,18 @@ pub fn run(active: usize, wheel_rows: usize, answer: &dyn Fn(String, String), lo
         loop {
             terminal.draw(|frame| {
                 let area = frame.area();
+                // The redesign's last row is the key footer, so the tab gets the rows above it. The footer is read
+                // before `rows`, which needs the body the footer leaves: a design change `rows` picks up shows its
+                // footer on the next frame.
+                let footer = u16::from(crate::is_redesign() && area.height > 3);
+                let tab_area = Rect { height: area.height - footer, ..area };
                 // Asked every frame and before the face is chosen: this call is what re-reads `panel.design`
                 // and republishes the column's order, so the frame that sees another design draws its face.
-                let lines = rows(area.width);
+                let lines = rows(crate::panel_body_area(tab_area));
                 let is_redesign = crate::is_redesign();
                 if !is_redesign {
                     page = None;
                 }
-                // The redesign's last row is the key footer, so the tab gets the rows above it.
-                let footer = u16::from(is_redesign && area.height > 3);
-                let tab_area = Rect { height: area.height - footer, ..area };
                 // The column's own render, as `run_column` uses: the strip, the tab body and, in the classic design,
                 // the shared footer row on every non-Rows tab. A `Rows` tab paints nothing native here: its body is
                 // the host's lines, painted after the recolour.
@@ -355,7 +357,7 @@ fn reading_digit(digit: char, answer: &dyn Fn(String, String)) -> bool {
 /// `answer`, the caller's send to the daemon. `load` starts the caller's read of an opened item's whole body without waiting for it. `edit` runs the external editor on the
 /// lane view's draft while the loop has handed the terminal over. `host_paste` takes a paste while a Config filter or edit is
 /// open; `split_key` applies the host's configured Agents split and pane-focus actions, on the Agents and Home tabs, before either pane handles the key.
-pub fn run_column(wheel_rows: usize, answer: &dyn Fn(String, String), load: &dyn Fn(String), edit: &dyn Fn(&str) -> Result<String, String>, rows: &mut dyn FnMut(u16) -> Vec<ratatui::text::Line<'static>>, host_key: &mut dyn FnMut(KeyCode) -> bool, host_paste: &dyn Fn(&str), split_key: &mut dyn FnMut(&KeyEvent) -> bool) -> anyhow::Result<()> {
+pub fn run_column(wheel_rows: usize, answer: &dyn Fn(String, String), load: &dyn Fn(String), edit: &dyn Fn(&str) -> Result<String, String>, rows: &mut dyn FnMut(Rect) -> Vec<ratatui::text::Line<'static>>, host_key: &mut dyn FnMut(KeyCode) -> bool, host_paste: &dyn Fn(&str), split_key: &mut dyn FnMut(&KeyEvent) -> bool) -> anyhow::Result<()> {
     tabs::irc::set_standalone();
     lane_detail::set_standalone();
     let mut stdout = io::stdout();
@@ -378,7 +380,7 @@ pub fn run_column(wheel_rows: usize, answer: &dyn Fn(String, String), load: &dyn
                 }
                 // Asked every frame and before the face is chosen: this call is what re-reads `panel.design`
                 // and republishes the column's order, so the frame that sees another design draws its face.
-                let lines = rows(area.width);
+                let lines = rows(crate::panel_body_area(area));
                 let rows_area = crate::ui::column::render_live(frame, area, crate::active());
                 crate::recolour(frame.buffer_mut(), area);
                 if let Some(body) = rows_area {
@@ -394,7 +396,7 @@ pub fn run_column(wheel_rows: usize, answer: &dyn Fn(String, String), load: &dyn
             // Asked before the event is routed, not only in the draw: an edit made since the last frame
             // republishes the column here, so a key the typist sends for the face on screen cannot land in
             // a lane detail a rows face has just covered.
-            let _ = rows(area.width);
+            let _ = rows(crate::panel_body_area(area));
             if strip::face_at(crate::active()) == Some(strip::ColumnFace::Rows) {
                 lane_detail::close();
             }
@@ -438,7 +440,7 @@ pub fn run_column(wheel_rows: usize, answer: &dyn Fn(String, String), load: &dyn
                             }
                         }
                     }
-                    KeyCode::Enter if matches!(strip::builtin_id_at(crate::active()), Some("inbox" | "home" | "irc")) => {
+                    KeyCode::Enter if matches!(strip::builtin_id_at(crate::active()), Some("inbox" | "home" | "irc" | "extensions")) => {
                         tabs::handle_key(crate::active(), KeyCode::Enter);
                     }
                     KeyCode::Char('s')

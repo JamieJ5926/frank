@@ -184,6 +184,9 @@ const START_SCRATCH_ROWS: u16 = 400;
 thread_local! {
     /// The last scratch terminal of `START_SCRATCH_ROWS` rows, kept so that a redraw allocates no cells.
     static SCRATCH: std::cell::Cell<Option<ScratchTerminal>> = const { std::cell::Cell::new(None) };
+    /// Set by `paint_stacked` when the lower pane got under half the area: it may have been cut short without
+    /// reaching the last row, so the scratch grows.
+    static SCRATCH_SHORT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Paint into `terminal`, made `width` columns wide and blank; return the painted row count.
@@ -199,13 +202,14 @@ fn measure_scratch(
         terminal.backend_mut().resize(width, rows);
         // Blanks the screen and the buffer the next draw is compared with, as a new terminal has them.
         let Ok(()) = terminal.clear();
+        SCRATCH_SHORT.set(false);
         terminal.draw(|scratch_frame| paint(scratch_frame, scratch_frame.area())).expect("paint scratch panel");
         let buffer = terminal.backend().buffer();
         let measured = (0..rows)
             .rev()
             .find(|&y| (0..width).any(|x| !buffer[(x, y)].symbol().trim().is_empty()))
             .map_or(0, |y| y as usize + 1);
-        if measured < rows as usize || rows == MAX_SCRATCH_ROWS {
+        if (measured < rows as usize && !SCRATCH_SHORT.get()) || rows == MAX_SCRATCH_ROWS {
             return measured;
         }
         rows = (rows * 4).min(MAX_SCRATCH_ROWS);
@@ -277,5 +281,28 @@ pub fn render_scratch_scrolled(
         SCRATCH.set(Some(terminal));
     }
     (total, viewport as u16)
+}
+
+/// Paints `upper` into `area`, then `lower` in the rows under the last row `upper` drew, with one blank row between. The
+/// area is cleared first, so only what `upper` draws counts; `upper` may draw any height, so nothing here needs it fixed.
+pub fn paint_stacked(
+    frame: &mut ratatui::Frame<'_>,
+    area: ratatui::layout::Rect,
+    upper: impl FnOnce(&mut ratatui::Frame<'_>, ratatui::layout::Rect),
+    lower: impl FnOnce(&mut ratatui::Frame<'_>, ratatui::layout::Rect),
+) {
+    frame.render_widget(ratatui::widgets::Clear, area);
+    upper(frame, area);
+    let buffer = frame.buffer_mut();
+    let drawn = (area.y..area.bottom())
+        .rev()
+        .find(|&y| (area.x..area.right()).any(|x| !buffer[(x, y)].symbol().trim().is_empty()))
+        .map_or(0, |y| y - area.y + 1);
+    let top = area.y.saturating_add(drawn).saturating_add(1).min(area.bottom());
+    let room = area.bottom() - top;
+    if room < area.height / 2 {
+        SCRATCH_SHORT.set(true);
+    }
+    lower(frame, ratatui::layout::Rect::new(area.x, top, area.width, room));
 }
 

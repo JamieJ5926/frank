@@ -1066,7 +1066,8 @@ impl ChatState {
     /// tab's rows from `document`. The painter clamps the column width. The caller passes the
     /// Agents-tab strip text, read from the sidebar, and it shows only in strip mode. `theme_path`
     /// is the theme file the loaded look came from, for the Theme tab's path line, and `theme_name`
-    /// the loaded theme's name, for its header.
+    /// the loaded theme's name, for its header. `body_height` takes the view once it is built, may set
+    /// its chat rows (the stacked dock's height reads them), and returns the tab body's height in rows.
     pub fn sidebar_view(
         &mut self,
         document: &PanelState,
@@ -1078,6 +1079,7 @@ impl ChatState {
         text_width: u16,
         theme_path: Option<&Path>,
         theme_name: Option<&str>,
+        body_height: impl FnOnce(&mut PanelView) -> u16,
     ) -> PanelView {
         let panel = &look.panel;
         let strip = self.sidebar.mode == PanelMode::Strip;
@@ -1170,6 +1172,7 @@ impl ChatState {
             mail: document.mail.as_ref().map(hud_mail),
             hud_agents: hud_agents(document, &hud, hud_selected, limits.waiting_view),
         };
+        let height = body_height(&mut view);
         // The width the panel body is laid out in, from the function that also clips the rows it draws.
         let width = frank_tui_chat::chat::panel::body_width(screen, &view, footer, text_width);
         let source = TabSource {
@@ -1191,6 +1194,7 @@ impl ChatState {
             agent_rows: limits.agent_rows,
             views: &self.sidebar.views,
             width,
+            height,
             chat: look,
             theme_path,
             theme_name,

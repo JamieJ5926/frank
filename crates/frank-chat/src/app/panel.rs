@@ -2137,6 +2137,12 @@ impl super::Ui<'_> {
         // (its bar and the blank before it) while the transcript overflows. A non-wrapping
         // float card is laid out inside that width, so the rows are too.
         let text_width = size.width.saturating_sub(if self.state.scroll.overflows() { 2 } else { 0 });
+        // The rows a chat stacked under a docked panel needs, read before the sidebar is borrowed mutably.
+        let docked_rows =
+            (self.state.sidebar.mode == PanelMode::Docked).then(|| self.chat_rows(screen));
+        // Likewise the rows a popup card leaves under it, which shorten the card's body.
+        let popup_rows =
+            (self.state.sidebar.mode == PanelMode::Popup).then(|| self.popup_reserve(screen, None));
         self.state
             .sidebar
             .mode
@@ -2161,15 +2167,30 @@ impl super::Ui<'_> {
                     text_width,
                     theme_path.as_deref(),
                     (!self.prefs.no_themes).then_some(self.prefs.theme.as_str()),
+                    |view| {
+                        // A side-by-side dock never reads the rows.
+                        if let Some(rows) = docked_rows
+                            && is_stacked(screen.width, view)
+                        {
+                            view.chat_rows = rows;
+                        }
+                        if let Some(rows) = popup_rows {
+                            view.chat_rows = rows;
+                        }
+                        panel_area(screen, view, footer).map_or_else(
+                            || {
+                                u16::try_from(self.look.panel.theme.panel_todo_card_max_rows)
+                                    .unwrap_or(u16::MAX)
+                            },
+                            |area| frank_sidebar::panel_body_area(area).height,
+                        )
+                    },
                 );
                 view.reading_view = frank_sidebar::inbox_reading_view();
                 view
             })
             .map(|mut view| {
-                // A side-by-side dock never reads the rows.
-                if view.mode == PanelMode::Docked && is_stacked(screen.width, &view) {
-                    view.chat_rows = self.chat_rows(screen);
-                } else if view.mode == PanelMode::Popup {
+                if view.mode == PanelMode::Popup {
                     view.chat_rows = self.popup_reserve(screen, Some(&view));
                     let footer = !self.look.footer.segments.is_empty();
                     // A card with no row of tab content is not drawn: reserving the whole screen leaves it no rows.
@@ -2532,8 +2553,9 @@ impl super::Ui<'_> {
 
     /// The row keys with no painted column. On the HUD's Inbox tab they move its cursor one listed item, two
     /// body rows, the answerable items and then the reports; the digit keys answer the answerable item at the
-    /// cursor, or on a report the last answerable one, whose options the card still paints. On any other tab
-    /// they scroll one row.
+    /// cursor, or on a report the last answerable one, whose options the card still paints. On the classic
+    /// Extensions tab they move its cursor one entry and scroll the card to it. On any other tab they scroll
+    /// one row.
     fn step_hud_row(&mut self, delta: isize) {
         let tabs = &self.limits.hud_tabs;
         if self.state.panel_shows(PanelTab::Inbox.id(), tabs) {
@@ -2549,6 +2571,20 @@ impl super::Ui<'_> {
                 .saturating_add_signed(delta)
                 .min(last);
             self.state.sidebar.jump_row(item * 2, tabs);
+        } else if self.state.sidebar.design == PanelDesign::Classic
+            && self.state.panel_shows(PanelTab::Extensions.id(), tabs)
+        {
+            // The redesign Config page also answers `panel_shows` for Extensions, and it has no such cursor.
+            if let Some(row) = self.document.as_ref().and_then(|document| {
+                frank_panel::tabs::extensions::step_cursor(
+                    document,
+                    &self.look.panel,
+                    &self.state.sidebar.views.extensions,
+                    delta,
+                )
+            }) {
+                self.state.sidebar.jump_row(row, tabs);
+            }
         } else {
             self.state.sidebar.nudge_row(delta, tabs);
         }

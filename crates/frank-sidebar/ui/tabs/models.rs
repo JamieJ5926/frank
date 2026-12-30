@@ -2,7 +2,7 @@ use std::sync::{LazyLock, Mutex};
 
 use crossterm::event::KeyCode;
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
@@ -170,9 +170,7 @@ fn rates() -> &'static crate::rates::RateTable {
 }
 
 pub fn render(frame: &mut Frame<'_>, area: Rect) {
-    let parts = Layout::vertical([Constraint::Percentage(60), Constraint::Percentage(40)]).split(area);
-    render_body(frame, parts[0]);
-    super::providers::render(frame, parts[1], super::Pane::Embedded);
+    kit::paint_stacked(frame, area, render_body, |frame, area| super::providers::render(frame, area, super::Pane::Embedded));
 }
 
 /// Switches the Roles view on once, the first time either Roles surface draws.

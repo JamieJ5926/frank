@@ -75,6 +75,8 @@ thread_local! {
     static SESSIONS_FOLLOWED: Cell<Option<(usize, u16)>> = const { Cell::new(None) };
     /// The classic Roles cursor's line and the body height at its last paint.
     static ROLES_FOLLOWED: Cell<Option<(usize, u16)>> = const { Cell::new(None) };
+    /// The classic Extensions cursor's line and the body height at its last paint.
+    static EXTENSIONS_FOLLOWED: Cell<Option<(usize, u16)>> = const { Cell::new(None) };
     /// The tab whose cursor the last paint placed, and that cursor's body line.
     static CURSOR_LINE: Cell<Option<(SlotKey, usize)>> = const { Cell::new(None) };
 }
@@ -391,6 +393,13 @@ fn selected_row(active: usize, area: Rect) -> Option<usize> {
             note_cursor_line(line);
             follow_cursor(&SESSIONS_FOLLOWED, line, height)
         }
+        Some("extensions") => {
+            // The last paint decides whether the panel scrolled, and then the body is painted two columns narrower.
+            let overflowed = scroll_position(slot_key(active)).is_some_and(|(total, viewport)| total > usize::from(viewport));
+            let line = extensions::cursor_line(area.width, overflowed)?;
+            note_cursor_line(line);
+            follow_cursor(&EXTENSIONS_FOLLOWED, line, height)
+        }
         Some("models") => roles_follow_line(area.width, height),
         Some("todos") => todos::follow_line(height),
         Some("settings") => settings::follow_line(height),
@@ -452,13 +461,6 @@ fn redesign_usage(active: usize) -> bool {
 pub fn handle_key(active: usize, key: KeyCode) -> bool {
     // An extension tab titled like a built-in must not take that body.
     let builtin = super::strip::native_id_at(active).unwrap_or("");
-    // Extensions yields panel-navigation keys before its list handler.
-    if builtin == "extensions"
-        && matches!(key, KeyCode::PageUp | KeyCode::PageDown | KeyCode::Home | KeyCode::End)
-        && let Some((total, viewport)) = scroll_position(slot_key(active))
-            && with_scroll(slot_key(active), |state| state.apply_key(key, total, viewport as usize)) {
-                return true;
-            }
     let roles_mode = models_roles_view::roles_mode().load(Ordering::Relaxed);
     let consumed = match builtin {
         "agents" => agents::handle_key(key),
@@ -472,7 +474,7 @@ pub fn handle_key(active: usize, key: KeyCode) -> bool {
             && roles_list_shown()
             && models_roles_view::edit_state().field != "Fallbacks" => page_roles(key, page_rows(active)),
         "models" => models::handle_key(key),
-        "extensions" => extensions::handle_key(key),
+        "extensions" => extensions::handle_key(key, page_rows(active)),
         "providers" => providers::handle_key(key),
         "settings" => settings::handle_key(key, page_rows(active)),
         "proxy" => proxy::handle_key(key),
@@ -513,6 +515,7 @@ pub fn handle_key(active: usize, key: KeyCode) -> bool {
         match builtin {
             "sessions" => SESSIONS_FOLLOWED.set(None),
             "models" => ROLES_FOLLOWED.set(None),
+            "extensions" => EXTENSIONS_FOLLOWED.set(None),
             _ => {}
         }
     }

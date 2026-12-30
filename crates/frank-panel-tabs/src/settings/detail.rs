@@ -8,18 +8,19 @@ use frank_panel_wire::SettingView;
 use ratatui::style::{Color, Style};
 use ratatui::text::Line;
 
-/// The rows the description takes, whatever its length: the key list starts on the same line for
-/// every selected key, so moving the cursor never shifts the list under it.
-const DOC_ROWS: usize = 4;
+/// The most rows the description takes. Its rows come from the body's height, and every key gets the same
+/// count, so the key list starts on the same line for every selected key and moving the cursor never shifts it.
+const DOC_MAX_ROWS: usize = 8;
 
 /// The detail block for `view`, or the no-match line when the filter leaves no key. While `editing`
 /// is `Some`, the value row shows the open edit's value instead of the saved one. The description
-/// wraps to `width`.
+/// wraps to `width` and takes its rows from `height`.
 pub fn lines(
     look: &PanelLook,
     view: Option<&SettingView>,
     editing: Option<String>,
     width: usize,
+    height: u16,
 ) -> Vec<Line<'static>> {
     let Some(view) = view else {
         return vec![Line::styled(
@@ -44,7 +45,12 @@ pub fn lines(
         ),
         super::panel_row(look, "applies", applies(view.applies.as_deref())),
     ];
-    out.extend(doc_rows(look, view.doc.as_deref().unwrap_or_default(), width));
+    out.extend(doc_rows(
+        look,
+        view.doc.as_deref().unwrap_or_default(),
+        width,
+        height,
+    ));
     out
 }
 
@@ -59,18 +65,19 @@ fn applies(word: Option<&str>) -> &str {
     }
 }
 
-/// `doc` wrapped to `width` in exactly [`DOC_ROWS`] rows: a longer one ends in `…`, a shorter one is
-/// padded with blank rows.
-fn doc_rows(look: &PanelLook, doc: &str, width: usize) -> Vec<Line<'static>> {
+/// `doc` wrapped to `width` in a sixth of `height` rows, at least one and at most [`DOC_MAX_ROWS`]: a longer
+/// one ends in `…`, a shorter one is padded with blank rows.
+fn doc_rows(look: &PanelLook, doc: &str, width: usize, height: u16) -> Vec<Line<'static>> {
+    let count = usize::from(height / 6).clamp(1, DOC_MAX_ROWS);
     let width = width.max(1);
     let mut rows = wrap_text_with_ansi(doc, width);
-    if rows.len() > DOC_ROWS {
-        rows.truncate(DOC_ROWS);
+    if rows.len() > count {
+        rows.truncate(count);
         if let Some(last) = rows.last_mut() {
             *last = truncate_plain(&format!("{last}…"), width, "…");
         }
     }
-    rows.resize(DOC_ROWS, String::new());
+    rows.resize(count, String::new());
     let style = Style::default().fg(Color::Indexed(look.theme.panel_body));
     rows.into_iter()
         .map(|row| Line::styled(row, style))

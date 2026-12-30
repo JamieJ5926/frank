@@ -37,6 +37,7 @@ fn rows(source: &TabSource<'_>) -> Vec<Line<'static>> {
         look,
         views,
         width,
+        height,
         ..
     } = *source;
     let view = &views.settings;
@@ -58,6 +59,7 @@ fn rows(source: &TabSource<'_>) -> Vec<Line<'static>> {
         matching.get(selected).copied(),
         editing.and_then(|editing| editing.shown(look)),
         usize::from(width),
+        height,
     ));
     out.push(Line::raw(""));
     let edit = editing.map(|editing| editing.lines(look, usize::from(width)));

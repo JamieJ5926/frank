@@ -1,12 +1,8 @@
-use std::cell::Cell;
 use std::sync::{LazyLock, Mutex};
 
 use crossterm::event::KeyCode;
-use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
-use ratatui::Frame;
 
 use crate::ui::kit;
 
@@ -64,7 +60,6 @@ static SKILLS_CACHE: LazyLock<Mutex<Skills>> = LazyLock::new(|| {
     })
 });
 thread_local! {
-    static SELECTED: Cell<usize> = const { Cell::new(0) };
     static FILTER: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
 }
 
@@ -90,10 +85,17 @@ pub fn publish_inventory(inventory: SkillInventory) {
     }
 }
 
-pub fn render(frame: &mut Frame<'_>, area: Rect) {
+/// The Skills list the Extensions tab draws under its own sections: the header, the filter and the counts, then one row
+/// per skill the filter keeps. `rows` names each row's line in `lines` and the skill it shows.
+pub struct List {
+    pub lines: Vec<Line<'static>>,
+    pub rows: Vec<(usize, SkillEntry)>,
+}
+
+pub fn list(width: usize) -> List {
     let skills = cached_skills();
     let filter = FILTER.with(|filter| filter.borrow().to_lowercase());
-    let visible: Vec<_> = skills
+    let visible: Vec<&SkillEntry> = skills
         .entries
         .iter()
         .filter(|skill| {
@@ -106,14 +108,6 @@ pub fn render(frame: &mut Frame<'_>, area: Rect) {
     let home = skills.entries.len() - project;
     let installed_count = skills.entries.iter().filter(|s| s.installed).count();
     let available_count = skills.entries.len() - installed_count;
-    let mut selected = SELECTED.with(Cell::get);
-    if !visible.is_empty() {
-        selected = selected.min(visible.len() - 1);
-        SELECTED.with(|cell| cell.set(selected));
-    } else {
-        selected = 0;
-    }
-    let width = area.width as usize;
     let filter_text = if filter.is_empty() {
         "filter".to_string()
     } else {
@@ -143,7 +137,8 @@ pub fn render(frame: &mut Frame<'_>, area: Rect) {
             Style::default().fg(kit::DIM),
         )));
     }
-    for (index, skill) in visible.iter().enumerate() {
+    let mut rows = Vec::with_capacity(visible.len());
+    for skill in visible {
         let state = if skill.installed { "[installed]" } else { "[available]" };
         let source = format!("[{}]", skill.source);
         let prefix = format!("{} {state} {source} ", skill.name);
@@ -156,7 +151,8 @@ pub fn render(frame: &mut Frame<'_>, area: Rect) {
         } else {
             Style::default().fg(kit::DIM)
         };
-        let mut line = Line::from(vec![
+        rows.push((lines.len(), skill.clone()));
+        lines.push(Line::from(vec![
             kit::state_dot(if skill.installed { "done" } else { "queue" }),
             Span::raw(" "),
             Span::styled(
@@ -166,13 +162,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect) {
             Span::styled(format!(" {state} "), tag_style),
             Span::styled(format!("{source} "), Style::default().fg(kit::DIM)),
             Span::styled(description, Style::default().fg(kit::DIM)),
-        ]);
-        if index == selected {
-            for span in &mut line.spans {
-                span.style = span.style.bg(Color::Indexed(237));
-            }
-        }
-        lines.push(line);
+        ]));
     }
     // The missing flags only say the loaded catalog contributed no
     // entries of that source; they cannot distinguish an unscanned root
@@ -199,9 +189,10 @@ pub fn render(frame: &mut Frame<'_>, area: Rect) {
             Style::default().fg(kit::DIM),
         )));
     }
-    frame.render_widget(Paragraph::new(lines), area);
+    List { lines, rows }
 }
 
+/// The filter keys. The cursor keys belong to the Extensions tab, which owns the one cursor over these rows.
 pub fn handle_key(key: KeyCode) -> bool {
     match key {
         KeyCode::Char('/') => FILTER.with(|filter| filter.borrow_mut().clear()),
@@ -209,12 +200,6 @@ pub fn handle_key(key: KeyCode) -> bool {
             filter.borrow_mut().pop();
         }),
         KeyCode::Esc => FILTER.with(|filter| filter.borrow_mut().clear()),
-        KeyCode::Char('j') | KeyCode::Down => {
-            SELECTED.with(|selected| selected.set(selected.get().saturating_add(1)))
-        }
-        KeyCode::Char('k') | KeyCode::Up => {
-            SELECTED.with(|selected| selected.set(selected.get().saturating_sub(1)))
-        }
         KeyCode::Char(c) if !c.is_control() => FILTER.with(|filter| filter.borrow_mut().push(c)),
         _ => return false,
     }
