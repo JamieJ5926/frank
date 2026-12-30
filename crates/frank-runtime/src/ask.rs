@@ -379,6 +379,19 @@ pub fn finish_plan_round(ask: &mut AskRecord, reply: Option<&str>, worked: bool,
     ask.updated_ms = now_ms;
 }
 
+/// Replaces the hand-off of the plan round whose prompt is still the newest with the valid block
+/// a later turn wrote, without counting the round again: the newest valid block among the turns
+/// after a plan round's prompt is that round's hand-off. No block, or no valid block, changes nothing.
+pub fn replace_plan_handoff(ask: &mut AskRecord, reply: &str, now_ms: i64) {
+    let Ok(handoff) = parse_handoff(reply) else {
+        return;
+    };
+    let mut goal = goal_of(&ask.goal, 0, ASK_IDLE_ROUNDS);
+    goal.handoff = Some(handoff);
+    ask.goal = goal.entry_record(None);
+    ask.updated_ms = now_ms;
+}
+
 /// What the turn of a typed message left behind, read from its own artifacts.
 pub struct TypedTurn<'a> {
     /// The turn's last assistant text.

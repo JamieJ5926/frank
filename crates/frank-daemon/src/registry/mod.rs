@@ -533,6 +533,8 @@ impl Registry {
                 offline: hold.opened_offline(),
                 updated_ms: now_ms(),
                 cut_turn: current.cut_turn,
+                cut_ask: current.cut_ask,
+                cut_reply: current.cut_reply.clone(),
                 children_owed: current.children_owed,
                 queued_steers,
                 queued_steer_images,

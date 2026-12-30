@@ -65,6 +65,8 @@ The first round prompt after the chat is loaded (a daemon restart included) or a
 
 While work runs, no round starts by itself after a round ends: the next one starts at the first of a job result, a message from you, or a change to the list or running work. A round's json block may carry `wait_minutes`: `0` says a free item can be worked now, so the plan goes on as if nothing ran; a larger number is the time a next step waits on, and a round starts when it arrives, also when nothing runs. The 15-minute standstill round below still runs.
 
+A plan round ends exactly once with its own hand-off, whatever came in between: a daemon handover in the middle of the round's turn (the new daemon continues that turn as the same round), a typed message during or right after the round, or a turn a background notice starts. Where several turns end with a valid handoff block after one plan round's prompt, the newest block is that round's hand-off and the round is counted once; a later block replaces an earlier one. A round whose turns end with no block still counts as ended without a valid hand-off, and its hand-off says so.
+
 The daemon checks the plan on each short idle tick and when a turn ends, and an agent or job that ends counts as a change. After three rounds in a row that change neither the list nor the running work, the plan rests until one of them changes. This holds even if the rounds used tools such as reading the list.
 
 The 15-minute clock resets whenever the list or the running work changes. After 15 minutes without a change, one round names the stalled work and asks the chat to stop it, fix it or mark its items as waiting for you. This happens once per standstill.

@@ -73,6 +73,11 @@ pub struct PlanRecord {
     /// The mark when the last plan round started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub round_mark: Option<String>,
+    /// The round number whose prompt is the newest plan prompt issued. Every turn that ends after
+    /// that prompt belongs to this round: the newest valid hand-off block among them is its
+    /// hand-off, and the round is counted once. Cleared when the round is refused or stopped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_round: Option<u32>,
     /// The last plan round ran a tool: there is a new result since it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub last_worked: bool,

@@ -783,6 +783,8 @@ impl Registry {
             offline: chat.opened_offline(),
             updated_ms: now_ms(),
             cut_turn: false,
+            cut_ask: false,
+            cut_reply: None,
             children_owed: false,
             queued_steers: Vec::new(),
             queued_steer_images: Vec::new(),

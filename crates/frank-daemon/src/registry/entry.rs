@@ -359,6 +359,8 @@ pub struct SessionEntry {
     /// Whether the turn ran an ask round that was cut for a typed message queued on the chat: the
     /// turn answers that message before it ends, and the round resumes only after.
     continue_after_round: Cell<bool>,
+    /// The newest valid hand-off block the running turn wrote, kept for a handover cut to carry.
+    round_reply: RefCell<Option<String>>,
     /// One sender per attached connection, under the id `subscribe` returned.
     subscribers: RefCell<Vec<Subscriber>>,
     next_subscriber: Cell<u64>,
@@ -431,6 +433,7 @@ impl SessionEntry {
             user_stopped: Cell::new(false),
             ask_round: Cell::new(false),
             continue_after_round: Cell::new(false),
+            round_reply: RefCell::new(None),
             subscribers: RefCell::new(Vec::new()),
             next_subscriber: Cell::new(0),
             turns: Cell::new(0),
@@ -1512,6 +1515,7 @@ impl SessionEntry {
         self.queued_at_ms.set(0);
         self.ask_round.set(false);
         self.continue_after_round.set(false);
+        *self.round_reply.borrow_mut() = None;
         *self.cancel.borrow_mut() = None;
         *self.turn.borrow_mut() = None;
         self.pending_steers.borrow_mut().clear();
@@ -1827,7 +1831,37 @@ impl SessionEntry {
 
     /// Mark or clear the handover's cut-turn flag in the descriptor. The caller persists it.
     pub(crate) fn mark_cut_turn(&self, cut: bool) {
-        self.descriptor.borrow_mut().cut_turn = cut;
+        let mut d = self.descriptor.borrow_mut();
+        d.cut_turn = cut;
+        if !cut {
+            d.cut_ask = false;
+            d.cut_reply = None;
+        }
+    }
+
+    /// Record whether the cut turn was an ask round's own turn.
+    pub(crate) fn mark_cut_ask(&self, ask: bool) {
+        self.descriptor.borrow_mut().cut_ask = ask;
+    }
+
+    /// Keep the newest valid hand-off block the cut round wrote before the handover.
+    pub(crate) fn mark_cut_reply(&self, reply: Option<String>) {
+        self.descriptor.borrow_mut().cut_reply = reply;
+    }
+
+    /// Take the hand-off block a resumed round kept across the handover.
+    pub fn take_cut_reply(&self) -> Option<String> {
+        self.descriptor.borrow_mut().cut_reply.take()
+    }
+
+    /// Note the newest valid hand-off block the running turn wrote, for a handover cut to keep.
+    pub fn set_round_reply(&self, reply: &str) {
+        *self.round_reply.borrow_mut() = Some(reply.to_owned());
+    }
+
+    /// The newest valid hand-off block the running turn wrote.
+    pub fn round_reply(&self) -> Option<String> {
+        self.round_reply.borrow().clone()
     }
 
     /// Mark or clear the handover's children-owed flag in the descriptor. The caller persists it.

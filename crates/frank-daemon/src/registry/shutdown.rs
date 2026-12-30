@@ -270,7 +270,10 @@ pub(super) fn hand_over(registry: &Registry) -> Handed {
         }
         turns += usize::from(cut);
         if cut {
+            let ask = entry.is_ask_round();
             entry.mark_cut_turn(true);
+            entry.mark_cut_ask(ask);
+            entry.mark_cut_reply(ask.then(|| entry.round_reply()).flatten());
         }
         if owing {
             entry.mark_children_owed(true);
@@ -545,6 +548,8 @@ impl Registry {
         let entry = Rc::clone(&slot.entry);
         let id = entry.id().to_owned();
         let adopted = self.adopt(&entry, None, None, None, None, false, &[]).await;
+        let cut_ask = entry.descriptor().cut_ask;
+        let cut_reply = entry.descriptor().cut_reply.clone();
         let keep = cut_mark_after_adopt(entry.descriptor().cut_turn, adopted.is_ok());
         let chat = match adopted {
             Ok(chat) => chat,
@@ -616,7 +621,13 @@ impl Registry {
             }));
         }
         slot.handed_over = true;
-        self.start(&entry, Input::Resume { messages, waits });
+        // Only an ask round's own turn resumes as that round: a typed continuation the handover
+        // cut settles the round and its typed asks at its own end.
+        if cut_ask {
+            entry.mark_cut_reply(cut_reply);
+        }
+        let ask = if cut_ask { Self::open_plan_round_ask(&chat) } else { None };
+        self.start(&entry, Input::Resume { messages, waits, ask });
         // Marked now, before the turn's first poll could let drain_completions deliver them again. A
         // restart before the turn saves the results finds them reported and answers a bash call with no
         // job held `bashUnrecorded`, and each other call `aborted`.

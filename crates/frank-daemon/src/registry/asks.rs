@@ -23,7 +23,7 @@ use frank_lanes::inbox::shared;
 use frank_runtime::ask::{
     ASK_FAILED_LIMIT, ASK_IDLE_ROUNDS, AskOutcome, TypedTurn, ask_id, finish_ask_round,
     finish_plan_round, finish_steer_turn, finish_typed_turn, holds_text, new_ask, new_plan_ask, one_line,
-    repeat_target, round_line, same_text, start_ask_round, start_plan_round,
+    repeat_target, replace_plan_handoff, round_line, same_text, start_ask_round, start_plan_round,
 };
 use frank_runtime::goal::parse_handoff;
 use frank_runtime::plan::{PLAN_STALL_MS, PlanState, PlanWork, round_block};
@@ -139,6 +139,11 @@ impl Registry {
                 ask.phase = AskPhase::Paused;
                 ask.note = Some(PLAN_STOPPED.into());
                 ask.rest_until_ms = None;
+                if let Some(p) = ask.plan.as_mut() {
+                    p.stalled = false;
+                    p.spawned = false;
+                    p.open_round = None;
+                }
                 control = true;
             } else if go && ask.phase == AskPhase::Paused {
                 ask.phase = AskPhase::Open;
@@ -395,9 +400,19 @@ impl Registry {
             .collect()
     }
 
-    /// Rolls back the plan-round latch of `ask_id` when admission refuses its turn before it runs, or
-    /// when something other than the user cuts the round short.
+    /// Rolls back the plan-round latch of `ask_id` when admission refuses its turn before it runs:
+    /// the round never ran, so its open round is cleared with it and the next tick starts it again.
     pub(super) fn refuse_round(&self, entry: &Rc<SessionEntry>, ask_id: &str) {
+        self.rollback_round(entry, ask_id, true);
+    }
+
+    /// Rolls back the plan-round latch of `ask_id` when a typed message cuts its turn short, leaving
+    /// the round open and uncounted: the rest of that turn settles it.
+    fn cut_round(&self, entry: &Rc<SessionEntry>, ask_id: &str) {
+        self.rollback_round(entry, ask_id, false);
+    }
+
+    fn rollback_round(&self, entry: &Rc<SessionEntry>, ask_id: &str, close: bool) {
         let Some(chat) = entry.chat() else {
             return;
         };
@@ -412,7 +427,27 @@ impl Registry {
         p.last_worked = false;
         p.stalled = false;
         p.spawned = false;
+        if close {
+            p.open_round = None;
+        }
         self.save_ask(entry, &chat, ask);
+    }
+
+    /// The live plan ask whose round prompt was issued and not yet settled: the round a turn the
+    /// handover cut was running.
+    pub(super) fn open_plan_round_ask(chat: &Chat) -> Option<String> {
+        chat.asks()
+            .asks
+            .into_iter()
+            .find(|ask| {
+                ask.phase == AskPhase::Open
+                    && ask
+                        .plan
+                        .as_ref()
+                        .and_then(|p| p.open_round)
+                        .is_some_and(|round| round > ask.goal.round)
+            })
+            .map(|ask| ask.id)
     }
 
     /// The live asks of every loaded registered root chat, oldest first, each labelled with its
@@ -716,6 +751,7 @@ impl Registry {
                 let block = round_block(&plan, &work, should_stall, &plan_claimed, shown.as_ref());
                 let text = start_plan_round(ask, &template, &block.text, now);
                 let line = round_line(ask);
+                let open_round = ask.goal.round + 1;
                 let Some(p) = ask.plan.as_mut() else {
                     eprintln!("frank-daemon: session {} plan round not started: ask {} has no plan", entry.id(), ask.id);
                     continue;
@@ -723,6 +759,7 @@ impl Registry {
                 p.stalled = should_stall;
                 p.round_mark = Some(p.mark.clone());
                 p.last_worked = false;
+                p.open_round = Some(open_round);
                 ask.phase = AskPhase::Open;
                 let ask_id = ask.id.clone();
                 self.save_ask(&entry, &chat, ask);
@@ -784,8 +821,9 @@ impl Registry {
                     .any(|ask| ask.id == ask_id && ask.plan.is_some())
             });
         if facts.cut && !cut_plan_done {
-            // The round did not end by itself or by the user: its ask stays open and runs again.
-            self.refuse_round(entry, ask_id);
+            // The round was cut for a typed message before it wrote a valid block: its ask stays
+            // open and the rest of the turn settles the round, which the window keeps open.
+            self.cut_round(entry, ask_id);
             self.settle_typed_turns(entry, facts, true).await;
             return;
         }
@@ -813,6 +851,7 @@ impl Registry {
                 if let Some(p) = ask.plan.as_mut() {
                     p.stalled = false;
                     p.spawned = false;
+                    p.open_round = None;
                 }
                 notice = ask.note.clone();
             } else if facts.failed {
@@ -825,6 +864,7 @@ impl Registry {
                     p.round_mark = None;
                     p.stalled = false;
                     p.spawned = false;
+                    p.open_round = None;
                 }
                 ask.goal.idle_rounds = 0;
             } else {
@@ -875,6 +915,47 @@ impl Registry {
             // A typed steer the plan round already received: its reply settles that message's own ask.
             self.settle_typed_turns(entry, facts, true).await;
         }
+    }
+
+    /// Settles the plan round whose prompt a turn on `entry` followed, when the turn was not the
+    /// round's own `Ask` turn: a typed message turn, a notice turn, or the typed continuation of a
+    /// round cut for a typed message. The newest valid block among the turns after a plan round's
+    /// prompt is that round's hand-off: a round already counted has its hand-off replaced without
+    /// being counted again, and a round a cut left uncounted is counted once here, without a valid
+    /// block ending as one that ended without a valid hand-off.
+    pub(super) fn settle_plan_followup(&self, entry: &Rc<SessionEntry>, facts: &TurnFacts) {
+        if !self.is_registered_root(entry) || facts.cancelled || facts.failed {
+            return;
+        }
+        let Some(chat) = entry.chat() else {
+            return;
+        };
+        let now = now_ms() as i64;
+        let list = chat.asks();
+        let Some(index) = list.asks.iter().position(|ask| {
+            ask.phase == AskPhase::Open
+                && ask.plan.as_ref().and_then(|p| p.open_round).is_some()
+        }) else {
+            return;
+        };
+        let mut ask = list.asks[index].clone();
+        let Some(open) = ask.plan.as_ref().and_then(|p| p.open_round) else {
+            return;
+        };
+        if ask.goal.round >= open {
+            let Some(reply) = facts.reply.as_deref() else {
+                return;
+            };
+            if parse_handoff(reply).is_err() {
+                return;
+            }
+            replace_plan_handoff(&mut ask, reply, now);
+        } else {
+            finish_plan_round(&mut ask, facts.reply.as_deref(), facts.worked, now);
+            ask.phase = AskPhase::Open;
+        }
+        chat.set_plan_wait(facts.reply.as_deref(), now);
+        self.save_ask(entry, &chat, &ask);
     }
 
     /// Settles every ask whose typed message waits for the turn on `entry` that just ended, from

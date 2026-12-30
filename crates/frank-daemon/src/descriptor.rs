@@ -102,6 +102,14 @@ pub struct Descriptor {
     /// from the transcript and clears the mark.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cut_turn: bool,
+    /// The turn the handover cut was an ask round's own turn, not the typed continuation or another
+    /// turn. The daemon that starts next resumes it as that ask's round.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut_ask: bool,
+    /// The newest valid hand-off block the cut round wrote before the handover, kept so the resumed
+    /// turn still carries its own round's hand-off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut_reply: Option<String>,
     /// A handover left this session's chat owing a wake: results from children it spawned, or a
     /// background job still running. The daemon that starts next re-adopts its job journal,
     /// re-follows those children when it loads the session, and clears the mark.

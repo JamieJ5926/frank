@@ -53,12 +53,24 @@ pub(super) enum Input {
     /// What continues a turn a handover cut. `messages` are each cut `bash` call answered from the job
     /// its session's journal holds, an aborted result when none is held, then the continuation. `waits`
     /// are the cut wait calls, which the turn runs again before its first model request. Their
-    /// events reach attached clients as ordinary messages, so no wake notice precedes them.
-    Resume { messages: Vec<Message>, waits: Vec<ToolCall> },
+    /// events reach attached clients as ordinary messages, so no wake notice precedes them. `ask` is
+    /// the plan ask whose uncounted round the cut turn was running, when it was one.
+    Resume { messages: Vec<Message>, waits: Vec<ToolCall>, ask: Option<String> },
     /// One goal round of an ask on a registered root chat: `text` is the round's prompt, `line` what
     /// the chat shows for it and `ask_id` the ask it belongs to. Its end is settled by
     /// `settle_round`, not by a client.
     Ask { ask_id: String, line: String, text: String, plan: Option<RoundBlock> },
+}
+
+impl Input {
+    /// The ask whose round this turn runs: an `Ask` turn, or the `Resume` of one a handover cut.
+    fn asking(&self) -> Option<&str> {
+        match self {
+            Input::Ask { ask_id, .. } => Some(ask_id),
+            Input::Resume { ask: Some(ask_id), .. } => Some(ask_id),
+            _ => None,
+        }
+    }
 }
 
 /// Marks the entry's turn parked for as long as it lives, so a hold that ends or is dropped with
@@ -194,7 +206,7 @@ impl Registry {
     /// so the connection that asked stays free to read a cancel or a steer.
     pub(super) fn start(self: &Rc<Self>, entry: &Rc<SessionEntry>, input: Input) {
         let token = CancellationToken::new();
-        entry.set_ask_round(matches!(input, Input::Ask { .. }));
+        entry.set_ask_round(input.asking().is_some());
         entry.begin_queueing(token.clone());
         let registry = Rc::clone(self);
         let task_entry = Rc::clone(entry);
@@ -293,10 +305,9 @@ impl Registry {
                             failed: false,
                             failure: None,
                         };
-                        if let Input::Ask { ask_id, .. } = &input {
+                        if let Some(ask_id) = input.asking() {
                             self.settle_round(&entry, ask_id, &facts).await;
-                        }
-                        if matches!(input, Input::Prompt { .. } | Input::Wake(_) | Input::Resume { .. } | Input::Queued(_)) {
+                        } else if matches!(input, Input::Prompt { .. } | Input::Wake(_) | Input::Resume { .. } | Input::Queued(_)) {
                             self.settle_typed_turns(&entry, &facts, false).await;
                         }
                     }
@@ -313,7 +324,7 @@ impl Registry {
                     // A round cut for a typed message queued on the chat leaves this turn to answer
                     // that message rather than ending here. The messages stay in the chat queue
                     // until the continuation is admitted, so a clear can still withdraw them.
-                    if matches!(input, Input::Ask { .. }) && entry.continue_after_round() {
+                    if input.asking().is_some() && entry.continue_after_round() {
                         let _ = entry.take_continue_after_round();
                         token = CancellationToken::new();
                         entry.renew_cancel(token.clone());
@@ -384,10 +395,7 @@ impl Registry {
         let reply_error = Cell::new(None);
         // The ask round this turn runs, for an ask `Input::Ask` starts; the typed turn's artifacts settle
         // the asks its typed messages belong to.
-        let asking_id = match &input {
-            Input::Ask { ask_id, .. } => Some(ask_id.clone()),
-            _ => None,
-        };
+        let asking_id = input.asking().map(str::to_owned);
         // Whether the next user message is the turn's own prompt rather than a typed message that
         // reached the model from the queue (a steer or a follow-up).
         // An ask round is not a user message, so the first one of its turn was typed.
@@ -396,7 +404,13 @@ impl Registry {
         // wakes on that line and not on a queued steer the turn drains.
         let own_user_line = Cell::new(false);
         let worked = Cell::new(false);
-        let ask_reply = RefCell::new(None::<String>);
+        let ask_reply = RefCell::new(match &input {
+            Input::Resume { .. } => entry.take_cut_reply(),
+            _ => None,
+        });
+        if let Some(kept) = ask_reply.borrow().as_deref() {
+            entry.set_round_reply(kept);
+        }
         // Typed messages the model saw in this turn from the queue (a steer or a follow-up), recorded
         // and settled once the turn has ended.
         let landed_texts: RefCell<Vec<String>> = RefCell::new(Vec::new());
@@ -535,6 +549,7 @@ impl Registry {
                     && parse_handoff(text).is_ok()
                 {
                     *ask_reply.borrow_mut() = Some(text.to_owned());
+                    entry.set_round_reply(text);
                 }
                 if matches!(event, AgentEvent::ToolExecutionStart { .. }) {
                     worked.set(true);
@@ -564,6 +579,9 @@ impl Registry {
                     let mut reply = ask_reply.borrow_mut();
                     if parse_handoff(text).is_ok() || reply.as_deref().is_none_or(|kept| parse_handoff(kept).is_err()) {
                         *reply = Some(text.to_owned());
+                        if parse_handoff(text).is_ok() {
+                            entry.set_round_reply(text);
+                        }
                     }
                 }
                 entry.broadcast(ServerMsg::Event { event });
@@ -597,7 +615,7 @@ impl Registry {
                     frank_rpc::session::run_wake(chat.as_ref(), messages.clone(), &token, &mut on_event)
                         .await
                 }
-                Input::Resume { messages, waits } => {
+                Input::Resume { messages, waits, .. } => {
                     let sent = chat
                         .send_resumed(messages.clone(), waits.clone(), &token, &mut on_event)
                         .await
@@ -672,6 +690,7 @@ impl Registry {
             } else {
                 chat.end_plan_wait();
                 self.settle_typed_turns(&entry, &facts, false).await;
+                self.settle_plan_followup(&entry, &facts);
             }
         }
         if let Some((Some(item), true)) = first_plan
@@ -689,7 +708,7 @@ impl Registry {
         // A typed message queued on the chat while an ask round ran goes first: the round is cut
         // and this turn answers those messages as its own, before it ends or any round resumes. The
         // messages stay on the chat queue until the continuation is admitted to answer them.
-        if matches!(input, Input::Ask { .. }) && entry.continue_after_round() {
+        if input.asking().is_some() && entry.continue_after_round() {
             let _ = entry.take_continue_after_round();
             token = CancellationToken::new();
             entry.renew_cancel(token.clone());
