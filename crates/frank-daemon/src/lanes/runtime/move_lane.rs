@@ -111,6 +111,9 @@ impl LaneRuntime {
         };
         let generation = self.admission_generation().await?;
 
+        // The folder the lane moves to is read off the runtime thread first; the checks below and the reservation
+        // after them run with no await between them.
+        let warmed = self.warm_settings(&project).await?;
         // Placement awaited, so the lane is checked again; nothing from here to the stop awaits.
         if let Some(refusal) = self.checkout_refusal(&row, &worktree).await {
             return Err(refusal.into());
@@ -135,6 +138,7 @@ impl LaneRuntime {
             false,
             None,
             None,
+            Some(&warmed),
         )? {
             Reserved::New(admission) => *admission,
             Reserved::Existing(other) => {

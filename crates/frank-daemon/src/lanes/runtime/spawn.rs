@@ -76,7 +76,13 @@ impl LaneRuntime {
         starter: Option<&str>,
     ) -> Result<String, SpawnFailure> {
         let generation = self.admission_generation().await.map_err(|error| SpawnFailure { code: None, message: error, refused: false })?;
-        match self.reserve_admission(request, budget, pin, cpu, replay_key, &generation, tags, disk_floor_exempt, trigger, starter)? {
+        // The folder the request names is read before the reservation, off the runtime thread, so the settings
+        // check inside `reserve_admission` finds it kept and walks nothing on that thread.
+        let warmed = match &request.cwd {
+            Some(dir) => Some(self.warm_settings(dir).await.map_err(|error| SpawnFailure { code: None, message: error, refused: false })?),
+            None => None,
+        };
+        match self.reserve_admission(request, budget, pin, cpu, replay_key, &generation, tags, disk_floor_exempt, trigger, starter, warmed.as_ref())? {
             Reserved::Existing(lane) => {
                 crate::orch::orch_written().await;
                 Ok(lane)
@@ -120,7 +126,7 @@ impl LaneRuntime {
         let generation = live.unwrap_or_else(|| self.cached_held_generation());
         // The caller is a chat's or a lane's `task` call. A lane's child takes its parent's trigger instead.
         let trigger = Some(LaneTrigger::Person);
-        match self.reserve_admission(request, budget, None, cpu, None, &generation, None, false, trigger, None)? {
+        match self.reserve_admission(request, budget, None, cpu, None, &generation, None, false, trigger, None, None)? {
             Reserved::Existing(lane) => {
                 // A lane still in admission has no placement yet: it answers as the spawn that started it did.
                 let placed = if self.admitting.borrow().contains_key(&lane) {
@@ -217,7 +223,7 @@ impl LaneRuntime {
         mut budget: Budget,
         pin: Option<Pinned>, cpu: Option<(f32, f32)>, wire_key: Option<String>, generation: &Generation,
         tags: Option<crate::orch::SpawnTags>, disk_floor_exempt: bool, trigger: Option<LaneTrigger>,
-        starter: Option<&str>,
+        starter: Option<&str>, warmed: Option<&super::last_good::Warmed>,
     ) -> Result<Reserved, SpawnFailure> {
         // A revive runs on the setup its lane started on: the roster row of `revive.from` names it when it has one.
         let origin_profile = request.revive.as_ref().and_then(|revive| {
@@ -559,7 +565,7 @@ impl LaneRuntime {
             (None, None) => resumed.shared_dir.filter(|dir| dir.is_dir()).unwrap_or(cwd),
             _ => cwd,
         };
-        self.check_settings_at_start(&cwd)?;
+        self.check_settings_at_start(&cwd, warmed)?;
         // A starter that no longer receives mail, or that this daemon does not know, counts as none.
         let starter = starter.filter(|id| self.orch.borrow().lane_or_archived(id).is_some() && self.owner_receives(id));
         // A session target is checked on the hub delivery uses for this lane's cwd, not on every held hub.
