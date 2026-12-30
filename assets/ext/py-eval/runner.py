@@ -344,6 +344,8 @@ class Kernel:
                 cell = self.waiting.popleft()
                 self.running = cell
             self._run(cell)
+            # The wait above may last as long as the agent does; holding the cell keeps its output and images.
+            del cell
 
     def _run(self, cell):
         error = None
