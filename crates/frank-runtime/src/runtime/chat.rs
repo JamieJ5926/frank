@@ -2939,8 +2939,9 @@ impl Chat {
     }
 
     /// The error a lane that ends on `report` settles with for what its job still owes its todo list, by the
-    /// reminder's own rule (`todo_reminder::owed`). `None` when it owes nothing or has no reminder.
-    pub async fn owed_todos(&self, report: &serde_json::Value) -> Result<Option<String>> {
+    /// reminder's own rule (`todo_reminder::owed`). `hand_in` is whether `report` is an accepted `yield`, judged as the
+    /// hand-in refusal judges it. `None` when it owes nothing or has no reminder.
+    pub async fn owed_todos(&self, report: &serde_json::Value, hand_in: bool) -> Result<Option<String>> {
         if !self.todo_reminders {
             return Ok(None);
         }
@@ -2949,7 +2950,7 @@ impl Chat {
             let check = crate::todo_reminder::SkipCheck::of(&self.shared.generation().setup, &session);
             (session.original_brief()?, check)
         };
-        let owed = crate::todo_reminder::owed(&self.todo, brief.as_deref(), report, &check).await;
+        let owed = crate::todo_reminder::owed(&self.todo, brief.as_deref(), report, &check, hand_in).await;
         Ok(owed.map(|owed| owed.error()))
     }
 

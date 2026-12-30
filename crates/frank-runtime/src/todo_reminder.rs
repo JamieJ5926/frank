@@ -105,6 +105,7 @@ pub(crate) async fn owed(
     brief: Option<&str>,
     report: &Value,
     check: &SkipCheck,
+    hand_in: bool,
 ) -> Option<Owed> {
     if list.is_lane() && yield_is_blocked(report) {
         return None;
@@ -117,9 +118,19 @@ pub(crate) async fn owed(
     // A READY hand-in that its own reviewer and verifier both passed is finished: its open items are done, as its report says.
     let passed = list.is_lane() && open && check.passed(brief, report).await;
     let no_list = phases.iter().all(|phase| phase.tasks.is_empty());
-    let unfinished = phases_with(phases, |status| {
-        (is_open(status) && !passed) || (why.is_some() && is_skipped(status))
-    });
+    // At a hand-in the report step is the hand-in itself: it is finished by the accepted result, not owed.
+    let owes = |task: &TodoItem| {
+        (is_open(task.status) && !passed && !(hand_in && is_hand_in_step(&task.content)))
+            || (why.is_some() && is_skipped(task.status))
+    };
+    let unfinished: Vec<TodoPhase> = phases
+        .into_iter()
+        .map(|phase| TodoPhase {
+            name: phase.name,
+            tasks: phase.tasks.into_iter().filter(|task| owes(task)).collect(),
+        })
+        .filter(|phase| !phase.tasks.is_empty())
+        .collect();
     if !unfinished.is_empty() {
         return Some(Owed::Items {
             phases: unfinished,
@@ -139,6 +150,18 @@ pub(crate) fn opens_prompt(opening: bool, message: &Message) -> bool {
 /// Whether `brief` names a playbook, whose steps the job keeps in its todo list.
 fn names_playbook(brief: &str) -> bool {
     declared_playbook(brief).is_some()
+}
+
+/// Whether an item is nothing but the hand-in itself: every word is a hand-in word (`yield`, `report`, `hand in`,
+/// `ready`, `sha`, `write`, `and`, `then`, `the`, `your`), and it names `yield`, `report` or `hand in`.
+/// `Yield report`, `Report READY <sha>` and `Write report and yield` are the hand-in; `Yield report after verify`
+/// and `Run verification and yield` carry other work and stay owed.
+fn is_hand_in_step(content: &str) -> bool {
+    const HAND_IN_WORDS: [&str; 11] = ["yield", "report", "hand", "in", "ready", "sha", "write", "and", "then", "the", "your"];
+    let lower = content.to_lowercase();
+    let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let names_step = words.iter().any(|w| matches!(*w, "yield" | "report")) || words.windows(2).any(|p| p == ["hand", "in"]);
+    names_step && words.iter().all(|w| HAND_IN_WORDS.contains(w))
 }
 
 /// Whether an item was given up unfinished: dropped (a lane's `rm` drops too) or blocked.
@@ -425,9 +448,9 @@ impl TodoReminder {
     }
 
     /// What the job still owes its todo list when it ends on `report`.
-    async fn owed(&self, report: &Value) -> Option<Owed> {
+    async fn owed(&self, report: &Value, hand_in: bool) -> Option<Owed> {
         let brief = self.cycle().brief.clone();
-        owed(&self.list, brief.as_deref(), report, &self.check).await
+        owed(&self.list, brief.as_deref(), report, &self.check, hand_in).await
     }
 
     /// The text that asks for what is `owed`, as reminder `attempt` of the prompt.
@@ -464,7 +487,7 @@ impl TodoReminder {
             }
         }
         // Read last: a skipped item's check may run git.
-        let owed = self.owed(payload).await?;
+        let owed = self.owed(payload, true).await?;
         let attempt = {
             let mut cycle = self.cycle();
             cycle.sent += 1;
@@ -515,7 +538,7 @@ impl TodoReminder {
         }
         // G6: what the job still owes, its last reply being its report. The reminder text and its card both
         // read it. Read last: a skipped item's check may run git.
-        let Some(owed) = self.owed(&Value::from(last_reply)).await else {
+        let Some(owed) = self.owed(&Value::from(last_reply), false).await else {
             return StopVerdict::Stop;
         };
         self.cycle().sent += 1;

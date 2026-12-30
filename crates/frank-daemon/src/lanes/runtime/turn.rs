@@ -461,9 +461,11 @@ impl LaneRuntime {
                     .is_some_and(|counts| counts.hand_in_owes == Some(false)));
         // The error for what the job still owes its todo list with that report: `Ok` is that verdict, `Err` a lookup
         // that failed. Both fail the lane, but only the verdict is a missing hand-in.
+        // An accepted `yield` is judged as the hand-in it is; a run that only stopped is judged as its last text.
+        let hand_in = self.counts.borrow().get(&lane).is_some_and(|counts| counts.data.is_some());
         let owed = match &lane_chat {
             Some(chat) if !stands => chat
-                .owed_todos(&final_report)
+                .owed_todos(&final_report, hand_in)
                 .await
                 .map_err(|error| format!("{error:#}"))
                 .transpose(),
@@ -2424,7 +2426,7 @@ impl LaneRuntime {
                         match hand_in_owes {
                             Some(owes) => *owes,
                             None => {
-                                let owes = !matches!(chat.owed_todos(report).await, Ok(None));
+                                let owes = !matches!(chat.owed_todos(report, true).await, Ok(None));
                                 if let Some(counts) = self.counts.borrow_mut().get_mut(lane) {
                                     counts.hand_in_owes = Some(owes);
                                 }
@@ -2516,7 +2518,7 @@ impl LaneRuntime {
                 // A seat whose last text is its verdict line has already given its verdict: no nudge. While its job
                 // still owes its todo list, that text fails the lane, so its seat is nudged to hand in.
                 let owes_todos = !matches!(
-                    chat.owed_todos(&serde_json::Value::from(accum.last_text.as_str())).await,
+                    chat.owed_todos(&serde_json::Value::from(accum.last_text.as_str()), false).await,
                     Ok(None)
                 );
                 if !yield_offered
