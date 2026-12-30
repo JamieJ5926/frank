@@ -232,7 +232,15 @@ impl Setup {
     }
 
     pub fn load(trust_override: Option<bool>) -> Result<Self> {
-        Self::load_in(env::current_dir()?, trust_override)
+        // A removed current folder fails this read with a bare io error; name it from PWD, the path the shell still holds.
+        let cwd = env::current_dir().map_err(|error| match (error.kind(), env::var_os("PWD")) {
+            (std::io::ErrorKind::NotFound, Some(pwd)) => anyhow::anyhow!(
+                "the current folder {} no longer exists; cd to an existing folder and run again",
+                pwd.to_string_lossy()
+            ),
+            _ => error.into(),
+        })?;
+        Self::load_in(cwd, trust_override)
     }
 
     /// `load`, for the directory `cwd` rather than the process cwd: a daemon opens a session in
