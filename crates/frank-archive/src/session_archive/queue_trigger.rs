@@ -103,3 +103,15 @@ pub fn review_pass_head(conn: &Connection, lane: &str) -> anyhow::Result<Option<
         head.filter(|_| word == "PASS")
     }))
 }
+
+/// The head of `lane`'s newest `verdict` row when its pass is 1 (PASS) and its sha is non-empty.
+pub fn verdict_pass_head(conn: &Connection, lane: &str) -> anyhow::Result<Option<String>> {
+    let row: Option<(String, Option<i64>)> = conn
+        .query_row(
+            "SELECT sha, pass FROM verdict WHERE lane = ?1 ORDER BY ts DESC, rowid DESC LIMIT 1",
+            params![lane],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    Ok(row.and_then(|(sha, pass)| (pass == Some(1) && !sha.is_empty()).then_some(sha)))
+}

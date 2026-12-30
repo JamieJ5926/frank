@@ -544,7 +544,7 @@ pub const ROWS: &[SettingMeta] = &[
         category: Category::Lanes,
         ty: SettingTy::Str,
         default: "verifier",
-        doc: "The seat of the post-landing verifier. The install's verifier run spawns one post-install verifier lane per landed code unit on this seat, and the daemon has no queue that moves a landed pool unit to `needs-verify`, so nothing is queued. The verifier seat's settled lanes each get one `verdict` row in the session archive; reviewer lanes keep their verdict in `review_runs`.",
+        doc: "The seat of the post-landing verifier. The install's verifier run spawns one post-install verifier lane per landed code unit on this seat, and the daemon has no queue that moves a landed pool unit to `needs-verify`, so nothing is queued. The verifier seat's settled lanes each get one `verdict` row and lane report written when the lane settles; reviewer lanes keep their verdict in `review_runs`.",
         project_settable: true,
         apply: Apply::NewProcess,
         scope: Scope::Agent,

@@ -727,6 +727,24 @@ fn refresh_lane(
     let Some(mut run) = synthesize_lane_run(&path, &record.id, Some(record), reviewer_seat, playbook_of) else {
         return Ok(());
     };
+    // A report still matching this transcript stands: the archive pass refills a cleared one after its
+    // own upsert, but this refresh has no backfill step, so a matching one must not be erased. A stale
+    // one (a revive appended a new result) is cleared for the next pass to refill.
+    let stored: Option<String> = conn
+        .query_row("SELECT report FROM lane_runs WHERE lane = ?1", params![record.id], |row| row.get(0))
+        .optional()?
+        .flatten();
+    let current = frank_session::session::SessionManager::open_read_only(&path)
+        .ok()
+        .and_then(|manager| frank_session::session::lane_report::shown_report(&manager).ok().flatten());
+    run.report = stored.filter(|stored| {
+        current.as_deref().is_some_and(|text| {
+            stored == text
+                || stored
+                    .split_once("\n[report cut at ")
+                    .is_some_and(|(prefix, _)| text.starts_with(prefix))
+        })
+    });
     run.source = FRANK_SOURCE.to_owned();
     run.workspace = workspace(&file_root(&path)?, &path);
     let now_ms = i64::try_from(frank_types::now_ms()).unwrap_or(i64::MAX);

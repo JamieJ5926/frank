@@ -76,13 +76,13 @@ mod archive_roles; use archive_roles::default_roles;
 mod doc_tables; mod doc_tags; mod lane_tags;
 pub mod tag_query;
 mod landed_ancestry; use landed_ancestry::{mark_foreign_landed_by_ancestry, mark_master_landed_by_ancestry};
-mod head_identity; use head_identity::{same_commit, sha_key}; mod queue_trigger; pub use queue_trigger::{queue_ready_head, review_pass_head};
+mod head_identity; use head_identity::{same_commit, sha_key}; mod queue_trigger; pub use queue_trigger::{queue_ready_head, review_pass_head, verdict_pass_head};
 
 pub(crate) use checkpoint::{Checkpoint, appended_entries, checkpoint_position, open_transcript, position_hashes};
 use checkpoint::{read_checkpoint, renamed, stem_name};
 use lane_run::{LaneInput, LaneRun, backfill_lane_facts, delete_left_behind_reviews, keep_stored_identity, lane_run, rebuild_lost_rows, upsert_lane, upsert_stub, write_outcome_inputs};
 pub use lane_run::LaneRepair;
-use review::{backfill_lane_reports, backfill_ready_shas, backfill_review_runs, store_run_windows, write_granted_ids}; use verdicts::backfill_lane_verdicts;
+use review::{backfill_lane_reports, backfill_ready_shas, backfill_review_runs, store_run_windows, write_granted_ids}; use verdicts::backfill_lane_verdicts; pub use verdicts::ingest_verdict_lane;
 pub use review::{HeadReviewBlocker, HeadReviewOutcome, HeadReviewUnresolved, ReviewIngestOutcome, full_sha, full_sha_in, head_has_review_row, head_review_blocker, head_review_blocker_donor, head_review_blocker_fallback, head_review_outcome, head_sha_of, ingest_review_lane, ingest_review_run, ingest_review_run_deadline, reported_head};
 pub use asks::{record_entry, record_one, repeat_siblings}; pub use lane_settle::mark_lane_settled;
 pub use review::{review_head, transcript_head, transcript_report};
@@ -1406,11 +1406,11 @@ pub fn archive(conn: &Connection, inputs: &Inputs, now_ms: i64) -> anyhow::Resul
         }
         Err(error) => lose_or_warn(&mut report, "review runs", &error),
     }
-    if let Err(error) = backfill_lane_verdicts(conn, verifier_seat, data_dir.as_deref()) {
+    if let Err(error) = backfill_lane_verdicts(conn, verifier_seat, data_dir.as_deref(), None) {
         lose_or_warn(&mut report, "lane verdicts", &error);
     }
     let write_granted = write_granted_ids(lanes);
-    if let Err(error) = backfill_lane_reports(conn, *report_page_bytes, &write_granted) {
+    if let Err(error) = backfill_lane_reports(conn, *report_page_bytes, &write_granted, None) {
         lose_or_warn(&mut report, "lane reports", &error);
     }
     if let Err(error) = backfill_ready_shas(conn, &write_granted) {

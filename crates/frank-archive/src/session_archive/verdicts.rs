@@ -88,21 +88,24 @@ fn verdict_time_ms(path: &Path) -> Option<i64> {
 /// commit, each new PASS (or PASS that just got its sha) of a lane that ended within `TRIGGER_WINDOW_MS`
 /// is handed to `queue_ready_head`.
 /// Reviewer lanes are not written here: their verdict is
-/// `review_runs.verdict_line`, and the program import never touches a lane row. Returns the number of
-/// lanes recomputed this pass.
+/// `review_runs.verdict_line`, and the program import never touches a lane row. `only_lane` `None` is
+/// the whole pass; `Some(lane)` is one settled lane written at daemon settle, which leaves the other
+/// lanes' rows and the global orphan deletes alone. Returns the number of lanes recomputed this pass.
 pub fn backfill_lane_verdicts(
     conn: &Connection,
     verifier_seat: &str,
     data_dir: Option<&Path>,
+    only_lane: Option<&str>,
 ) -> anyhow::Result<usize> {
     // `updated_at_ms` is the ingest clock, so a lane's age is its run's end.
     let pending = conn
         .prepare(
             "SELECT lane, transcript, label, ready_sha, updated_at_ms, \
              COALESCE(started_ms, 0) + COALESCE(wall_ms, 0) FROM lane_runs l \
-             WHERE l.seat = ?1 AND COALESCE(l.state, '') <> 'running'",
+             WHERE l.seat = ?1 AND COALESCE(l.state, '') <> 'running' \
+             AND (?2 IS NULL OR l.lane = ?2)",
         )?
-        .query_map(params![verifier_seat], |row| {
+        .query_map(params![verifier_seat, only_lane], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
@@ -115,6 +118,7 @@ pub fn backfill_lane_verdicts(
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut verdicts = Vec::new();
     let mut stale_pass: Vec<String> = Vec::new();
+    let mut never_checkpointed: HashSet<String> = HashSet::new();
     // Each recomputed lane's stamp, or `None` for a lane whose transcript is torn or unreadable: that
     // lane's stamp is cleared, so it is recomputed on every pass until its transcript reads clean.
     let mut checkpoints: Vec<(String, Option<String>)> = Vec::new();
@@ -149,6 +153,9 @@ pub fn backfill_lane_verdicts(
             )?;
             if stored.as_deref() == Some(stamp.as_str()) && has_row {
                 continue;
+            }
+            if stored.is_none() {
+                never_checkpointed.insert(lane.clone());
             }
         }
         // Resolve the recorded filename first (`lane_runs` still names the plain `.jsonl` after the sweep
@@ -198,17 +205,19 @@ pub fn backfill_lane_verdicts(
         verdicts.push((lane, label, ready_sha, ts_ms, pass, word));
     }
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
-    // Removes the orphan lane rows (a `session:` fallback that later got its lane record, or a lane
-    // the archive no longer holds) and the rows of lanes of other seats, reviewer lanes included.
-    tx.execute(
-        "DELETE FROM verdict WHERE lane IS NOT NULL AND lane NOT IN \
-         (SELECT lane FROM lane_runs WHERE seat = ?1)",
-        params![verifier_seat],
-    )?;
-    tx.execute(
-        "DELETE FROM verdict_checkpoint WHERE lane NOT IN (SELECT lane FROM lane_runs WHERE seat = ?1)",
-        params![verifier_seat],
-    )?;
+    // Whole pass only: removes the orphan lane rows (a `session:` fallback that later got its lane record,
+    // or a lane the archive no longer holds) and the rows of lanes of other seats, reviewer lanes included.
+    if only_lane.is_none() {
+        tx.execute(
+            "DELETE FROM verdict WHERE lane IS NOT NULL AND lane NOT IN \
+             (SELECT lane FROM lane_runs WHERE seat = ?1)",
+            params![verifier_seat],
+        )?;
+        tx.execute(
+            "DELETE FROM verdict_checkpoint WHERE lane NOT IN (SELECT lane FROM lane_runs WHERE seat = ?1)",
+            params![verifier_seat],
+        )?;
+    }
     // A torn replay invalidates the lane's stored PASS by lane, not by its primary key: archive_lanes
     // rewrites lane_runs.updated_at_ms, so the stored PASS row's ts no longer matches the lane's row
     // key and would survive beside the replacement row.
@@ -264,6 +273,10 @@ pub fn backfill_lane_verdicts(
             if kept_sha.as_str() != sha {
                 tx.execute("UPDATE verdict SET sha = ?1 WHERE rowid = ?2", params![sha, kept_rowid])?;
                 passed.extend(trigger.map(|sha| (lane.as_str(), sha)));
+            } else if never_checkpointed.contains(lane.as_str()) {
+                // A settle-time row has no checkpoint yet: this first pass that sees it triggers the
+                // PASS queue too, in case the settle trigger ran before the writer was eligible.
+                passed.extend(trigger.map(|sha| (lane.as_str(), sha)));
             }
             continue;
         }
@@ -310,4 +323,73 @@ pub fn backfill_lane_verdicts(
         }
     }
     Ok(verdicts.len())
+}
+
+/// Writes a settled verifier lane's `verdict` row and `lane_runs.report` at daemon settle through
+/// the same backfills the archive pass runs: it synthesizes the lane's `lane_runs` row from its
+/// transcript when no pass has archived it yet (the parse `synthesize_lane_run` gives a reviewer),
+/// fills its report and runs `backfill_lane_verdicts` for this lane alone, then returns the head a
+/// PASS triggers the land queue for. `None` when the transcript cannot be read or the row is not a
+/// verifier lane.
+pub fn ingest_verdict_lane(
+    conn: &Connection,
+    lane: &str,
+    transcript: &Path,
+    record: Option<&LaneRecord>,
+    verifier_seat: &str,
+    playbook_of: fn(&str) -> Option<String>,
+    report_page_bytes: usize,
+) -> anyhow::Result<Option<String>> {
+    let resolved = resolve_transcript(transcript).unwrap_or_else(|| transcript.to_path_buf());
+    if read_transcript(&resolved).is_err() {
+        return Ok(None);
+    }
+    // A row reserved before its transcript existed (a `task` child waiting for placement) is a
+    // transcript-less stub with a seat already set: it needs the same synthesis as a missing row.
+    let stored: Option<(Option<String>, String)> = conn
+        .query_row(
+            "SELECT seat, transcript FROM lane_runs WHERE lane = ?1",
+            params![lane],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let needs_synth = match &stored {
+        None => true,
+        Some((seat, stored_transcript)) => {
+            seat.is_none()
+                || stored_transcript.is_empty()
+                || resolve_transcript(Path::new(stored_transcript)).as_deref() != Some(resolved.as_path())
+        }
+    };
+    if needs_synth
+        && let Some(run) = super::review::synthesize_lane_run(&resolved, lane, record, verifier_seat, playbook_of)
+        && run.seat.as_deref() == Some(verifier_seat)
+    {
+        let now_ms = i64::try_from(frank_types::now_ms()).unwrap_or(i64::MAX);
+        let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+        super::lane_run::upsert_lane(&tx, &run, now_ms)?;
+        tx.commit()?;
+    }
+    let seated: Option<String> = conn
+        .query_row("SELECT seat FROM lane_runs WHERE lane = ?1", params![lane], |row| row.get(0))
+        .optional()?
+        .flatten();
+    if seated.as_deref() != Some(verifier_seat) {
+        return Ok(None);
+    }
+    if let Some(record) = record {
+        super::review::store_run_windows(conn, std::slice::from_ref(record))?;
+    }
+    // Rebuild the report from the final transcript (a revive can append a new result to the same file).
+    conn.execute("UPDATE lane_runs SET report = NULL WHERE lane = ?1", params![lane])?;
+    let mut write_granted = HashSet::new();
+    if record.is_some_and(|record| record.write) {
+        write_granted.insert(lane.to_owned());
+    }
+    super::review::backfill_lane_reports(conn, report_page_bytes, &write_granted, Some(lane))?;
+    backfill_lane_verdicts(conn, verifier_seat, None, Some(lane))?;
+    // Leave the checkpoint to the next archive pass, so that pass still triggers the PASS queue if
+    // the settle trigger ran before the lane that reported the head was eligible.
+    conn.execute("DELETE FROM verdict_checkpoint WHERE lane = ?1", params![lane])?;
+    super::verdict_pass_head(conn, lane)
 }

@@ -443,21 +443,29 @@ fn started_ms_of(started_at: Option<u64>) -> Option<i64> {
 /// Writes the state a lane settled with onto its `lane_runs` row, for every seat: the archive pass
 /// refreshes that row only on its interval, so until then it would read `running`. A lane with no
 /// transcript has no row the pass could refresh from; the pass writes it from the lane's record.
+/// A verifier lane also gets its `verdict` row and `lane_runs.report` written here
+/// (`session_archive::ingest_verdict_lane`), and a PASS head is queued on its own thread.
 pub async fn record_settle_state(
     orch: &Rc<RefCell<Orch>>,
     agent_dir: PathBuf,
     search: SessionSearchSettings,
     lane: String,
     state: LaneState,
+    lanes: LanesSettings,
 ) {
     let Some(row) = orch.borrow().lane(&lane).cloned() else { return };
     let Some(transcript) = row.transcript.clone() else { return };
     let now_ms = i64::try_from(frank_types::now_ms()).unwrap_or(i64::MAX);
     let started_ms = started_ms_of(row.started_at);
     let workspace = workspace_of(&row);
+    let verifier = row.seat == lanes.verifier_seat;
+    let record = record_of(&row, state);
+    // The main checkout first: the queue scripts are looked up from it.
+    let repo_dir = row.project.clone().or_else(|| row.cwd.clone());
     let named = lane.clone();
     let written = tokio::task::spawn_blocking(move || {
-        archive_write(&agent_dir, &search, |conn, _, _| {
+        let written = archive_write(&agent_dir, &search, |conn, _, recap| {
+            recap(conn)?;
             session_archive::mark_lane_settled(
                 conn,
                 &lane,
@@ -467,12 +475,31 @@ pub async fn record_settle_state(
                 started_ms,
                 now_ms,
             )?;
-            Ok(())
-        })
+            if !verifier {
+                return Ok(None);
+            }
+            recap(conn)?;
+            session_archive::ingest_verdict_lane(
+                conn,
+                &lane,
+                &transcript,
+                Some(&record),
+                &lanes.verifier_seat,
+                frank_tools_lanes::tools::task::brief_check::playbook_of,
+                lanes.report_page_bytes,
+            )
+        });
+        if let Ok(Some(sha)) = &written
+            && let Some(cwd) = repo_dir
+        {
+            let sha = sha.clone();
+            std::thread::spawn(move || session_archive::queue_ready_head(&agent_dir, &cwd, &sha));
+        }
+        written
     })
     .await;
     match written {
-        Ok(Ok(())) => {}
+        Ok(Ok(_)) => {}
         Ok(Err(error)) => eprintln!("frank-daemon: lane {named} settle state: {error:#}"),
         Err(error) => eprintln!("frank-daemon: settle state writer did not finish: {error}"),
     }

@@ -575,15 +575,18 @@ fn granted(write_granted: &HashSet<String>, lane: &str, claimed_head: Option<&st
 /// boundary, then `\n[report cut at <cut> of <total_bytes> bytes; full text in transcript <transcript>]`;
 /// 0 keeps the whole report. A transcript that
 /// cannot be read keeps NULL and is tried again on the next pass. One pass writes at most
-/// `BACKFILL_PASS_LIMIT` rows, most recently settled first (`started_ms + wall_ms`). Returns the rows written.
-pub fn backfill_lane_reports(conn: &Connection, report_page_bytes: usize, write_granted: &HashSet<String>) -> anyhow::Result<usize> {
+/// `BACKFILL_PASS_LIMIT` rows, most recently settled first (`started_ms + wall_ms`). `only_lane`
+/// `None` is the whole pass; `Some(lane)` is one settled lane written at daemon settle, which
+/// leaves other lanes alone. Returns the rows written.
+pub fn backfill_lane_reports(conn: &Connection, report_page_bytes: usize, write_granted: &HashSet<String>, only_lane: Option<&str>) -> anyhow::Result<usize> {
     let pending = conn
         .prepare(
             "SELECT lane, transcript, claimed_head, ready_sha FROM lane_runs \
              WHERE COALESCE(state, '') <> 'running' AND report IS NULL AND transcript IS NOT NULL \
+             AND (?1 IS NULL OR lane = ?1) \
              ORDER BY COALESCE(started_ms, 0) + COALESCE(wall_ms, 0) DESC",
         )?
-        .query_map([], |row| {
+        .query_map(params![only_lane], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,

@@ -2544,15 +2544,17 @@ impl LaneRuntime {
             .settings
             .get::<frank_settings::session_search::SessionSearchSettings>()
             .clone();
+        let lanes = self.settings.get::<LanesSettings>().clone();
         crate::lanes::settle::record_settle_state(
             &self.orch,
             self.agent_dir.clone(),
             search.clone(),
             lane.to_owned(),
             state,
+            lanes.clone(),
         )
         .await;
-        if seat != self.settings.get::<LanesSettings>().review_seat {
+        if seat != lanes.review_seat {
             return;
         }
         crate::lanes::settle::record_settle_review(

@@ -1286,8 +1286,9 @@ impl LaneRuntime {
         super::refill::settle_inbox(&self, &lane, &label, &outcome, landing.as_ref(), report, restarting).await;
         if was_running && !carried {
             let search = self.settings.get::<frank_settings::session_search::SessionSearchSettings>().clone();
-            settle::record_settle_state(&self.orch, self.agent_dir.clone(), search.clone(), lane.clone(), state).await;
-            if seat == self.settings.get::<LanesSettings>().review_seat {
+            let lanes = self.settings.get::<LanesSettings>().clone();
+            settle::record_settle_state(&self.orch, self.agent_dir.clone(), search.clone(), lane.clone(), state, lanes.clone()).await;
+            if seat == lanes.review_seat {
                 settle::record_settle_review(&self.orch, self.agent_dir.clone(), search, lane.clone(), state).await;
             }
         }

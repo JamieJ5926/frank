@@ -75,8 +75,9 @@ pub(super) struct LaneRun {
     outcome_rule: i64,
     report_routine: bool, report_blocked: bool, accepted_yield: Option<&'static str>, pr_url: Option<String>, // Integer seconds of the lane retro's wait attribution; `None` is unknown and written as NULL.
     waits: LaneWaits,
-    /// The stored `report`. `None` leaves it to `backfill_lane_reports`; only `rebuild_lost_rows` sets it.
-    report: Option<String>,
+    /// The stored `report`. `None` leaves it to `backfill_lane_reports`; only `rebuild_lost_rows` and
+    /// `job_labels::refresh_lane` (which keeps a settle-written one) set it.
+    pub(super) report: Option<String>,
     /// The upstream PR urls the report names, the `lane_prs` rows the lane keeps.
     pub(super) prs: Vec<PrLink>,
     pub(super) tool_rows: Vec<ToolRow>,
