@@ -1,6 +1,6 @@
 # Install
 
-Status: exists (`tools/install.sh`, `frank uninstall`). The ready-made downloads section is not published yet.
+Status: exists (`tools/install.sh`, `frank uninstall`).
 Owner: `tools/install.sh`, `crates/frank-update/src/uninstall.rs`, `crates/frank-loader/src/seed.rs`
 
 One line installs Frank from a clone on a Mac or Linux user account. Run it from the folder that holds the README:
@@ -11,13 +11,15 @@ tools/install.sh && ~/.local/bin/frank
 
 The last command opens Frank in a terminal. With no terminal (ssh without `-t`, a CI job, `docker run` without `-t`) the installer still finishes, then `~/.local/bin/frank` stops with `entering the terminal: No such device` and exit 1. Use the scripted first answer in [A first reply with no account](first-start.md#a-first-reply-with-no-account-scripted-model) instead, and run it as `~/.local/bin/frank` (the fresh shell has no `PATH` entry for `frank` yet).
 
+On a new install, `frank doctor` exits 1 until you sign in or set up a key: its `credentials` row reads `fail  0 accounts: ...` with `fix: frank login`.
+
 ## What Frank ships
 
 A source checkout contains the source code and the shipped texts: `assets/` (themes, the web panel page, bundled extensions and the seats, skills and playbooks) and the installer's `tools/` scripts (see [What install.sh puts where](#what-installsh-puts-where)). It does not contain built binaries: `tools/install.sh` builds them (see [The binaries](#the-binaries)) and installs them.
 
 - Plain mode is the default: the first start offers the always-on agent types, and agents can already start read-only task subagents to delegate work. The factory workflow tools are opt-in with `frank factory on`: the factory agent types and runbooks, the board, the inbox, landing finished work with `frank land`, and task subagents that write and check ([lanes.md](lanes.md#many-agents-in-any-project)).
 - Bun, Chrome or Chromium, and Python are optional programs; Frank starts without them. See [Optional programs](#optional-programs).
-- The public source leaves out your own settings, sign-ins and session data. Ready-made downloads are [not published yet](#ready-made-downloads-not-published).
+- The public source leaves out your own settings, sign-ins and session data. To skip the build, use the [ready-made downloads](#ready-made-downloads).
 
 ## What you need
 
@@ -48,7 +50,7 @@ install.sh adds one line to a shell startup file when `~/.local/bin` is not on `
 export PATH="$HOME/.local/bin:$PATH" # added by frank tools/install.sh
 ```
 
-The file is `~/.zshrc` for zsh, `~/.bash_profile` on macOS or `~/.bashrc` on Linux for bash, and `~/.profile` for any other shell except fish. For fish, and for an install with `--prefix`, it writes nothing and prints the line for you to add. If the line is already in the file, it is not added again. Open a new shell after the install.
+The file is `~/.zshrc` for zsh, `~/.bash_profile` on macOS or `~/.bashrc` on Linux for bash, and `~/.profile` for any other shell except fish. The shell is the one `SHELL` names; when `SHELL` is not set, bash (which runs the installer) fills in your account's login shell, so on a Mac whose login shell is zsh the line goes into `~/.zshrc`. For fish, and for an install with `--prefix`, it writes nothing and prints the line for you to add. If the line is already in the file, it is not added again. Open a new shell after the install.
 
 The one-line install runs `~/.local/bin/frank` by its full path, so it works before you open a new shell.
 
@@ -58,21 +60,29 @@ When install.sh finishes a `~/.local/bin` install, it runs `frank init --seed-fr
 
 Frank also seeds itself. When it starts on an agent folder that has never been seeded (it has neither a `.shipped/` folder nor a roles folder) it copies the seed into the agent folder before the run, the same way. A run that was cut off while seeding leaves a `.seeding` marker, and the next start finishes the seed. A seed folder that does not exist makes this step do nothing (`seed_if_unseeded` in `crates/frank-loader/src/seed.rs`, called from `crates/frank-runtime/src/runtime/setup.rs`).
 
-## Ready-made downloads (not published)
+## Ready-made downloads
 
-Status: not published. No ready-made archive is published yet, and none is offered to anyone. Publishing waits until a release date is chosen.
+The [releases page](https://github.com/JamieJ5926/frank/releases) holds archives for macOS on Apple silicon (`frank-darwin-arm64.tar.gz`) and Linux x86_64 (`frank-linux-x86_64.tar.gz`, built on Ubuntu 24.04, so it needs glibc 2.39 or newer), each with a `.sha256` file. For any other system, build from the clone. On macOS:
+
+```sh
+curl -fLO https://github.com/JamieJ5926/frank/releases/latest/download/frank-darwin-arm64.tar.gz && \
+curl -fLO https://github.com/JamieJ5926/frank/releases/latest/download/frank-darwin-arm64.tar.gz.sha256 && \
+shasum -a 256 -c frank-darwin-arm64.tar.gz.sha256 && \
+tar -xzf frank-darwin-arm64.tar.gz && \
+frank-darwin-arm64/tools/install.sh --prebuilt
+```
+
+On Linux, use the `frank-linux-x86_64` names and `sha256sum -c`.
 
 `tools/install.sh --prebuilt [DIR]` installs already-built binaries. Plain `--prebuilt` installs all ten `BINARIES` from `target/dist` of an unpacked release pack (a pack is made by `tools/release-pack.sh`, maintainer only, not in this repository). A release pack's `target/dist` binaries come from a dist build (`cargo build --profile dist`). `--prebuilt DIR` installs a finished pair directory, such as a scripted pair that holds `frank`, `frank-daemon` and `frank-panel`: it requires `frank` and `frank-daemon` in `DIR` and installs the `BINARIES` present there. When `DIR` contains an `assets/` directory (as a verify-kit pair does), `--prebuilt DIR` stages and seeds the pair's own `assets/` (including its own `assets/old-frank`), so the shipped texts match the pair's revision; otherwise it uses the installer clone's assets as before. If the prefix already holds an unowned `BINARIES` name (or `NAME.prev`) that the pair does not include, `--prebuilt DIR` leaves the `.frank-installed` marker unwritten so `frank uninstall` leaves that file alone; the installed links into `.frank-install` still belong to the install. Neither form needs a C compiler, a Rust toolchain or a cargo build, `CARGO_TARGET_DIR` is ignored, and its marker has no `source` line, so `frank uninstall` names no checkout.
 
 To install binaries you already built, on the same machine or a copy of it, run `tools/install.sh --prebuilt <pair-dir>` with a directory that holds `frank` and `frank-daemon` (built with `cargo build --profile dist`, or from a release pack's `target/dist`). The install then compiles nothing.
 
-Before this is offered to anyone, these still need deciding or building:
+### Updating a --prebuilt install
 
-- Who builds the archives, and on which machine each one is built. Nobody has been named for it.
-- The targets: an Apple silicon Mac, and x86_64 and arm64 Linux.
-- Linux archives built against an old glibc, so they run on older distributions.
-- Where they are kept: not decided.
-- Whether macOS archives are signed. That decision is open.
+A `--prebuilt` install builds nothing and records no checkout, so `git pull && tools/install.sh` and `frank update` are not how you update it. Get the newer binaries (a newer release pack, or a new pair built elsewhere) and run the same command again: `tools/install.sh --prebuilt` in the unpacked newer pack, or `tools/install.sh --prebuilt <newer-pair-dir>`, with the same `--prefix` if you used one. Then run `frank daemon reload` if a daemon is running.
+
+There is no archive for arm64 Linux yet. The macOS programs are not signed with an Apple developer certificate; `curl` downloads them without the quarantine mark a browser adds.
 
 ## Optional programs
 
@@ -109,6 +119,6 @@ The machine guard file is shared by every agent directory on the machine and is 
 
 When it finishes it prints where your files are: `Your files are kept in <agent folder>: ...` with the names it found, and `The source checkout is <path>`, which you delete yourself.
 
-`frank uninstall --purge` also removes the Frank home (`~/.frank` unless `gate.home` says otherwise), which holds the agent folder. It asks again on a terminal, even with `--yes`. The full list of what is removed and kept is in [update.md](update.md#frank-uninstall).
+`frank uninstall --purge` also removes the Frank home (`~/.frank` unless `gate.home` says otherwise), which holds the agent folder. It asks again on a terminal, even with `--yes`. Use it instead of a plain `frank uninstall`: after it the `frank` command is usually gone, so delete the folder yourself. The `frank` command stays only when it is kept (an executable outside `update.binDir`, which uninstall prints as `kept ...`). The full list of what is removed and kept is in [update.md](update.md#frank-uninstall).
 
 The checkout is never removed. Delete the `frank` clone yourself when you no longer need it.

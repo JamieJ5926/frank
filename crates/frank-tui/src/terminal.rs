@@ -122,8 +122,13 @@ impl<B: Backend> Backend for PaletteBackend<B> {
         cells.clear();
         for (x, y, cell) in content {
             let mut copy = cell.clone();
-            copy.fg = crate::color::palette_colour(copy.fg);
-            copy.bg = crate::color::palette_colour(copy.bg);
+            // A kitty placeholder's fg colour carries the image id, so quantizing it would drop the
+            // picture on a terminal that still speaks kitty graphics via KITTY_WINDOW_ID without
+            // advertising true colour.
+            if !crate::kitty_image::is_placeholder(copy.symbol()) {
+                copy.fg = crate::color::palette_colour(copy.fg);
+                copy.bg = crate::color::palette_colour(copy.bg);
+            }
             cells.push((x, y, copy));
         }
         let result = self

@@ -10,6 +10,7 @@ use frank_settings::daemon::DaemonSettings;
 use frank_settings::update::UpdateSettings;
 use std::collections::{BTreeSet, HashMap};
 use std::env;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -23,6 +24,7 @@ use frank_settings::Settings;
 use frank_fs::path_utils::resolve_under;
 
 use crate::build_inputs::is_build_input;
+use crate::uninstall::INSTALL_MARKER;
 
 pub use frank_settings::update::InstallPolicy;
 
@@ -196,9 +198,7 @@ pub fn build_inputs_changed(update: &Update, from: &str, to: &str) -> Result<boo
 pub fn resolve(settings: &Settings, agent_dir: &Path) -> Result<Update> {
     let update = &settings.get::<UpdateSettings>();
     if update.repo.trim().is_empty() {
-        bail!(
-            "update.repo is empty: frank update is not set up on this install. To update, run git pull and then tools/install.sh in the Frank clone you installed from, with the same --prefix DIR you installed with if you used one"
-        );
+        bail!("{}", empty_repo_message(settings, agent_dir));
     }
     let repo = resolve_under(agent_dir, update.repo.trim(), "", "update.repo")?;
     if !repo.is_dir() {
@@ -233,6 +233,59 @@ pub fn resolve(settings: &Settings, agent_dir: &Path) -> Result<Update> {
         build_metrics_script: update.build_metrics_script.trim().to_string(),
         installed_scripts: update.installed_scripts.clone(),
     })
+}
+
+/// The refusal for an empty `update.repo`, told for the install kind the marker in the bin dir records. A clone build
+/// writes a `source <checkout>` line (tools/install.sh), so its instruction can name that clone. An archive install has no
+/// checkout to build from, so it is told to rerun `tools/install.sh --prebuilt` with newer binaries, with the same `--prefix DIR`
+/// it was installed with. No marker keeps the clone text. The marker read is the running install's: the prefix the running
+/// binary lives in, then `update.binDir`. A marker that cannot be read keeps the clone text, which names `update.repo`.
+fn empty_repo_message(settings: &Settings, agent_dir: &Path) -> String {
+    const CLONE: &str = "update.repo is empty: frank update is not set up on this install. To update, run git pull and then tools/install.sh in the Frank clone you installed from, with the same --prefix DIR you installed with if you used one";
+    let bin_dir = match install_dirs(settings, agent_dir) {
+        Ok(dirs) => dirs.bin_dir,
+        Err(error) => return format!("{CLONE}. The install marker was not read: {error:#}"),
+    };
+    let mut dirs = Vec::new();
+    if let Some(prefix) = running_prefix() {
+        dirs.push(prefix);
+    }
+    dirs.push(bin_dir);
+    let text = match read_install_marker(&dirs) {
+        Ok(Some(text)) => text,
+        Ok(None) => return CLONE.to_string(),
+        Err(error) => return format!("{CLONE}. The install marker was not read: {error}"),
+    };
+    if text.lines().any(|line| line.starts_with("source ")) {
+        return CLONE.to_string();
+    }
+    "update.repo is empty: frank update has no checkout to build from on this install, because it came from a prebuilt archive. To get newer programs, run tools/install.sh --prebuilt again with the newer archive, with the same --prefix DIR you installed with if you used one, then frank daemon reload".to_string()
+}
+
+/// The prefix the running `frank` was installed into. On Linux the executable resolves into
+/// `<prefix>/.frank-install/generations/<id>/`; elsewhere it is the folder the binary was run from.
+fn running_prefix() -> Option<PathBuf> {
+    let dir = env::current_exe().ok()?.parent()?.to_path_buf();
+    if let Some(generations) = dir.parent()
+        && let Some(install) = generations.parent()
+        && generations.file_name() == Some(OsStr::new(crate::generations::GENERATIONS_DIR))
+        && install.file_name() == Some(OsStr::new(crate::generations::INSTALL_ROOT))
+    {
+        return install.parent().map(Path::to_path_buf);
+    }
+    Some(dir)
+}
+
+/// The text of the first `.frank-installed` marker in `dirs` that exists. `Ok(None)` when none does.
+fn read_install_marker(dirs: &[PathBuf]) -> std::io::Result<Option<String>> {
+    for dir in dirs {
+        match fs::read_to_string(dir.join(INSTALL_MARKER)) {
+            Ok(text) => return Ok(Some(text)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(None)
 }
 
 /// Where an install puts its files and how many replaced builds it keeps, resolved from settings.

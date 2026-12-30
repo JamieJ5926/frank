@@ -23,7 +23,7 @@ use frank_settings::capacity::CapacitySettings;
 use crate::update::{self, BINARIES};
 
 /// The marker `tools/install.sh` writes into the bin dir. Its `source <checkout>` line names the checkout.
-const INSTALL_MARKER: &str = ".frank-installed";
+pub(crate) const INSTALL_MARKER: &str = ".frank-installed";
 /// The folder `tools/install.sh` stages each install in, inside the bin dir. A link into it is Frank's.
 const INSTALL_DIR: &str = ".frank-install";
 /// The end of the PATH line `tools/install.sh` appends to a shell startup file.
@@ -648,7 +648,7 @@ fn print_kept(removal: &Removal) -> io::Result<()> {
         println!("The source checkout is {source}: delete it yourself if you no longer need it.");
     }
     println!(
-        "To remove them too, run `frank uninstall --purge` (it deletes {}) or delete that folder yourself.",
+        "To remove them too, delete {} yourself. `frank uninstall --purge` does that only while Frank is still installed.",
         removal.home.display()
     );
     Ok(())

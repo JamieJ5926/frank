@@ -848,7 +848,7 @@ write_launcher
 case ":$PATH:" in
   *":$prefix:"*) ;;
   *)
-    # A default-prefix install puts its line in the startup file of $SHELL; fish, --prefix and the operator's own
+    # A default-prefix install puts its line in the startup file of $SHELL (bash sets an unset SHELL to the login shell); fish, --prefix and the operator's own
     # install keep the message only.
     rc=""
     case "$prefix_given$extra_tools:$(basename "${SHELL:-}")" in

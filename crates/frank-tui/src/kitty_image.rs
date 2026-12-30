@@ -58,6 +58,12 @@ pub fn placeholder(row: u16, col: u16) -> String {
     cell
 }
 
+/// Whether a cell's symbol is a kitty placeholder, whose fg and underline colours carry the image
+/// id and placement number rather than a colour to draw.
+pub fn is_placeholder(symbol: &str) -> bool {
+    symbol.starts_with(PLACEHOLDER)
+}
+
 /// The fg colour that names an image id.
 pub fn id_colour(id: u32) -> Color {
     Color::Rgb((id >> 16) as u8, (id >> 8) as u8, id as u8)

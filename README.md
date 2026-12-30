@@ -42,11 +42,11 @@ The install builds Frank from source with cargo. You do not need Rust first: whe
 
 The install builds the ten binaries with `cargo build --profile dist` and puts them in `~/.local/bin`. The list and the package names are in [docs/install.md](docs/install.md).
 
-To update: `git pull && tools/install.sh` in your clone.
+To update: `git pull && tools/install.sh` in your clone. After a `--prebuilt` install, [run it again with the newer binaries](docs/install.md#updating-a---prebuilt-install).
 
 ## Safety and network
 
-By default Frank runs tools without asking inside the folder where you start it: the model can run shell commands, write and edit files, and fetch web pages (`tools.approvalMode = "project"`). On macOS the shell sandbox (`sandbox.mode = "workspace-write"`) limits shell writes to that folder and stops shell network access; on Linux the sandbox stays `off` unless `bwrap` works at first start, and with `off` Frank asks before every shell command. Either way Frank asks before writing outside the project folder, deleting many files, publishing, or a shell command that uses the network. A shell command you already allowed, and on macOS one that only talks to this computer, is not asked about again. To make Frank ask before its tool calls and writes (its own bookkeeping tools, such as the to-do list, still run), run:
+By default Frank runs tools without asking inside the folder where you start it: the model can run shell commands, write and edit files, and fetch web pages (`tools.approvalMode = "project"`). On macOS the shell sandbox (`sandbox.mode = "workspace-write"`) limits shell writes to that folder and stops shell network access; on Linux the sandbox stays `off` unless `bwrap` works at first start, and with `off` Frank asks before every shell command. Either way Frank asks before writing outside the project folder, deleting many files, publishing, or a shell command that uses the network. When you allow a shell command that uses the network or leaves the project folder, the same command, in the same folder and environment, is not asked about again for those two reasons in that chat. Any other reason asks every time: a second `git push` asks again. On macOS a command that only talks to this computer is not asked about for network use. To make Frank ask before its tool calls and writes (its own bookkeeping tools, such as the to-do list, still run), run:
 
 ```sh
 frank config set tools.approvalMode always-ask
@@ -71,6 +71,8 @@ If `frank` is not found, open a new terminal first: the installer adds `~/.local
    ```
 
    For a reply with no account, go to step 3.
+
+   `frank doctor` also exits 1 until you have signed in or set up a key: its `credentials` row says `fail`, with `fix: frank login`.
 3. **A first reply with no account.** The scripted model answers from a file you write, with no network. Write the file, then run the model:
 
    ```sh
@@ -85,7 +87,7 @@ If `frank` is not found, open a new terminal first: the installer adds `~/.local
 
 Next, read [docs/first-start.md](docs/first-start.md), [docs/usage.md](docs/usage.md) and [docs/how-frank-works.md](docs/how-frank-works.md). What Frank sends, and where, is in [docs/privacy.md](docs/privacy.md). The full index is [docs/index.md](docs/index.md).
 
-To remove Frank, see [uninstall](docs/install.md#uninstall). It keeps your settings, sign-ins and sessions in `~/.frank`; `frank uninstall --purge` removes that folder too.
+To remove Frank, see [uninstall](docs/install.md#uninstall). It keeps your settings, sign-ins and sessions in `~/.frank`. To remove that folder too, run `frank uninstall --purge` instead; after a plain uninstall the `frank` command is usually gone (it stays only when it is kept, as uninstall prints), so delete `~/.frank` yourself.
 
 ## Measured
 

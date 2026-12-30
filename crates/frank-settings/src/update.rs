@@ -98,7 +98,7 @@ pub const ROWS: &[SettingMeta] = &[
         category: Category::Build,
         ty: SettingTy::Path,
         default: "",
-        doc: "The git checkout `frank update` fetches and builds from. Empty refuses the update with an error that names this key and says to run git pull and tools/install.sh in the Frank clone you installed from, with the same --prefix DIR if you used one. Global layer only: a project file must not be able to point an install at another checkout.",
+        doc: "The git checkout `frank update` fetches and builds from. Empty refuses the update with an error that names this key. A clone install is told to run git pull and tools/install.sh in the Frank clone it came from; an archive install (`tools/install.sh --prebuilt`, no clone) is told to rerun tools/install.sh --prebuilt with newer binaries, then frank daemon reload. Global layer only: a project file must not be able to point an install at another checkout.",
         project_settable: false,
         apply: Apply::NewProcess,
         scope: Scope::Machine,

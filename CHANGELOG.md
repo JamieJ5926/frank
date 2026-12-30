@@ -1,15 +1,16 @@
 # Changelog
 
-Frank follows [semantic versioning](https://semver.org). The first public release is version 0.1.x, where x is the landing count the public cut stamps (`tools/public-cut.sh`; 336 on the head this page was checked at).
+Frank follows [semantic versioning](https://semver.org). The first public release is version 0.1.x, where x counts the changes landed before the build; `frank --version` prints the full number.
 
 ## First public release, version 0.1.x
 
-First public release. Frank is installed from a clone of this repository; ready-made downloads are not published yet (see [docs/install.md](docs/install.md)).
+First public release. Frank is installed from a clone of this repository, or from the [ready-made downloads](docs/install.md#ready-made-downloads) for macOS on Apple silicon and Linux x86_64.
 
 ### Added
 
 - `frank`: a terminal chat, and print mode with `frank -p "message"`.
 - `frank-daemon`: one background program that runs the chats and agent sessions.
+- Many agents at once: `frank factory on` adds agent roles and a shared task board in a git project ([docs/lanes.md](docs/lanes.md)), and agents can run on other computers you connect ([docs/machines.md](docs/machines.md)).
 - `frank-panel`: a side panel page, and a web page (the portal) for projects, questions, chats, agents and settings.
 - Playbooks: runbooks that tell an agent role how to work.
 - Model access through a provider sign-in or a key you already have. A scripted model answers from a file you write, with no network, for a first run.

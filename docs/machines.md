@@ -18,7 +18,7 @@ The steps below are for a second Linux or macOS machine set up from the public c
 
    `frank daemon status` prints the `socket` line, for example `/home/you/.frank/agent/daemon/daemon.sock`. Use the exact path printed there as the machine's socket. `frank lane` never starts a daemon itself; the second machine's daemon must be running to answer the first machine.
 
-2. **Sign in or arrange a model credential.** A lane placed on the second machine resolves credentials there. Shared logins you have on the first machine are sent to it before a placed lane starts, or you can sign in on the second machine with `frank login`. For a try with no account, use the scripted model: write a reply file on the second machine ([format](first-start.md#a-first-reply-with-no-account-scripted-model)) and start its daemon with it, because the daemon reads the file once, when it starts:
+2. **Sign in or arrange a model credential.** A lane placed on the second machine resolves credentials there. Shared logins you have on the first machine are sent to it before a placed lane starts, or you can sign in on the second machine with `frank login`. For a try with no account, use the scripted model: write a reply file on the second machine ([format](first-start.md#a-first-reply-with-no-account-scripted-model)) and start its daemon with the variable that names it. The daemon reads the file once, at the first scripted request:
 
    ```sh
    frank daemon stop
@@ -102,4 +102,4 @@ After `remote.unreachableGrace` seconds without an answer (120 by default), the 
 
 ## Updating the machinery
 
-A second machine updates the same way as this one: `git pull && tools/install.sh` in its clone, then `frank daemon reload` or `frank daemon restart` there. `frank host update` can also install this build and send this machine's shared agent files over ssh, when `update.buildScript` and `update.installScript` are set; see [`frank host update`](update.md#frank-host-update). It refuses before touching the peer when `update.buildScript` is empty.
+A second machine updates the same way as this one: `git pull && tools/install.sh` in its clone (after a `--prebuilt` install, [run that again with newer binaries](install.md#updating-a---prebuilt-install)), then `frank daemon reload` or `frank daemon restart` there. `frank host update` can also install this build and send this machine's shared agent files over ssh, when `update.buildScript` and `update.installScript` are set; see [`frank host update`](update.md#frank-host-update). It refuses before touching the peer when `update.buildScript` is empty.
