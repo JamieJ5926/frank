@@ -476,10 +476,36 @@ fn argv0<'a>(args: &[&'a str]) -> &'a str {
         .unwrap_or("")
 }
 
-/// Every MCP-like process that descends from a `frank-daemon` in `table`. A process is MCP-like
-/// when an argument contains `mcp` (any case) or its argv0 is the file name of a configured stdio
-/// command. Its owner is the configured servers that command runs, with the first one's config
-/// source, else none. `frank-daemon` itself is never listed.
+/// Whether a process IS an MCP server by what it runs: its argv0 file name contains `mcp`, or, for
+/// a runtime or package runner, a path part of the script or package it runs does. Inline code
+/// (`-c`, `-e`, `-p`) runs no file, so its text never counts.
+fn is_mcp_program(args: &[&str]) -> bool {
+    const RUNNERS: [&str; 9] = [
+        "node", "nodejs", "python", "python3", "bun", "bunx", "deno", "npx", "uvx",
+    ];
+    const INLINE: [&str; 5] = ["-c", "-e", "-p", "--eval", "--print"];
+    let name = argv0(args);
+    if !RUNNERS.contains(&name) {
+        return name.to_lowercase().contains("mcp");
+    }
+    for arg in args.iter().skip(1) {
+        if INLINE.contains(arg) {
+            return false;
+        }
+        if arg.starts_with('-') {
+            continue;
+        }
+        return arg
+            .split('/')
+            .any(|part| part.to_lowercase().contains("mcp"));
+    }
+    false
+}
+
+/// Every MCP process that descends from a `frank-daemon` in `table`: one a configured stdio row
+/// owns, or one `is_mcp_program` says is an MCP server. Its owner is the configured servers that
+/// command runs, with the first one's config source, else none. `frank-daemon` itself is never
+/// listed.
 fn daemon_tree(table: &str, configured: &[McpServerEntry]) -> Vec<DaemonProc> {
     let procs: Vec<Proc> = table
         .lines()
@@ -530,13 +556,7 @@ fn daemon_tree(table: &str, configured: &[McpServerEntry]) -> Vec<DaemonProc> {
         .iter()
         .filter(|proc| argv0(&proc.args) != "frank-daemon")
         .filter(|proc| under_daemon(proc))
-        .filter(|proc| {
-            !owned_by(proc).is_empty()
-                || proc
-                    .args
-                    .iter()
-                    .any(|arg| arg.to_lowercase().contains("mcp"))
-        })
+        .filter(|proc| !owned_by(proc).is_empty() || is_mcp_program(&proc.args))
         .map(|proc| {
             let mut servers = owned_by(proc);
             let longest = servers
