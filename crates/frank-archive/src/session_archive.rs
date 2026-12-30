@@ -79,7 +79,7 @@ pub mod hit_move;
 mod landed_ancestry; use landed_ancestry::{mark_foreign_landed_by_ancestry, mark_master_landed_by_ancestry};
 mod head_identity; use head_identity::{same_commit, sha_key}; mod queue_trigger; pub use queue_trigger::{queue_ready_head, review_pass_head, verdict_pass_head};
 
-pub(crate) use checkpoint::{Checkpoint, appended_entries, checkpoint_position, open_transcript, position_hashes};
+pub(crate) use checkpoint::{Checkpoint, appended_entries, appended_entries_shared, checkpoint_position, open_transcript, position_hashes};
 use checkpoint::{read_checkpoint, renamed, stem_name};
 use lane_run::{LaneInput, LaneRun, backfill_lane_facts, delete_left_behind_reviews, keep_stored_identity, lane_run, rebuild_lost_rows, upsert_lane, upsert_stub, write_outcome_inputs};
 pub use lane_run::LaneRepair;
@@ -1993,7 +1993,7 @@ fn archive_file(
     {
         // One open serves the parse and the hashes, so both describe the same bytes.
         let read = open_transcript(path).and_then(|(mut handle, decoded_len)| {
-            let appended = appended_entries(&mut handle, &checkpoint, decoded_len)?;
+            let appended = appended_entries_shared(&mut *handle, path, &checkpoint, decoded_len)?;
             Ok((handle, appended))
         });
         // A file that cannot be opened, decompressed or parsed costs only itself: its rows and
@@ -2015,10 +2015,10 @@ fn archive_file(
         // A result whose call sits before the checkpoint has no command in this batch, so the file is
         // read in full and its row takes the command.
         // A typed user message whose pre-reply entry sits before the checkpoint is read in full, so its line is taken out.
-        let appended = appended.filter(|appended| {
+        let appended = appended.filter(|(appended, _)| {
             !(is_root && answers_unseen_call(&appended.entries)) && !rows::leaves_batch(&appended.entries)
         });
-        if let Some(appended) = appended {
+        if let Some((appended, reused)) = appended {
             // The file moved while this handle read it: the checkpoint would describe other bytes,
             // so it is not written and the next pass reads the file again.
             let after = fs::metadata(path)?;
@@ -2108,8 +2108,10 @@ fn archive_file(
             if marked {
                 pending.insert(file, (mtime_ms, size, parsed_bytes));
             }
-            // `files` counts whole-file opens; an append reads only its bytes.
-            report.parsed.bytes += appended.consumed;
+            // `files` counts whole-file opens; an append reads only its bytes, and none when the memo answered.
+            if !reused {
+                report.parsed.bytes += appended.consumed;
+            }
             return Ok(());
         }
     }

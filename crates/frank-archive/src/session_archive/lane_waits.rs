@@ -5,6 +5,8 @@ use frank_tool_api::names::{BASH, JOBS, TASK};
 use frank_types::JsonObject;
 use regex::Regex;
 use std::borrow::Cow;
+use std::fs::File;
+use std::io::{Read, Seek};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::SystemTime;
 
@@ -67,6 +69,7 @@ impl SpanKind {
 }
 
 /// One wait.log interval: the holder that waited, and when, in Unix seconds.
+#[derive(Clone)]
 struct Interval {
     holder: String,
     start: f64,
@@ -75,7 +78,7 @@ struct Interval {
 
 /// The wait.log intervals the attribution reads: build-slot waits and load waits, and the earliest time a row was
 /// accepted at, in Unix seconds.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct WaitLog {
     slots: Vec<Interval>,
     loads: Vec<Interval>,
@@ -181,13 +184,15 @@ fn end_load_wait(
     }
 }
 
-/// The wait.log rows the attribution reads. A claim row's wait ends at the claim, and so does a memory-wait or
-/// fallback-wait row's. A load row over its max opens a load wait, and a row at or under it closes that wait. A give-up
-/// row ends a pending load wait that opened inside its own window. A load wait still open at the end is dropped. Rows of
-/// any other shape are skipped.
-fn parse_wait_log(text: &str) -> WaitLog {
-    let mut log = WaitLog::default();
-    let mut pending: HashMap<String, f64> = HashMap::new();
+/// Parses the wait.log rows of `text` into `log` and `pending`, which carry on from whatever an earlier call left there.
+/// `text` is complete lines, each ending in a newline, and an empty `text` adds nothing. A claim row's wait ends at the
+/// claim, and so does a memory-wait or fallback-wait row's. A load row over its max opens a load wait, and a row at or
+/// under it closes that wait. A give-up row ends a pending load wait that opened inside its own window. A load wait still
+/// open after the last row stays in `pending` and makes no interval. Rows of any other shape are skipped.
+fn extend_wait_log(log: &mut WaitLog, pending: &mut HashMap<String, f64>, text: &str) {
+    if text.is_empty() {
+        return;
+    }
     // Rows end at \n only: a \r inside a row's detail is data, not a line end.
     for raw in text.strip_suffix('\n').unwrap_or(text).split('\n') {
         let line = drop_unknown_keys(raw);
@@ -196,7 +201,7 @@ fn parse_wait_log(text: &str) -> WaitLog {
                 continue;
             };
             log.note_row(end);
-            end_load_wait(&mut pending, &mut log.loads, &m[2], end - wait, end);
+            end_load_wait(pending, &mut log.loads, &m[2], end - wait, end);
             if wait > 0.0 {
                 log.slots.push(Interval {
                     holder: m[2].to_owned(),
@@ -225,7 +230,7 @@ fn parse_wait_log(text: &str) -> WaitLog {
                 continue;
             };
             log.note_row(end);
-            end_load_wait(&mut pending, &mut log.loads, &m[2], end - wait, end);
+            end_load_wait(pending, &mut log.loads, &m[2], end - wait, end);
         } else if let Some(m) = MEMORY_WAIT_ROW.captures(&line).or_else(|| FALLBACK_WAIT_ROW.captures(&line)) {
             let (Some(end), Ok(wait)) = (local_secs(&m[1]), m[3].parse::<f64>()) else {
                 continue;
@@ -240,7 +245,6 @@ fn parse_wait_log(text: &str) -> WaitLog {
             }
         }
     }
-    log
 }
 
 /// The wait.log path tools/build-slot.sh writes: in `$BUILD_SLOT_DIR`, or in the `gate.slotDir` setting when that
@@ -253,18 +257,72 @@ pub(super) fn wait_log_path(settings: &frank_settings::Settings, agent_dir: &Pat
         .map(|dir| dir.join("wait.log"))
 }
 
-/// The parsed wait.log, kept while its path, modification time and length are unchanged. The live file runs to
-/// megabytes and an archive pass reads it once per transcript.
+/// The parsed wait.log at one path, kept between reads. `log` and `pending` cover the complete lines of the first
+/// `parsed_upto` bytes. `tail` checksums the bytes just before that, so a later read can tell they are still the file's.
+/// `modified` and `len` are the file's metadata at the last read; while both still match, `log` is current. The live file
+/// runs to megabytes and an archive pass reads it once per transcript.
 struct CachedWaitLog {
     path: PathBuf,
     modified: SystemTime,
     len: u64,
+    parsed_upto: u64,
+    tail: u64,
     log: Arc<WaitLog>,
+    pending: HashMap<String, f64>,
 }
 
+/// The parsed wait.log, shared by the lanes of an archive pass. It is parsed once; after that only the bytes appended
+/// since the last read are parsed, while the bytes already parsed are unchanged.
 static WAIT_LOG_CACHE: Mutex<Option<CachedWaitLog>> = Mutex::new(None);
 
-/// The parsed wait.log at `path`, or `None` when the file cannot be read.
+/// How many bytes before a parsed position its checksum covers, and so how far a prefix check reads back.
+const TAIL_BYTES: usize = 4096;
+
+/// FNV-1a, 64-bit: the checksum of the bytes before a parsed position.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// The bytes of `path` from offset `from` up to `to`, or up to its end when it is shorter.
+fn read_range(path: &Path, from: u64, to: u64) -> Option<Vec<u8>> {
+    let mut file = File::open(path).ok()?;
+    file.seek(SeekFrom::Start(from)).ok()?;
+    let mut bytes = Vec::with_capacity((to - from) as usize);
+    file.take(to - from).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+/// Parses the complete lines of `path` past `state`'s parsed position, up to `len` bytes, into `state`. `None` when the
+/// bytes before that position no longer match `state.tail`: the file was rewritten or cut short, and the caller parses it
+/// from byte 0. A trailing line without its newline is left for a later read.
+fn extend_state(path: &Path, mut state: CachedWaitLog, len: u64) -> Option<CachedWaitLog> {
+    let from = state.parsed_upto;
+    let window = from.saturating_sub(TAIL_BYTES as u64);
+    let bytes = read_range(path, window, len)?;
+    // The parsed position is at `split` in `bytes`: the window holds the whole tail, or the whole prefix.
+    let split = (from - window) as usize;
+    if from != 0 && (bytes.len() < split || fnv1a(&bytes[..split]) != state.tail) {
+        return None;
+    }
+    let complete = bytes[split..]
+        .iter()
+        .rposition(|&byte| byte == b'\n')
+        .map_or(0, |at| at + 1);
+    let end = split + complete;
+    extend_wait_log(
+        Arc::make_mut(&mut state.log),
+        &mut state.pending,
+        &String::from_utf8_lossy(&bytes[split..end]),
+    );
+    state.parsed_upto = from + complete as u64;
+    state.tail = fnv1a(&bytes[end.saturating_sub(TAIL_BYTES)..end]);
+    Some(state)
+}
+
+/// The parsed wait.log at `path`, or `None` when the file cannot be read. The cached parse is extended by the bytes
+/// appended since its last read, when the bytes it already parsed are unchanged; otherwise the file is parsed from byte 0.
 fn wait_log(path: &Path) -> Option<Arc<WaitLog>> {
     let meta = std::fs::metadata(path).ok()?;
     let modified = meta.modified().ok()?;
@@ -278,14 +336,31 @@ fn wait_log(path: &Path) -> Option<Arc<WaitLog>> {
     {
         return Some(Arc::clone(&hit.log));
     }
-    let bytes = std::fs::read(path).ok()?;
-    let log = Arc::new(parse_wait_log(&String::from_utf8_lossy(&bytes)));
-    *cache = Some(CachedWaitLog {
-        path: path.to_path_buf(),
-        modified,
-        len,
-        log: Arc::clone(&log),
-    });
+    // The cached parse grows when its prefix still matches the file; otherwise the file is parsed from byte 0.
+    let grown = cache
+        .take()
+        .filter(|hit| hit.path == path && hit.parsed_upto <= len)
+        .and_then(|hit| extend_state(path, hit, len));
+    let mut state = match grown {
+        Some(state) => state,
+        None => extend_state(
+            path,
+            CachedWaitLog {
+                path: path.to_path_buf(),
+                modified,
+                len,
+                parsed_upto: 0,
+                tail: 0,
+                log: Arc::default(),
+                pending: HashMap::new(),
+            },
+            len,
+        )?,
+    };
+    state.modified = modified;
+    state.len = len;
+    let log = Arc::clone(&state.log);
+    *cache = Some(state);
     Some(log)
 }
 

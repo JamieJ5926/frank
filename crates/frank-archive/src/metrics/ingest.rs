@@ -356,7 +356,7 @@ pub(crate) fn ingest_appended(
         let row = checkpoint_row(conn, session_id)?;
         let Some((Some(parsed_bytes), Some(head_hash), Some(tail_hash), Some(revision), last_entry_id, Some(user_turns))) = row.clone() else { return Ok(None); };
         if revision != schema::STRUCTURE_REVISION { return Ok(None); }
-        // `appended_entries` reads only the offset and the two hashes of its checkpoint.
+        // `appended_entries_shared` reads only the offset and the two hashes of its checkpoint.
         let checkpoint = Checkpoint {
             workspace: String::new(),
             session_id: session_id.to_owned(),
@@ -371,10 +371,12 @@ pub(crate) fn ingest_appended(
         let Ok((mut file, decoded_len)) = archive::open_transcript(path) else {
             return Ok(None);
         };
-        let Some(appended) = archive::appended_entries(&mut file, &checkpoint, decoded_len)? else {
+        let Some((appended, reused)) =
+            archive::appended_entries_shared(&mut *file, path, &checkpoint, decoded_len)?
+        else {
             return Ok(None);
         };
-        let entries: Vec<Cow<'_, SessionEntry>> = appended.entries.into_iter().map(Cow::Owned).collect();
+        let entries: Vec<Cow<'_, SessionEntry>> = appended.entries.iter().map(Cow::Borrowed).collect();
         let mut args_by_call = owned_args(&entries)?;
         let Some(header) = read_header(path) else { return Ok(None); };
         let lane = header.lane.as_deref();
@@ -457,7 +459,9 @@ pub(crate) fn ingest_appended(
         )?;
         rollup::advance(&tx, session_id, &rollup_before)?;
         tx.commit()?;
-        parsed.bytes += appended.consumed;
+        if !reused {
+            parsed.bytes += appended.consumed;
+        }
         return Ok(Some(calls));
     }
 }

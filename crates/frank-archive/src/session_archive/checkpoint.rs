@@ -1,5 +1,7 @@
 use super::*;
 use std::io::{Read, Seek, SeekFrom};
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 /// How much of a file's head and tail a checkpoint's `head_hash` and `tail_hash` cover.
 const HEAD_BYTES: u64 = 4 * 1024;
@@ -84,6 +86,89 @@ pub(crate) fn appended_entries<R: Read + Seek>(
         })
         .collect();
     Ok(Some(Appended { entries, consumed }))
+}
+
+/// The most appended bytes the memo below holds at once. A pass with many grown transcripts keeps the
+/// recent small appends and drops the oldest entries when over the cap; one parse larger than this is
+/// not kept.
+const APPENDED_MEMO_MAX_BYTES: u64 = 4 * 1024 * 1024;
+
+/// The parse of one appended range, kept for the second reader of the same bytes in one archive pass. Both
+/// readers check the same checkpoint offset and head and tail hashes, and a file of the same length and mtime
+/// holds the same bytes, so an entry answers only with what those bytes parsed to. A file that changed
+/// between the two readers differs in mtime or size and is read again.
+struct CachedAppended {
+    path: PathBuf,
+    modified: Option<SystemTime>,
+    size: u64,
+    parsed_bytes: u64,
+    head_hash: String,
+    tail_hash: String,
+    consumed: u64,
+    appended: Arc<Appended>,
+}
+
+/// The kept parses, oldest first.
+static APPENDED_CACHE: Mutex<Vec<CachedAppended>> = Mutex::new(Vec::new());
+
+/// `appended_entries`, shared by the two readers of one archive pass. A hit on the memo returns the
+/// entries without reading `file`, with `reused` true, and removes the entry. A miss parses as
+/// `appended_entries` does and keeps the parse, up to `APPENDED_MEMO_MAX_BYTES` in total, for the next
+/// reader. A file without a readable mtime is never kept. `None` means what `appended_entries`' `None`
+/// means.
+pub(crate) fn appended_entries_shared(
+    mut file: &mut dyn ReadSeek,
+    path: &Path,
+    checkpoint: &Checkpoint,
+    size: u64,
+) -> anyhow::Result<Option<(Arc<Appended>, bool)>> {
+    let parsed_bytes = u64::try_from(checkpoint.parsed_bytes)?;
+    let modified = fs::metadata(path).ok().and_then(|meta| meta.modified().ok());
+    // The archive walk canonicalizes its session root while the metrics walk keeps the given spelling,
+    // so the two readers can name one file by `/tmp/...` and `/private/tmp/...`; the key is the
+    // canonical path so both spellings share an entry.
+    let key_path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let reused = {
+        let mut cache = APPENDED_CACHE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let at = cache.iter().position(|hit| {
+            hit.path == key_path
+                && hit.modified == modified
+                && hit.size == size
+                && hit.parsed_bytes == parsed_bytes
+                && hit.head_hash == checkpoint.head_hash
+                && hit.tail_hash == checkpoint.tail_hash
+        });
+        at.map(|index| cache.remove(index))
+    };
+    if let Some(cached) = reused {
+        return Ok(Some((cached.appended, true)));
+    }
+    let Some(appended) = appended_entries(&mut file, checkpoint, size)? else {
+        return Ok(None);
+    };
+    let appended = Arc::new(appended);
+    if modified.is_some() && appended.consumed > 0 && appended.consumed <= APPENDED_MEMO_MAX_BYTES {
+        let mut cache = APPENDED_CACHE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut held: u64 = cache.iter().map(|entry| entry.consumed).sum();
+        while held + appended.consumed > APPENDED_MEMO_MAX_BYTES && !cache.is_empty() {
+            held -= cache.remove(0).consumed;
+        }
+        cache.push(CachedAppended {
+            path: key_path,
+            modified,
+            size,
+            parsed_bytes,
+            head_hash: checkpoint.head_hash.clone(),
+            tail_hash: checkpoint.tail_hash.clone(),
+            consumed: appended.consumed,
+            appended: Arc::clone(&appended),
+        });
+    }
+    Ok(Some((appended, false)))
 }
 
 /// The name the newest `session_info` among `entries` sets: `Some(Some(name))` for a name,
