@@ -857,7 +857,9 @@ impl super::Ui<'_> {
             self.state.input.remember(self.prefs.input_history_limit);
             self.state.input.take();
             self.refresh_popup(true);
-            return Some(self.quit_flow());
+            let window = Duration::from_millis(self.prefs.quit_confirm_ms);
+            self.quit.arm(window, Instant::now());
+            return Some(Flow::Continue);
         }
         if let Some(flow) = self.vim_key(key) {
             return Some(flow);
@@ -1700,6 +1702,8 @@ impl super::Ui<'_> {
     /// browser or an open plan review takes no paste and keeps the draft untouched. Neither the chat
     /// input nor an open Config edit submits, queues or saves on a paste.
     pub(super) fn paste(&mut self, text: &str) {
+        // A paste is input like any key, so it closes the quit window the same way.
+        self.disarm();
         if frank_sidebar::focused() && frank_sidebar::lane_detail::is_open() && !self.column_hidden_by_ask() {
             if !frank_sidebar::lane_detail::agents_tree_focused() {
                 frank_sidebar::lane_detail::paste(text);

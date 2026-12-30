@@ -55,6 +55,14 @@ impl QuitConfirm {
         false
     }
 
+    /// Opens the quit key's window at `now` without counting a press, for a press that did something
+    /// else first (clearing a draft). A zero window stays closed.
+    pub(super) fn arm(&mut self, window: Duration, now: Instant) {
+        if !window.is_zero() {
+            self.armed = Some((Guarded::Quit, now + window));
+        }
+    }
+
     /// Whether the quit key's window is open at `now`, so its hint row draws.
     pub(super) fn armed(&self, now: Instant) -> bool {
         self.waits_for(Guarded::Quit, now)
