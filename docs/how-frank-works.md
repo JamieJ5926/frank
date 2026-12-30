@@ -109,7 +109,7 @@ Every subcommand clap accepts is listed, each invocation in full so a `grep` for
 
 **`/reply` and inbox items.** `/reply <text>` answers the agent that last messaged the root. `/reply <item-id> <answer>` answers a decision-inbox item instead, through the same `Answer` call as `frank inbox answer`; the form is taken only when `<item-id>` is an item the daemon lists, so other text still goes to the agent. The chat prints an item as `[<id>] <title>`, then its body, its options joined by ` | `, and a `/reply <id> <answer>` line while it is open.
 
-`tools/scratch.sh` is a repo script under `tools/`, not a `frank` command, so it is not in the subcommand table.
+Repository maintenance scripts are not `frank` commands, so they are not in the subcommand table.
 
 **Chat input.** Magic keywords ([settings.md](settings.md#magic-keywords)), image paste with Ctrl+V or Alt+V (no docs page here), tree label editing (no docs page here), select and copy (no docs page here), `@path` imports in context files (no docs page here), `@dir/` folder listings (no docs page here), `roles/root/system.md` ([configuration.md](configuration.md#root-prompt)), and `Ctrl+[` for the previous tab ([tui.md](tui.md#keys-and-keybindings)).
 

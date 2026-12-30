@@ -1,6 +1,6 @@
 # Measured numbers
 
-Each row was measured on one Mac and names the version it was measured on. Rows marked 0.1.245 (`38ffdf77`) were measured on a copy of the scripted pair of that version, built by `tools/probe/scripted_pair.sh` (`--profile dist --features frank-cli/scripted`), with its `frank-print` beside `frank`: a print run without that sibling reads about 45 MiB instead of 36 MiB. Those rows come from the second of two same-day sessions that measured both versions; the timing, lane and daemon readings of those sessions are not used, because the laptop was busy. Rows marked 0.1.228 (`e31a4be1`) keep their earlier readings. These are not claims about other machines or other loads.
+Each row was measured on one Mac and names the version it was measured on. Rows marked 0.1.245 (`38ffdf77`) were measured on a copy of the scripted pair of that version, built with `--profile dist --features frank-cli/scripted`, with its `frank-print` beside `frank`: a print run without that sibling reads about 45 MiB instead of 36 MiB. Those rows come from the second of two same-day sessions that measured both versions; the timing, lane and daemon readings of those sessions are not used, because the laptop was busy. Rows marked 0.1.228 (`e31a4be1`) keep their earlier readings. These are not claims about other machines or other loads.
 
 ## Measured on 0.1.245 (`38ffdf77`)
 

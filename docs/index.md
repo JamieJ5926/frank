@@ -29,7 +29,7 @@ Start with these three pages:
 | [lanes.md](lanes.md) | Lanes: an agent run the daemon keeps track of, how a parent starts one, its budget, and how it settles. |
 | [machines.md](machines.md) | Running a lane on a second machine: ssh setup, `frank host add` and `status`, `[repos]` on the peer, starting a job there, and connection loss. |
 | [rpc.md](rpc.md) | The json and rpc modes, the line protocol, the command table, and the ACP client (`frank acp-client`). |
-| [update.md](update.md) | `frank update`: the installed binaries, the `[update]` settings, and the live reload before an install. |
+| [update.md](update.md) | `frank update`: the installed binaries, the `[update]` settings, the install throttle and the install gate. |
 | [privacy.md](privacy.md) | What Frank sends over the network and where, and what stays on your computer. |
 | [hub](tools.md#hub) | The agent hub: inboxes, channels and the `hub` tool agents use to message each other. |
 | [project-chat.md](project-chat.md) | One standing chat per project: setup, opening it in a terminal, the side panel or a new tab. |

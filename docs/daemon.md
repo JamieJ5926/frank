@@ -1,7 +1,5 @@
 # The `frank-daemon` binary
 
-The `tools/` scripts this page names, except `tools/install.sh` and `tools/launcher/`, are kept for the maintainers and are not in this repository.
-
 `frank-daemon` is the binary of the `frank-daemon-bin` package, built and installed beside `frank`. `frank daemon start`
 spawns it: `frank-daemon-control` (`daemon_spawn.rs`) runs `<bin dir>/frank-daemon`, the file
 next to the `frank` that was run. Nothing else starts it.
@@ -212,8 +210,6 @@ request (`agent_tree::is_stalled`). A provider outage wait re-announces itself e
 takes its last activity from the peer's own timestamps, compared with this machine's clock without offset
 correction, so a skewed peer clock moves that check.
 
-`tests/lanes/reload-live-probe.sh` checks both paths on scratch daemons.
-
 Startup order after an exec is: arm the reload deadline (`daemon.reloadReadySecs`),
 lifetime lock, orphan-group sweep, `mark_pending`, lane load, session-registry load
 (every descriptor file), socket bind or adopt of the exec-carried listener, then
@@ -239,17 +235,16 @@ starting, and a later start prints no rollback refusal. The known cost is that a
 holds the lock until `frank daemon stop --force`. When the builds differ and `frank-daemon.prev` is unreadable or is
 not the replaced build, the rollback is refused: the reason is written to `daemon.log` and the daemon exits.
 
-`tests/daemon/stop-during-start.sh [trials]` was deleted by commit `532f3a1b62a` (2026-12-07, with the other Rust tests and test scripts). It checked that a SIGTERM which lands while the daemon is still starting is drained once and the process exits (an earlier issue). No test in the tree checks this now.
-
 ## Scripted build
 
 The `scripted` feature of `frank-cli` builds the scripted provider into both binaries: it forwards to
 `frank-providers/scripted`, and `crates/frank-providers/src/lib.rs` installs it in each. It is on by default
 (`default = ["scripted"]` in `crates/frank-providers/Cargo.toml`), so every `frank`, `frank-daemon` and release build carries it. Only a build of `frank-providers` alone with `--no-default-features` leaves it out.
-A daemon reads `FRANK_SCRIPTED_REPLIES_FILE` once, when it starts (`crates/frank-ai-scripted/src/lib.rs`).
-A scripted lane therefore needs the variable set on `frank daemon start`, not only on
-`frank lane spawn`; a daemon started without it fails the lane with
-`scripted: FRANK_SCRIPTED_REPLIES: environment variable not found`.
+A daemon reads the file `FRANK_SCRIPTED_REPLIES_FILE` names once, at the first scripted request
+(`crates/frank-ai-scripted/src/lib.rs`). It looks the variable up in its own environment, so a scripted lane
+needs it set on `frank daemon start`, not only on `frank lane spawn`; a daemon started without it (and without
+`FRANK_SCRIPTED_REPLIES`) fails the lane with
+`scripted: FRANK_SCRIPTED_REPLIES or FRANK_SCRIPTED_REPLIES_FILE: environment variable not found`.
 `FRANK_SCRIPTED_DELTA_PAUSE_MS` (default 0, read by the daemon once) waits that many milliseconds after
 each text or thinking delta of a reply, so a long reply streams over seconds for a scratch panel capture.
 A `FRANK_SCRIPTED_REPLIES` entry of `{"hang": true}` is a model request that never answers: it opens the lane's inflight meter and ends only when the lane is cancelled (`crates/frank-ai-scripted/src/lib.rs`).
@@ -336,7 +331,7 @@ loopbackListenSeats = ["verifier"]
 finishes, with the big-store rows last among the checks, before `silent faults`; `--json` prints one array at the end.
 The disk rows themselves only measure; each FAIL row's `fix` names the enforcer that reclaims. Two of them run
 only when their owners run: the sessions vacuum runs on an explicit prune (`sessions.vacuumAfterPrune`, and
-`store_caps` compression can be turned off), and the mirror `gc --auto` runs inside build-slot's free-space
+`store_caps` compression can be turned off), and the mirror `gc --auto` runs inside the build script's free-space
 prune, not in reaction to `doctor.gitStoreMaxGb`. A FAIL row alone reclaims nothing.
 
 - `lane-targets`: the build output of every lane under the lanes root — `lanes.laneTargetMaxGb` (20 GiB).
@@ -344,16 +339,9 @@ prune, not in reaction to `doctor.gitStoreMaxGb`. A FAIL row alone reclaims noth
   directly in `<lane>`, and every one in `<lane>/tmp` and `<lane>/scratch*`, at any depth; a git checkout
   is not itself a target outside `wt`, symlinks
   are not followed and the 200000-entry scan cap counts per lane. The row shows the settled and running shares
-  and holds their total to the bound. Only settled lanes can be cleaned: `python3 tools/lane-reclaim.py
-  --targets-only --delete` removes their build output (from `tmp` what the tool's strip rule takes, and
-  `target`, `node_modules` and the like directly in `<lane>` and `<lane>/wt`, whole) and, from the cargo targets
-  nested in `tmp` and `scratch*` of every settled lane, revivable ones included, the build output only: their `.fingerprint`, `doc` and other files stay.
-  That pass keeps every other file in the `tmp` and `scratch*` of a revivable lane. The row counts a whole target, so it still
-  counts what the cleaner leaves of a nested one, about 1 percent. See the runbook for what
-  else stays. The `--delete` pass without `--targets-only` (the `lane-reclaim` schedule) also removes lane folders; the
-  `tools/lane-reclaim.py` row of root-tools.md says what it removes and keeps.
+  and holds their total to the bound. Only settled lanes can be cleaned; the daemon's passes are described below.
 
-  `frank lane revive` can continue a lane that ended failed, cancelled or out of budget and has a transcript. The daemon removes the whole lane folder of every ended lane (completed, failed, cancelled or budget) at settle or within one 60 s retire tick, after saving unsaved work to verified bundles under `<agent_dir>/data/lanes-kept`; a revive checks out a fresh worktree from the lane's branch and reapplies `frank/wip/<lane>`. Running or held lanes, a folder a running or held revived lane works in, a held restart casualty (for `max(lanes.casualtyKeepSecs, lanes.worktreeKeepHours)`), `lanes.keepLaneIds`, a dir a live process names or holds open, and a failed save keep their folder (`tools/lane-reclaim.py` has its own rule).
+  `frank lane revive` can continue a lane that ended failed, cancelled or out of budget and has a transcript. The daemon removes the whole lane folder of every ended lane (completed, failed, cancelled or budget) at settle or within one 60 s retire tick, after saving unsaved work to verified bundles under `<agent_dir>/data/lanes-kept`; a revive checks out a fresh worktree from the lane's branch and reapplies `frank/wip/<lane>`. Running or held lanes, a folder a running or held revived lane works in, a held restart casualty (for `max(lanes.casualtyKeepSecs, lanes.worktreeKeepHours)`), `lanes.keepLaneIds`, a dir a live process names or holds open, and a failed save keep their folder.
 
   The daemon runs two lane target passes. `sweep_lane_targets`, at the retire timer's start and then about once a minute, looks only at the fixed places: `<lane>/wt/target` (when the worktree ignores it), each `<lane>/wt/target.partial.*`, `<lane>/target`, and `<lane>/tmp/target` (only when `tmp` is a real directory, not a symlink), each only where cargo marked it. For each one it removes the dir whole when cargo's own entries are all it holds, else only those entries, and it removes nothing when the dir holds `.git` or a git-tracked file. It lists only each lane folder's top level and never walks a folder's tree; it is the pass that keeps the `lanes.reclaimGraceMinutes` settled lanes clean. `sweep_lane_targets_bounded`, below, looks at those places except `<lane>/wt/target.partial.*`, and also at `<lane>/scratch*/target`, at `tmp` or a `scratch*` itself when cargo built there, and at a cargo target directly in `<lane>`. Settle retire removes the whole lane dir (see "What a settled lane keeps" below). The reclaim or refusal trigger is decided by
   `crates/frank-loadbalance` (`disk.rs`).
@@ -373,11 +361,11 @@ prune, not in reaction to `doctor.gitStoreMaxGb`. A FAIL row alone reclaims noth
   `<lane>/wt/target` it takes only cargo's own entries: profile and target-triple dirs, `CACHEDIR.TAG`,
   `.rustc_info.json`, cargo's lock and report files, the `.seed-sha` build stamp, `doc`, `tmp` and `package`.
   Each goes whole, a hand-made file inside one included. Anything else at the target's top level stays, and so
-  does the target. From any other target in the lane dir, one directly in it included, it takes what `tools/lane-reclaim.py` takes there
+  does the target. From any other target in the lane dir, one directly in it included, it takes only build output
   (`cargo_parts`): in each profile dir the files cargo would name so in `deps`, `examples`, `build` and
   `incremental` (`build/<pkg>/out` whole), and each program or library a `<stem>.d` beside it names. Every
   other file stays, `doc`, `tmp`, `package`, the marker files and notes included, and so do a profile dir or
-  folder holding a git checkout and, unlike in that tool, any symlink.
+  folder holding a git checkout and any symlink.
   A target whose removal would free under 64 MiB is skipped. A target is never taken while a process's command line names it
   or a running lane uses its lane dir: the lane itself, a lane it was revived from, the dir its cwd is in, or one
   a bash or eval call of its transcript works in. The sweep uses the roster the daemon held when the pass
@@ -386,7 +374,7 @@ prune, not in reaction to `doctor.gitStoreMaxGb`. A FAIL row alone reclaims noth
   total stays over the bound and running lanes hold some of it, one log line says so.
 - `tmp-roots`: `${TMPDIR:-/tmp}` scratch roots — `doctor.tmpMaxGb` (10 GiB); the reclaim or refusal trigger is decided by
   `crates/frank-loadbalance` (`disk.rs`).
-- `git-store`: the build mirror `$root/mirror.git` — `doctor.gitStoreMaxGb` (20 GiB); the build slot's
+- `git-store`: the build mirror `$root/mirror.git` — `doctor.gitStoreMaxGb` (20 GiB); the build script's
   remote prune runs `git --git-dir="$root/mirror.git" gc --auto --prune=2.weeks.ago` after its worktree prune;
   the reclaim or refusal trigger is decided by `crates/frank-loadbalance` (`disk.rs`).
 - `transcripts`: the session transcript tree — `sessions.maxBytesGb` (0 = off); daemon `store_caps`
@@ -445,8 +433,8 @@ ago (within 24 h), `n/a` when there is no such sample, and the cap when one is s
 `sessions.maxBytesGb` for `transcripts`, `doctor.sessionsDbMaxGb` for `sessions_db`, `metrics.maxDbBytes` for
 `metrics` (shown only; the `metrics_db` row above judges it), `doctor.lanesMaxGb` (200 GiB, 0 = no cap) for
 `lanes_workspace`, `gate.scratchRootMaxGb` for `scratch_root`, and `maxGb` for an extra store. A `lanes_workspace` row
-over its cap FAILs and names its cleaner, the `lane-reclaim` schedule (`tools/lane-reclaim.py --delete`, which keeps
-the newest 40 lanes). A path that does not exist is skipped. The disk map, a separate record of where the disk goes and what cleans each place, is written by the lane-reclaim pass beside these rows: see the disk map.
+over its cap FAILs and names the `lane-reclaim` schedule as its cleaner; that schedule is the maintainers' and is not in
+the public copy. A path that does not exist is skipped.
 
 Each run measures and samples the database files. A directory store is walked and sampled when its last sample is
 `doctor.storeWalkHours` old (default 6; 0 walks on every run); until then the run reuses that sample's bytes, adds no
@@ -456,9 +444,8 @@ cleaned store passes on the next run. Samples append to `<agent>/data/store-size
 and `measure`; `measure` is `tree` for a whole-tree walk and empty for a database file. Older four-column rows
 still read, but four-column `transcripts` rows, which missed nested transcripts, are not used as a baseline.
 Samples older than a day are thinned to the last per store per day. The size is apparent bytes, a hard-linked
-file counted once, symlinks not followed, the same measure as `mo analyze`. The standing check `doctor` in
-`tools/standing-checks.toml` (`every = "30m"`) is what runs this regularly. The walk runs on its own threads beside
-the other checks.
+file counted once, symlinks not followed, the same measure as `mo analyze`. Each `frank doctor` run takes the samples, so run it
+(or schedule it) as often as you want history. The walk runs on its own threads beside the other checks.
 
 ### What a settled lane keeps
 
@@ -504,7 +491,7 @@ runs at daemon start and then every 60 seconds; setting `daemon.heartbeatSecs` t
 lists the lanes root and judges each lane from the daemon's memory. While either file exists but cannot be read
 and no read has yet succeeded, the sweep deletes nothing and tries again on the next tick.
 
-The daemon runs a scheduled `git gc` on its `--cwd` (`crates/frank-daemon/src/git_gc.rs`, started from `crates/frank-daemon/src/lib.rs`). Passes are `daemon.gitGcSecs` apart, also across daemon reloads and restarts: a `git gc` that succeeds writes `frank-git-gc` in the repository's git directory, and a starting daemon waits out the rest of the interval since that file's modification time. A missing, unreadable or future-dated file counts as never run, so the first pass then runs at daemon start. A failed `git gc` is not recorded. A scratch daemon (agent directory under the temp directory or `/tmp`) and a lane-scoped one (under `lanes/<lane>/`) never run the pass. A pass is skipped, and retried after `daemon.gitGcRetrySecs`, when a process whose command line names `frank-factory gate`, `frank-factory.`, `frank-factory land`, `frank land`, `land-batch.sh`, `land-branch.sh` or `root-land.sh` is running, or when the process list cannot be read.
+The daemon runs a scheduled `git gc` on its `--cwd` (`crates/frank-daemon/src/git_gc.rs`, started from `crates/frank-daemon/src/lib.rs`). Passes are `daemon.gitGcSecs` apart, also across daemon reloads and restarts: a `git gc` that succeeds writes `frank-git-gc` in the repository's git directory, and a starting daemon waits out the rest of the interval since that file's modification time. A missing, unreadable or future-dated file counts as never run, so the first pass then runs at daemon start. A failed `git gc` is not recorded. A scratch daemon (agent directory under the temp directory or `/tmp`) and a lane-scoped one (under `lanes/<lane>/`) never run the pass. A pass is skipped, and retried after `daemon.gitGcRetrySecs`, when a process whose command line names `frank-factory gate`, `frank-factory.`, `frank-factory land`, `frank land`, or one of this repository's own landing scripts, is running (the full list is in `git_gc.rs`), or when the process list cannot be read.
 
 ## Job journal and exit-record writes
 
@@ -545,7 +532,7 @@ session archive (`sessions.sqlite`) on that thread:
 
 - task-spawn lane facts are handed per child to the same one facts writer thread as settle facts (`lane_facts::submit_lane_facts`); the spawn does not wait for the write;
 - settle facts go through `record_settle_facts` in `crates/frank-daemon/src/lanes/settle.rs`, which counts commits in `spawn_blocking` and hands the facts to the one facts writer thread of the archive (`lane_facts::submit_lane_facts`); the lane's settle does not wait for the write. The writer keeps one connection and writes in arrival order, up to 256 lanes per transaction. A locked archive keeps the batch and retries until it is written (`lane settle facts kept while the archive is locked` in `daemon.log`); any other error prints each lane and drops it. The queue holds 65536 lanes; at that bound a settling lane waits up to the archive busy timeout for room, then prints its facts and drops them;
-- a reviewer lane's verdict is written at settle, not left to the next pass: `record_settle_review` in the same file (`crates/frank-daemon/src/lanes/settle.rs#record_settle_review`, called from `crates/frank-daemon/src/lanes/runtime/turn.rs` for the reviewer seat) runs in `spawn_blocking`, writes a stub `lane_runs` row (`INSERT OR IGNORE`, `SETTLE_LANE_STUB`) for a lane the pass has not archived yet, marks the lane settled and ingests the review run (`session_archive::ingest_review_run`), retrying a busy or locked archive up to about 120 s (250 ms doubling to a 5 s cap between attempts; any other error returns at once), so the review gate normally sees the verdict without waiting for the next archive pass; if that write fails, the fallback is the next pass's `backfill_review_runs` (`crates/frank-archive/src/session_archive/review.rs#backfill_review_runs`), whose wall-clock bound is unverified live — no measured minutes are claimed for it. When the ingest leaves a reviewer PASS as the lane's newest `review_runs` row (`review_pass_head` in `crates/frank-archive/src/session_archive/queue_trigger.rs`), the settle spawns a thread that runs `queue_ready_head` in the same file for the lane's project directory, else its cwd: in the main checkout it runs `python3 <task.readyRescueScript> --head <sha> --queue` (nothing when that key or `task.landQueueScript` is empty) unless `python3 <task.landQueueScript> list` already shows that sha (by a prefix of at least 7 characters) as queued, batched, held or landed, so the head is queued at once instead of waiting for the next run of `task.readyRescueScript`; a project with no `ready_rescue.py` is left silent, a failed script call is logged and left to the timer, and each script call is bounded at 60 s; A verifier lane's `verdict` row and lane_runs.report are written the same way at settle: `record_settle_state` calls `session_archive::ingest_verdict_lane`, which synthesizes the lane row if needed and runs the archive pass's own `backfill_lane_reports` and `backfill_lane_verdicts` for that lane alone, then queues a PASS through `queue_ready_head` on its own thread.
+- a reviewer lane's verdict is written at settle, not left to the next pass: `record_settle_review` in the same file (`crates/frank-daemon/src/lanes/settle.rs#record_settle_review`, called from `crates/frank-daemon/src/lanes/runtime/turn.rs` for the reviewer seat) runs in `spawn_blocking`, writes a stub `lane_runs` row (`INSERT OR IGNORE`, `SETTLE_LANE_STUB`) for a lane the pass has not archived yet, marks the lane settled and ingests the review run (`session_archive::ingest_review_run`), retrying a busy or locked archive up to about 120 s (250 ms doubling to a 5 s cap between attempts; any other error returns at once), so the review gate normally sees the verdict without waiting for the next archive pass; if that write fails, the fallback is the next pass's `backfill_review_runs` (`crates/frank-archive/src/session_archive/review.rs#backfill_review_runs`), whose wall-clock bound is unverified live — no measured minutes are claimed for it. When the ingest leaves a reviewer PASS as the lane's newest `review_runs` row (`review_pass_head` in `crates/frank-archive/src/session_archive/queue_trigger.rs`), the settle spawns a thread that runs `queue_ready_head` in the same file for the lane's project directory, else its cwd: in the main checkout it runs `python3 <task.readyRescueScript> --head <sha> --queue` (nothing when that key or `task.landQueueScript` is empty) unless `python3 <task.landQueueScript> list` already shows that sha (by a prefix of at least 7 characters) as queued, batched, held or landed, so the head is queued at once instead of waiting for the next run of `task.readyRescueScript`; a project with no such script is left silent, a failed script call is logged and left to the timer, and each script call is bounded at 60 s; A verifier lane's `verdict` row and lane_runs.report are written the same way at settle: `record_settle_state` calls `session_archive::ingest_verdict_lane`, which synthesizes the lane row if needed and runs the archive pass's own `backfill_lane_reports` and `backfill_lane_verdicts` for that lane alone, then queues a PASS through `queue_ready_head` on its own thread.
 - the archive pass runs in a short-lived `frank-daemon --archive-pass` child process, which the archive thread in `crates/frank-daemon/src/archive_loop.rs` starts every `sessionSearch.archiveSecs` (default 600) measured from the previous pass's start — so passes start `max(archiveSecs, pass duration)` apart, a pass longer than the interval being followed at once — and waits for, so the pass heap returns to the OS at child exit, and the child takes the sessions root, index file, archive file and `metrics.enabled` the daemon resolved at its start (a pin whose path is not UTF-8 travels to the child by environment, `FRANK_ARCHIVE_INDEX_PATH`/`FRANK_ARCHIVE_ARCHIVE_PATH`/`FRANK_ARCHIVE_SESSION_ROOT`, because argv cannot carry it); a pass still running after ten intervals (at least 60 s) is killed and logged as timed out, and the child ends itself at that same deadline (exit 124), so a hung pass cannot hold the archive lock past a reload; the daemon also passes its own pid (`--daemon-pid`), and the child ends itself (exit 1) as soon as that process is no longer its parent, so a pass does not keep running after `frank daemon stop` or a killed daemon (a reload execs at the same pid, so a pass runs through it; a `--archive-pass` run by hand without the flag runs to its end); a pass ended that way leaves the archive usable, its lock free and its checkpoints for the next pass; the pass pins the index file the daemon resolved for both ingestion and prune, so a live `metrics.dbPath` edit does not split them, and it writes the archive file the daemon resolved (`--archive-path`), so a live `sessionSearch.archivePath` edit cannot split it from the settle facts; a last-good floor whose record is unreadable at pass time runs that pass on the slim floor and notes it in `daemon.log`. The child's stderr is `daemon.log` itself, opened to append, and its stdout is discarded: it writes its own stamped `session archive phases:`, retry and result lines there, so a pass that runs across a reload still reports and still prunes; the daemon logs only a pass it could not start, one it killed at the deadline or one that exited non-zero. The child does not rotate the log: a pass still running when `daemon.log` rotates writes its later lines to `daemon.log.1` (and loses them if it rotates twice during the pass), so read both files; other lines the pass's libraries print carry no time stamp, and a foreground daemon does not echo the pass's lines to its terminal. A pass costs one `stat` and two checkpoint lookups per session file whether or not the file changed, so the interval is what divides that cost: a 282k-file tree on 2026-12-11 cost about 12 s of one core per pass in a debug build, not counting the content read of the files that did move. The two lookups go through a cached prepared statement (`Connection::prepare_cached` in `is_checkpointed` and `is_headerless`), so no SQL is parsed per file; the same pass's metrics prune (`prune_metrics` in `crates/frank-daemon/src/archive_loop.rs`) opens the index with the pinned `metrics.busyTimeoutMs` raised to at least 30 s and, on a locked database, retries the whole prune and reclaim up to five times after the first attempt (2/5/10/20/30 s, each logged), always with `may_rewrite = false` for both prune and reclaim, so converting a default-vacuum index remains `frank usage --prune` only;
 - ask outcomes are recorded by `record_ask_outcomes_detached` in `crates/frank-tools-lanes/src/answers.rs`, which queues the finished turn; at most 4 blocking tasks (`ASK_WORKERS`, started on demand with `detach`, a dropped `tokio::task::spawn_blocking` handle, and ending when the queue is empty) drain the queue, so at most 4 judge calls and archive waits run at once and the settle facts writer is not involved. The queue holds 65536 turns (`ASK_QUEUE`); a turn arriving at a full queue is printed as left to the next archive pass and dropped, and only a root transcript is queued. A lock that outlasts the archive busy timeout fails that one job, and the next pass backfills it. When the runtime stops, the workers keep taking jobs for the archive busy timeout, then print how many ask outcomes are left to the next archive pass and drop them (a job already running is waited for). The runtime calls it from `crates/frank-runtime/src/runtime/chat.rs#end_run`;
 - the user-message ask label is written by `record_user_ask` in `crates/frank-runtime/src/runtime/chat.rs`, in its own tokio task, which waits for the transcript writer without holding a blocking thread and then runs the label in `tokio::task::spawn_blocking` (crates/frank-runtime/src/runtime/chat.rs#record_user_ask); a read-only session open waits only for lines queued for its own file. A session whose header names a lane starts no task, because a lane's message is never labelled and the entry sink and the archive pass archive it; it still starts one when the global `sessionSearch.enabled` is off (no sink) or `sessionSearch.archiveSecs` is `0` (no pass);
@@ -660,8 +647,7 @@ root's lane tools follow it, while the root's own session stays on `daemon.dir`.
   (`frank_settings::daemon::is_lane_scoped`, read by `idle_exit_secs` in `frank-daemon-control`): it
   exists for that lane's own test and has no owner once the lane settles. Such a daemon also starts no
   peer forwards, because an open forward keeps `idle_for` non-zero and the daemon could then never exit
-  on idle. On 2026-12-09, 36 such daemons outlived their lane for hours and were cleared by
-  `tools/scratch.sh reap`.
+  on idle.
 - A scratch or lane-scoped daemon also exits when its `--dir` is removed or replaced, whatever the idle
   keys say. The check runs on the idle tick, so at most one quiet period (`daemon.heartbeatSecs`, or
   `daemon.idleTickMs` when that is longer) later when the daemon is quiet.
@@ -670,7 +656,8 @@ With `daemon.lanesDir` set, the daemon at `daemon.dir` is the root daemon and ru
 work: no pool top-up or refill tick, no refill feed, no schedules, no lane resume or remote reattach, no
 scratch sweep and no peer forwards (`DaemonSettings::lanes_elsewhere` in `crates/frank-daemon/src/lib.rs`).
 The lane daemon runs them. The archive, spill and backup loops stay on the root daemon: they cover its own
-sessions. The setup is one command, `bash tools/root-split-cutover.sh apply` (cutover).
+sessions. To split them, give the second daemon its own agent directory as above, set
+`daemon.lanesDir` to its daemon directory, and start both daemons.
 
 The daemon that owns the peer forwards checks `[machines]` on every `daemon.seatRefreshMs` tick, against the
 generation its seat resolver holds, so the forwards follow an edit live with no reload needed. A removed row
@@ -752,8 +739,6 @@ When the connection of a `task` wait on a lane daemon's `lane_follow` is cut, it
 again, pausing `lanes.followPollMs` between tries, for a window of twice `daemon.startTimeoutMs` per outage (any
 answer, or an attempt that itself lasts the window, starts a fresh window); past the window it returns the
 transport error. A daemon refusal and a lane that is no longer on the daemon are final.
-`tests/lanes/root-daemon-split.sh` runs both cases.
-
 ### Credentials of a placed lane
 
 A placed lane resolves its credentials on the machine that runs it. That machine reads its own agent directory's model catalog, the shipped rows with its `models.toml` overlaid on them (`crates/frank-ai/src/catalog.rs#load_merged`), then its `accounts.toml` and its logins. Before the placement's credential check, the placing daemon ships its locally held shared logins — every eligible stored login, not filtered to the lane or its models — to every `[machines]` row without a `relaySocket` (see the shipment paragraph below), and sends the model ids the lane walks. A row that sets `relaySocket` gets the key holder's model rows instead, written to `<agent_dir>/relay.toml` on the peer with no credential, no accounts and no headers, and the peer's relayed calls go to the key holder's relay socket. It does not send key files; an API-key credential must already resolve on the machine that runs the lane.
@@ -860,13 +845,9 @@ Lane results reach the root session as a notice that starts `Background job <id>
 
 ### Scheduled tools and their working directory
 
-A scheduled tool runs with the schedule's own cwd. The root-tool schedules (refill-plan,
-librarian) read their `target.cwd` and task text from the daemon's `schedules.json`. Pointing them at the
-trunk worktree named by `FRANK_TRUNK_WT`, which `tools/root-land.sh --trunk` keeps at origin/main, is a
-schedule edit the root applies: until it is applied, `schedules.json` has no `FRANK_TRUNK_WT` and those
-schedules still run from the main checkout. `loop-check` is not currently registered (removed
-2026-12-10); registration is owned by the root CLI (`frank schedule add` / `remove` / `sync`),
-backed by `frank-daemon::schedule` (`crates/frank-daemon/src/schedule.rs`).
+A scheduled tool runs with the schedule's own cwd; the daemon reads it and the task text from its
+`schedules.json`. Schedules are registered with `frank schedule add` / `remove` / `sync`
+(`crates/frank-daemon/src/schedule.rs`).
 
 A save of `schedules.json` re-reads the file and merges it with the daemon's rows: user-owned fields (`spec`, `spawn` and `command`) come from disk, so an edit made while the daemon runs is kept, and runtime fields (`next_due_ms`, `last_fired_ms`, `last_lane`, `last_error`, `last_result`, `consecutive_failures`, `clamped_from_ms`) come from memory. A file the daemon cannot parse is never overwritten; the schedule change fails with the parse error instead.
 
@@ -878,7 +859,7 @@ A command row runs `argv` directly, with no shell, in `cwd`, and starts no lane 
 
 A command row does not run while the daemon is stopping or paused (`frank daemon pause`). Its fire is held like a lane fire: the row stays due and no failure is counted. Its failure agent is not started either, and `last_error` says so. When the daemon stops or reloads while a command runs, it kills that command's process group.
 
-A run succeeds when its exit code is 0 or one of the row's `okExit` codes (`ok_exit` in `tools/schedules.toml`: a list of exit codes beside 0 that count as success, default empty). A run fails when its exit code is any other non-zero value, when a signal ends it, when the time limit kills it, or when a line of its output contains the word `FAILED` (a whitespace-separated `FAILED` or `FAILED:...` token, so a size-prefixed `FAILED to remove` line counts), even with exit code 0. A failed run sets `last_error` (`command exited <code>: <last line>`, `command timed out: <last line>`, `command killed by a signal: <last line>` or `command printed a FAILED line: <last line>`) and adds 1 to `consecutive_failures`; its result is kept as `last_result`. A run that succeeds sets the count back to 0 and clears `last_error`. The failure fields belong to the command run: when the failure agent's lane settles later, the daemon leaves the row's `last_error` and `consecutive_failures` unchanged, and the next command run sets them. When the row also has a `spawn`, the daemon starts that agent once with the command's output appended to its task; when the row has none, it only shows as failed. If that agent is held, `last_error` gives the reason and the next failed run tries again; if it cannot start, `last_error` says so.
+A run succeeds when its exit code is 0 or one of the row's `okExit` codes (`ok_exit` in a schedules file: a list of exit codes beside 0 that count as success, default empty). A run fails when its exit code is any other non-zero value, when a signal ends it, when the time limit kills it, or when a line of its output contains the word `FAILED` (a whitespace-separated `FAILED` or `FAILED:...` token, so a size-prefixed `FAILED to remove` line counts), even with exit code 0. A failed run sets `last_error` (`command exited <code>: <last line>`, `command timed out: <last line>`, `command killed by a signal: <last line>` or `command printed a FAILED line: <last line>`) and adds 1 to `consecutive_failures`; its result is kept as `last_result`. A run that succeeds sets the count back to 0 and clears `last_error`. The failure fields belong to the command run: when the failure agent's lane settles later, the daemon leaves the row's `last_error` and `consecutive_failures` unchanged, and the next command run sets them. When the row also has a `spawn`, the daemon starts that agent once with the command's output appended to its task; when the row has none, it only shows as failed. If that agent is held, `last_error` gives the reason and the next failed run tries again; if it cannot start, `last_error` says so.
 
 `frank schedule list` appends `command exit <code>: <last output line>` to a row's text line once it has a `lastResult`. The code is `timeout` or `signal` when the run has no exit code.
 
@@ -889,7 +870,7 @@ A schedule is changed with `frank schedule add`, `frank schedule remove` or `fra
 ### Registering the declared schedules
 
 `frank schedule sync <file> [--apply [--replace]] [--only <id>]...` compares the schedules a TOML file declares with the
-live ones. Write the file yourself: the public copy does not ship this repository's `tools/schedules.toml`. A minimal `schedules.toml` in the directory you run from, with one command row (`cwd` must be absolute):
+live ones. Write the file yourself. A minimal `schedules.toml` in the directory you run from, with one command row (`cwd` must be absolute):
 
 ```toml
 [defaults]
@@ -929,7 +910,7 @@ leaves the exit code at 0. A file that cannot be read, holds one name twice or l
 
 Each `[[schedules]]` table gives `name` (the schedule id), `every` in seconds or `cron` (`cron` wins when both are there),
 `task` (the failure agent's instruction for a command row), or `command` (or both), and when needed `budget` (a list of `KEY=N`, as `--budget` takes them) and `label` (the name when absent). `role`
-and an absolute `cwd` come from the table, else from the file's `[defaults]`. `command` is the program and its arguments, run directly from `cwd`, and `timeout` is its time limit in seconds (default 300). `ok_exit` is a list of exit codes beside 0 that count as success (default empty); `tools/schedules.toml`'s `scratch-reclaim` row sets `ok_exit = [75]`, because that script exits 75 when nothing was freed and something was kept by a rule. Other keys are ignored. A task lane is
+and an absolute `cwd` come from the table, else from the file's `[defaults]`. `command` is the program and its arguments, run directly from `cwd`, and `timeout` is its time limit in seconds (default 300). `ok_exit` is a list of exit codes beside 0 that count as success (default empty). Other keys are ignored. A task lane is
 read-only, as with `frank schedule add` without `--write`.
 
 ## Pausing lane work
@@ -944,9 +925,8 @@ starts nothing. Chats are untouched by either form. `frank config set lanes.refi
 ## Lane limit marker
 
 The marker `LANE_LIMIT` in the daemon directory (`<agent dir>/daemon/LANE_LIMIT` by default) caps child lanes while the daemon stalls under load. It holds one
-line, `<N> <episode-id>`, such as `60 ep-20261225-0312`. `tools/stall-guard.py` writes it only when an open stall
-episode sees, on one tick, an open condition, load1 at least 40 and at least 60 lanes, and removes it when it releases that episode. A marker set
-by hand is left as it is. The stall guard steps are not part of this copy.
+line, `<N> <episode-id>`, such as `60 ep-20261225-0312`. The daemon only reads
+the marker: write it yourself or from your own watcher, and remove it to lift the limit. The stall guard steps are not part of this copy.
 
 While the marker exists, the daemon refuses only a new child lane (a lane with a parent), and only once N child
 lanes (running lanes with a parent) already run. These are exempt:
@@ -1075,9 +1055,7 @@ covered, and neither is an interactive chat placed outside the daemon.
 There is a third place the setting is designed to grow into — a chat reached from another
 device — but this unit builds nothing for it; the enum's room for it is the whole design. Setting
 `chat.placement = "daemon"` restores the installed behaviour exactly; the built-in default is
-`daemon`, so nothing changes until a user sets `outside` in their own settings. (Rule 11 of
-`AGENTS.md`, that every session lives in the one daemon, now has this one exception; rewriting
-that rule is the maintainer's edit, not this unit's.)
+`daemon`, so nothing changes until a user sets `outside` in their own settings.
 
 ## A chat and the daemon going away
 

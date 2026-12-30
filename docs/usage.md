@@ -204,8 +204,6 @@ The daemon reads the agent directory's `models.toml` again only when its fingerp
 
 ## Cost basis check
 
-`python3 tools/cost-basis-check.py` (maintainer only, not in this repository) compares the cost recorded on each `usage_events` row with a recompute from the model catalog (`models.toml` in `FRANK_CODING_AGENT_DIR`, or `--catalog`). It is read-only: rows come from `frank sessions query --readonly --json`, or from `--db` (SQLite, opened read-only). Per model it prints the row count, the blank and zero cost counts, and the recorded and recomputed USD with the gap in percent. A model fails when it has at least `--min-rows` rows and its gap over rows up to `--bucket-tokens` is beyond `--gap-bound-pct`. Exit 0 is PASS, 1 is FAIL, 2 means the catalog or the data could not be read.
-
 ## usage_events turn_id
 
 `turn_id` is the 1-based number of the user turn a `usage_events` row belongs to: the count of User and Custom messages up to the call in its session. It is NULL for calls ingested through the counter or job path, which has no entry chain to count. Rows that predate it are filled by the re-ingest that STRUCTURE_REVISION 8 forces. Input tokens per completed turn come from one query:
