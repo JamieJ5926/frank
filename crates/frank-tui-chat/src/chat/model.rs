@@ -12,6 +12,14 @@ use frank_tui::fx::FxAnchors;
 use frank_tui::scroll::ScrollView;
 use ratatui::text::Line;
 
+/// The body of a script's notice: a user row whose text is `frank msg` sent from a shell, wrapped in
+/// `<system-notice>`. It draws as a notice row; the row stays a user row for counting and selection.
+/// `None` for any other text.
+pub fn script_notice_body(text: &str) -> Option<&str> {
+    let body = text.trim().strip_prefix("<system-notice>")?;
+    Some(body.strip_suffix("</system-notice>").unwrap_or(body).trim())
+}
+
 /// One item in the transcript, oldest first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Entry {

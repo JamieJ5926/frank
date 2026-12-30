@@ -16,7 +16,7 @@ use super::markdown::markdown_rows;
 use super::media::image_rows;
 use super::model::{
     AgentMessage, AgentNote, CardBody, Entry, MailPointer, PastedImage, StartupBlock, ToolCard,
-    ToolStatus, TurnFold,
+    ToolStatus, TurnFold, script_notice_body,
 };
 use super::select_list::cut;
 use super::tool_card::{harness_card, live_note, one_line};
@@ -1832,6 +1832,11 @@ fn entry_block(
     fold: TurnFold,
     width: u16,
 ) -> Vec<Row> {
+    if let Entry::User { text, .. } = entry
+        && let Some(body) = script_notice_body(text)
+    {
+        return notice_block(body, look, width);
+    }
     if matches!(fold, TurnFold::Member | TurnFold::Opener { .. }) {
         return harness_block(entry, fold, look, width);
     }
@@ -2144,6 +2149,11 @@ fn entry_height(
             Entry::Pointers(rows) => rows.len(),
             _ => harness_block(entry, fold, look, width).len(),
         };
+    }
+    if let Entry::User { text, .. } = entry
+        && let Some(body) = script_notice_body(text)
+    {
+        return notice_height(body, look, width);
     }
     match (entry, plan) {
         (Entry::User { images, .. }, Some(Plan::Text(paragraphs))) => {

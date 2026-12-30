@@ -4,6 +4,7 @@ use serde::Deserialize;
 use std::borrow::Cow;
 
 use frank_chat_remote::remote::Rejoin;
+use frank_tui_chat::chat::model::script_notice_body;
 
 use super::input::take_first;
 use super::stream::{NOTE_SEPARATOR, Outcome, painter_body, result_entries, tool_outcome};
@@ -1504,7 +1505,7 @@ impl ChatState {
                 text: text.to_owned(),
                 time: clock_hms(self.zone),
                 images: Vec::new(),
-                harness: !delivered,
+                harness: !delivered || script_notice_body(text).is_some(),
             });
             self.fx_on_newest(FxSurface::NewMessage);
         }
