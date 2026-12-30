@@ -1052,14 +1052,16 @@ async fn stream_assistant_response(
                         continue;
                     }
                 }
-                // A relay cut with no finished tool call: nothing of the reply has run, so the same request
-                // is sent again and the new reply replaces it. `carried` stays for that send.
+                // A relay cut with no finished tool call and no shown text: nothing of the reply has run, so the
+                // same request is sent again. A cut that showed text goes on from that text (below), because the
+                // screen cannot take back a shown row, and a replay would show the text twice.
                 let resend = reply.stop_reason == StopReason::Error
                     && reply
                         .error_message
                         .as_deref()
                         .is_some_and(FailureCode::is_relay_cut)
                     && !tool_completed
+                    && shown_prefix(&reply).is_none()
                     && !cancel.is_cancelled()
                     && config.retry.allows(attempt + 1)
                     && config.retry.allows_episode(episode_retries);
@@ -1964,34 +1966,33 @@ fn replays_dropped_reply(reply: &AssistantMessage) -> bool {
                 .is_some_and(transient_wording))
 }
 
-/// Whether the content holds any text block with text in it.
+/// Whether the content holds any text block with visible text in it: whitespace alone is not shown.
 fn has_text(content: &[AssistantContent]) -> bool {
     content
         .iter()
-        .any(|block| matches!(block, AssistantContent::Text(text) if !text.text.is_empty()))
+        .any(|block| matches!(block, AssistantContent::Text(text) if !text.text.trim().is_empty()))
 }
 
-/// The reply plus the part after the drop, as one message. A retry whose first text restates the
-/// prefix's last text block continues that text: only the part after the restated block is joined.
-/// Any other retry is a fresh reply, so the prefix is not prepended to it. Thinking blocks are kept.
+/// The reply plus the part after the drop, as one message. The retry's first text is joined to the
+/// prefix's last text block: a retry that restates that block continues it, so only the part after
+/// the restated block is added; a retry that does not restate it is appended to it. Thinking blocks
+/// are kept.
 pub fn merge_reply(prefix: &AssistantMessage, next: AssistantMessage) -> AssistantMessage {
     let mut content = prefix.content.clone();
     let mut tail = next.content;
     let opening = tail.iter().position(|block| !matches!(block, AssistantContent::Thinking(_)));
-    let mut continued = false;
     if let Some(at) = opening
         && let AssistantContent::Text(first) = &tail[at]
         && let Some(last) = content.iter_mut().rev().find_map(|block| match block {
             AssistantContent::Text(text) => Some(text),
             _ => None,
         })
-        && first.text.starts_with(last.text.as_str())
     {
-        last.text.push_str(&first.text[last.text.len()..]);
+        let rest = first.text.strip_prefix(last.text.as_str()).unwrap_or(first.text.as_str());
+        last.text.push_str(rest);
         tail.remove(at);
-        continued = true;
     }
-    if continued || !has_text(&tail) { content.extend(tail) } else { content = tail }
+    content.extend(tail);
     let duration_ms = match (prefix.duration_ms, next.duration_ms) {
         (Some(before), Some(after)) => Some(before.saturating_add(after)),
         (before, after) => before.or(after),

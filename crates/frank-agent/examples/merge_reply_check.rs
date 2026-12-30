@@ -53,17 +53,15 @@ fn main() {
     let merged = merge_reply(&message("word"), message("word and more"));
     assert_eq!(persisted_text(&merged), "word and more");
 
-    // A retry that does not restate the prefix is a fresh reply. The cut
-    // stream's partial text is not glued onto it. Box 210 saved the cut
-    // one-word stream "word" followed by the retry "recovered-ok" as
-    // "wordrecovered-ok"; the saved answer is now the retry alone.
+    // A retry that does not restate the prefix is the rest of the reply: it
+    // is appended to the shown prefix, so the saved answer keeps the part the
+    // user already saw once.
     let merged = merge_reply(&message("word"), message("recovered-ok"));
-    assert_eq!(persisted_text(&merged), "recovered-ok");
+    assert_eq!(persisted_text(&merged), "wordrecovered-ok");
 
-    // A retry that does not start with the prefix's text replaces it, even
-    // when the retry begins with a space.
+    // The same holds when the retry begins with a space.
     let merged = merge_reply(&message("word"), message(" and more"));
-    assert_eq!(persisted_text(&merged), " and more");
+    assert_eq!(persisted_text(&merged), "word and more");
 
     // A prefix that restates itself with more text continues once: the
     // restated "Yes." is not repeated, the new " Yes." is joined.
