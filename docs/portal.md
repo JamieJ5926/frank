@@ -191,7 +191,7 @@ A project's Plan tab shows its finish plan as its notes have it. The notes are t
 
 `#project/<key>/plan/<step id>` opens the tab with that step opened, scrolled to and focused. It happens once: the address then becomes `#project/<key>/plan`, so a reload does not jump again. It sends no answer. Home's Decisions in plans links go here.
 
-It reads the files named by `panel.planFiles`, in that order, from the project's notes folder. Two forms count as steps, and a third is shown as numbers:
+It reads the plan files of the project's notes folder by the same rule that finds the project: every file named by `panel.planFiles` that is present, in that order; when none is, the first plan or index `.md` file there by name, so a `Plan.md` alone shows its steps. Two forms count as steps, and a third is shown as numbers:
 
 | Form | How it reads |
 |---|---|
@@ -308,7 +308,7 @@ When a window runs out is this sum:
 
 ## Hillclimb
 
-`GET /api/hillclimb?project=<key>` answers the project's hillclimb run from its ledger, the `decision.tsv` the hillclimb playbook keeps (see [playbooks](playbooks.md)). The ledger is `<notes>/<folder>/<folder>/decision.tsv` or `decision.tsv` at the project root; when both exist, the one with the newer mtime is used. A project with no ledger answers `{"ledger":null}`. Otherwise the answer has `ledger`, `at`, `metric`, `target`, `best`, `rows` and `run`. Each `rows` entry has `id`, `what`, `after`, `value` and `verdict`, which is `kept`, `reverted` or `other`. `run` is the run's `id`, `what`, `startedAt`, `line`, `value` and `lineAt`.
+`GET /api/hillclimb?project=<key>` answers the project's hillclimb run from its ledger, the `decision.tsv` the hillclimb playbook keeps (see [playbooks](playbooks.md)). The ledger is `<notes>/<folder>/<folder>/decision.tsv` or `decision.tsv` at the project root; when both exist, the one with the newer mtime is used. A project with no ledger answers `{"ledger":null}`, and its Hillclimb tab says that Frank cannot read a `decision.tsv` there instead of going to Posts. A ledger with no results says `This ledger has no results yet.`. Otherwise the answer has `ledger`, `at`, `metric`, `target`, `best`, `rows` and `run`. Each `rows` entry has `id`, `what`, `after`, `value` and `verdict`, which is `kept`, `reverted` or `other`. `run` is the run's `id`, `what`, `startedAt`, `line`, `value` and `lineAt`.
 
 The Hillclimb view refreshes every 3 seconds while a run is going and every 15 seconds otherwise, and only while the view is shown.
 

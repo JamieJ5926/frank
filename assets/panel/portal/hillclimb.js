@@ -78,11 +78,11 @@ function body(data) {
   const valued = data.rows.filter((r) => Number.isFinite(r.value));
   if (valued.length) return graph(data, valued);
   const last = data.rows.at(-1);
-  return last ? `<p class="hc-last">${esc(last.what)}</p>` : '';
+  return last ? `<p class="hc-last">${esc(last.what)}</p>` : '<p class="none">This ledger has no results yet.</p>';
 }
 
 function view(ctx, data) {
-  if (!data.ledger) return '';
+  if (!data.ledger) return '<p class="none">This project has no Hillclimb ledger Frank can read: a decision.tsv with a header row.</p>';
   return `<section class="hc">${runBlock(data.run)}${body(data)}</section>`;
 }
 

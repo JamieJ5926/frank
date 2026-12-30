@@ -203,7 +203,7 @@ pub fn notes_found(folder: &Path, plan_files: &[String]) -> Option<NotesFound> {
         }
         if !plans.is_empty() {
             indexes.sort();
-            let plan = pick_plan(&dir, plans, plan_files);
+            let plan = plan_files_in(&dir, plan_files).into_iter().next();
             return Some(NotesFound {
                 dir,
                 name: stated_index_in(&indexes),
@@ -214,18 +214,22 @@ pub fn notes_found(folder: &Path, plan_files: &[String]) -> Option<NotesFound> {
     None
 }
 
-/// The plan file to read under a notes folder given directly: the first `plan_files` entry present, else the first
-/// plan or index by name.
-pub fn plan_in(dir: &Path, plan_files: &[String]) -> Option<PathBuf> {
-    if let Some(plan) = plan_files
+/// The plan files to read under a notes folder given directly: every `plan_files` entry present there, in that order;
+/// when none is present, the first plan or index by name. The Plan tab, the parked mark and the discovery of a notes
+/// folder all read this one rule, so a folder shows the same plan through each.
+pub fn plan_files_in(dir: &Path, plan_files: &[String]) -> Vec<PathBuf> {
+    let listed: Vec<PathBuf> = plan_files
         .iter()
         .map(|file| dir.join(file))
-        .find(|path| path.is_file())
-    {
-        return Some(plan);
+        .filter(|path| path.is_file())
+        .collect();
+    if !listed.is_empty() {
+        return listed;
     }
-    let mut plans: Vec<PathBuf> = fs::read_dir(dir)
-        .ok()?
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut plans: Vec<PathBuf> = entries
         .flatten()
         .map(|entry| entry.path())
         .filter(|path| {
@@ -240,21 +244,12 @@ pub fn plan_in(dir: &Path, plan_files: &[String]) -> Option<PathBuf> {
         })
         .collect();
     plans.sort();
-    plans.into_iter().next()
+    plans.into_iter().take(1).collect()
 }
 
-/// The first `plan_files` entry present under `dir`, else the first of `plans` by name: the same order `plan_in`
-/// uses, so a folder read through either path gives the same plan and parked mark.
-fn pick_plan(dir: &Path, mut plans: Vec<PathBuf>, plan_files: &[String]) -> Option<PathBuf> {
-    if let Some(plan) = plan_files
-        .iter()
-        .map(|file| dir.join(file))
-        .find(|path| path.is_file())
-    {
-        return Some(plan);
-    }
-    plans.sort();
-    plans.into_iter().next()
+/// The first plan file `plan_files_in` gives under `dir`: the parked mark reads it.
+pub fn plan_in(dir: &Path, plan_files: &[String]) -> Option<PathBuf> {
+    plan_files_in(dir, plan_files).into_iter().next()
 }
 
 /// How much of a plan file is read for its parked line: it sits at the top.

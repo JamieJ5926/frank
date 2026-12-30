@@ -618,6 +618,9 @@ button.ag:hover, button.ag[aria-expanded="true"] { background: var(--raise); }
 /* phone: one column, bottom bar, thumb-sized controls */
 @media (max-width: 759px) {
   :root { --top: 48px; --bottom: calc(60px + env(safe-area-inset-bottom)); }
+  /* a section heading's meta wraps on a phone: its nowrap line widened the page (Plan's file header at 390 px) */
+  .sec { flex-wrap: wrap; }
+  .sec-m { white-space: normal; overflow-wrap: anywhere; }
   body { padding-bottom: var(--bottom); }
   .top { gap: var(--s1); padding: 0 var(--s3); }
   .search { min-height: 36px; gap: 0; padding: 0 var(--s3); }

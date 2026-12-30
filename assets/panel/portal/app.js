@@ -564,8 +564,6 @@ async function fetchLines(key, again = false) {
     const [answer, all, agents, plan] = await Promise.all([request(`/api/projects?${of}`), request('/api/home'),
       request(`/api/agents?${of}`).catch(() => null), request(`/api/plan?${of}`).catch(() => null)]);
     state.lines[key] = answer.lines ?? {};
-    // a project with no ledger has no Hillclimb: its address goes to the project's Posts
-    if (cur?.kind === 'project' && cur.project === key && cur.tab === 'hillclimb' && !hasLedger(key)) location.replace(`#project/${encodeURIComponent(key)}/posts`);
     state.told[key] = all.projects.find((line) => line.key === key);
     state.column[key] = { line: state.told[key], tries: all.tries.filter((t) => t.project === key), agents: agents?.agents ?? [], plan };
   } catch (e) {

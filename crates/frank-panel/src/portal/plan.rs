@@ -463,11 +463,12 @@ fn paths(portal: &Portal, project: &Project) -> Vec<(String, PathBuf)> {
     let Some(notes) = &project.notes else {
         return Vec::new();
     };
-    portal
-        .settings
-        .plan_files
-        .iter()
-        .map(|name| (name.clone(), Path::new(notes).join(name)))
+    crate::tabs::project::plan_files_in(Path::new(notes), &portal.settings.plan_files)
+        .into_iter()
+        .filter_map(|path| {
+            let name = path.file_name()?.to_string_lossy().into_owned();
+            Some((name, path))
+        })
         .collect()
 }
 
