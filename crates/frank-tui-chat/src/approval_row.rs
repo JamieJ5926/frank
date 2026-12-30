@@ -176,8 +176,9 @@ impl ApprovalRow<'_> {
     /// the asker and the queue count, the arguments, and the key hint on one line. An argument
     /// longer than the width wraps at word boundaries onto further rows. The gate's reason, the
     /// last argument, takes its rows first and shows whole while the window has room for it; the
-    /// rows before it are cut to the room left, with the omitted count on the hint line. The title
-    /// and the hint are cut in their middle to `width`, so both stay in view in a short window.
+    /// rows before it are cut to the room left. The omitted count rides on the hint line only when
+    /// it fits beside the whole hint; the hint is never cut while it fits `width`. The title is cut
+    /// in its middle to `width`.
     /// Below two rows only the title is drawn.
     pub fn lines(&self, width: usize, max_rows: usize, look: &Look) -> Vec<Line<'static>> {
         if max_rows == 0 {
@@ -215,9 +216,14 @@ impl ApprovalRow<'_> {
         }
 
         let body_width = width.saturating_sub(BODY_INDENT.len()).max(1);
-        // Each argument as its rows, wrapped at word boundaries.
-        let groups: Vec<Vec<String>> = self
+        // Each argument as its rows, wrapped at word boundaries. Blank arguments after the last
+        // one with text, such as a command's trailing newlines, draw no row.
+        let body_end = self
             .body
+            .iter()
+            .rposition(|line| !line.trim().is_empty())
+            .map_or(0, |at| at + 1);
+        let groups: Vec<Vec<String>> = self.body[..body_end]
             .iter()
             .map(|line| {
                 show_controls(line)
@@ -232,7 +238,8 @@ impl ApprovalRow<'_> {
         let body_budget = look.theme.approval_max_rows.min(max_rows.saturating_sub(2));
         let body_style = fg(look.theme.body);
         let total: usize = groups.iter().map(Vec::len).sum();
-        let more_text = |count: usize| fill(&look.theme.approval_more, &[("count", &count.to_string())]);
+        let more_text =
+            |count: usize| fill(&look.theme.approval_more, &[("count", &count.to_string())]);
         // The last argument is the gate's reason. Its rows take the budget first, so a long command
         // never pushes the reason off the card; the rows before it keep the first of what is left,
         // and the count of rows left out rides on the hint line rather than taking a body slot.
@@ -262,20 +269,19 @@ impl ApprovalRow<'_> {
             ("interrupt", self.interrupt_key),
         ];
         let hint = fill(&drop_unbound(template, &keys), &keys);
-        if omitted > 0 {
-            let more = format!("  {}", more_text(omitted));
-            let more = truncate_middle_plain(&more, width, CUT);
-            let room = width.saturating_sub(visible_width(&more));
-            let hint = truncate_middle_plain(&hint, room, CUT);
-            lines.push(Line::from(vec![
+        // The count is dropped rather than cut into the hint, so every key label stays in view.
+        let more = (omitted > 0)
+            .then(|| format!("  {}", more_text(omitted)))
+            .filter(|more| visible_width(&hint) + visible_width(more) <= width);
+        match more {
+            Some(more) => lines.push(Line::from(vec![
                 Span::styled(hint, fg(look.theme.approval_key_colour)),
                 Span::styled(more, fg(look.theme.tool_more)),
-            ]));
-        } else {
-            lines.push(Line::styled(
+            ])),
+            None => lines.push(Line::styled(
                 truncate_middle_plain(&hint, width, CUT),
                 fg(look.theme.approval_key_colour),
-            ));
+            )),
         }
         lines
     }
