@@ -178,6 +178,9 @@ pub(in crate::app) async fn run(
                                             ),
                                         };
                                     }
+                                    Some("enter") => {
+                                        replace_error(&mut state, first_start::NO_KEY.to_owned());
+                                    }
                                     _ => {}
                                 }
                             }

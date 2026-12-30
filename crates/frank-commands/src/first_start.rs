@@ -40,8 +40,9 @@ const ERROR_TEXT_CHARS: usize = 160;
 /// The words after a provider's title on its key line, when the provider also signs in with a login.
 const KEY_LINE_SUFFIX: &str = "with a key";
 /// What a person sees when no model on this computer answers.
-const NOTHING_ANSWERED: &str =
-    "Nothing answered on this computer. Start Ollama, LM Studio or llama.cpp, then press Enter.";
+const NOTHING_ANSWERED: &str = "Nothing answered on this computer. Start Ollama, LM Studio or llama.cpp, then press Enter. You can get Ollama at https://ollama.com";
+/// What a person sees on Enter at an empty key line.
+pub const NO_KEY: &str = "Paste a key, then press Enter, or press Esc to go back.";
 
 /// How a person signs in to one line of the first screen when nothing on the machine can be taken.
 #[derive(Debug, Clone)]
@@ -270,7 +271,7 @@ pub async fn with_key(setup: &Setup, choice: &Choice, key: &str) -> Result<Reply
     let key = key.trim();
     if key.is_empty() {
         return Err(Trouble {
-            message: "Paste the key first, then press Enter.".to_owned(),
+            message: NO_KEY.to_owned(),
             refused: false,
         });
     }

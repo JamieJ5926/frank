@@ -24,6 +24,9 @@ pub struct ProviderEntry {
     /// protocol adds none: its rows are in the shipped catalog. A row whose `(provider, id)` a
     /// catalog already has is not added again.
     pub catalog_rows: fn() -> Option<&'static str>,
+    /// Whether the chat's model list offers this provider's rows. A row left out is still in the
+    /// catalog, so a run that names it by selector uses it.
+    pub listed: fn() -> bool,
 }
 
 impl Keyed for ProviderEntry {
@@ -36,16 +39,22 @@ pub fn no_rows() -> Option<&'static str> {
     None
 }
 
+pub fn always() -> bool {
+    true
+}
+
 static OPENAI_COMPLETIONS: ProviderEntry = ProviderEntry {
     api: "openai-completions",
     provider: &OpenAiCompletions,
     catalog_rows: no_rows,
+    listed: always,
 };
 
 static OPENAI_RESPONSES: ProviderEntry = ProviderEntry {
     api: "openai-responses",
     provider: &OpenAiResponses,
     catalog_rows: no_rows,
+    listed: always,
 };
 
 static BUILTIN: [&ProviderEntry; 2] = [&OPENAI_COMPLETIONS, &OPENAI_RESPONSES];
@@ -76,6 +85,16 @@ pub fn lookup(api: &str) -> Result<&'static dyn Provider> {
         "unknown api '{api}'; registered apis: {}",
         registered.join(", ")
     )
+}
+
+/// Whether the chat's model list offers the rows of `api`. An api no provider is installed for is
+/// listed, so its row fails with the lookup's own error when picked.
+pub fn listed(api: &str) -> bool {
+    PROVIDERS
+        .entries()
+        .iter()
+        .find(|entry| entry.api == api)
+        .is_none_or(|entry| (entry.listed)())
 }
 
 /// The catalog rows the installed providers add. Reads the table as it stands and never settles

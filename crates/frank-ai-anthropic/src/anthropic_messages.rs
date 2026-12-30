@@ -434,4 +434,5 @@ pub static ENTRY: ProviderEntry = ProviderEntry {
     api: "anthropic-messages",
     provider: &AnthropicMessages,
     catalog_rows: registry::no_rows,
+    listed: registry::always,
 };

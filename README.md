@@ -30,9 +30,10 @@ Frank runs one cycle: it sends the conversation to a model, runs the tools (acti
 
 ## Install
 
-Run this from the folder that holds this README:
+Clone the repository (`tools/install.sh` refuses a downloaded ZIP, which has no `.git`, so clone), then run the installer from the folder that holds this README:
 
 ```sh
+git clone https://github.com/JamieJ5926/frank && cd frank
 tools/install.sh
 ```
 

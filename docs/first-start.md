@@ -60,7 +60,7 @@ If the system key store is not available, a typed key cannot be saved there, and
 
 ## A first reply with no account (scripted model)
 
-The scripted provider answers from a script you give it, with no network, so a run can show a reply before any account is set up. It is on in the default build, and its model is `scripted/scripted-1`.
+The scripted provider answers from a script you give it, with no network, so a run can show a reply before any account is set up. It is on in the default build, and its model is `scripted/scripted-1`. The chat's `/model` list shows the scripted models only when `FRANK_SCRIPTED_REPLIES` or `FRANK_SCRIPTED_REPLIES_FILE` is set.
 
 `FRANK_SCRIPTED_REPLIES` holds the script: a JSON array with one assistant message per request. Request `n` takes reply `n`. Each message has the shape of an `AssistantMessage` (`crates/frank-ai-scripted/src/lib.rs`, and `AssistantMessage` in `crates/frank-types/src/lib.rs`): `content` with one `{"type":"text","text":...}` block, `api`, `provider`, `model`, `usage`, `stopReason` and `timestamp`. A longer script can go in a file named by `FRANK_SCRIPTED_REPLIES_FILE`, which holds the same JSON and wins over the variable.
 

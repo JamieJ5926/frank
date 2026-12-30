@@ -4,7 +4,7 @@ Frank follows [semantic versioning](https://semver.org). The first public releas
 
 ## First public release, version 0.1.x
 
-First public release. Frank is installed from a clone of this repository, or from the [ready-made downloads](docs/install.md#ready-made-downloads) for macOS on Apple silicon and Linux x86_64.
+First public release. Frank is installed from a clone of this repository. Where a release carries ready-made archives, [docs/install.md](docs/install.md#ready-made-downloads) says how to install one.
 
 ### Added
 

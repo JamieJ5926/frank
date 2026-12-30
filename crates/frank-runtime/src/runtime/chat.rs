@@ -4979,21 +4979,7 @@ impl Chat {
     /// left out, so it does not stop a session from attaching.
     pub fn catalog_models(&self) -> Result<(Vec<ModelChoice>, Vec<catalog::SkippedRow>)> {
         let loaded = catalog::load_lenient(&self.agent_dir)?;
-        let choices = loaded
-            .rows
-            .into_iter()
-            .map(|row| ModelChoice {
-                provider: row.model.provider,
-                id: row.model.id,
-                name: row.model.name,
-                window_tokens: row.model.context_window.map_or(0, u64::from),
-                reasoning: row.model.reasoning,
-                cost: row.model.cost.rates,
-                input: row.model.input,
-                max_tokens: row.model.max_tokens,
-                accounts: row.accounts,
-            })
-            .collect();
+        let choices = loaded.rows.into_iter().map(choice_of).collect();
         Ok((choices, loaded.skipped))
     }
 
@@ -5016,14 +5002,17 @@ impl Chat {
     }
 
     /// The rows `enabledModels` leaves in, for the `/model` picker, its autocomplete and the rpc
-    /// model list. An empty `enabledModels` offers every row.
+    /// model list. An empty `enabledModels` offers every row its provider lists.
     pub fn available_models(&self) -> Result<Vec<ModelChoice>> {
         let generation = self.shared.generation();
-        let on = self
-            .catalog_models()?
-            .0
+        let on = catalog::load_lenient(&self.agent_dir)?
+            .rows
             .into_iter()
-            .filter(|choice| !generation.disabled_providers().contains(&choice.provider))
+            .filter(|row| {
+                frank_ai::registry::listed(&row.model.api)
+                    && !generation.disabled_providers().contains(&row.model.provider)
+            })
+            .map(choice_of)
             .collect();
         offered(on, &generation.settings().enabled_models)
     }
@@ -7587,6 +7576,20 @@ pub(super) fn find_model(provider: Option<&str>, id: &str, catalog: &Catalog) ->
     match provider {
         Some(provider) if !id.contains('/') => catalog.find(&format!("{provider}/{id}")),
         _ => catalog.find(id),
+    }
+}
+
+fn choice_of(row: ModelRow) -> ModelChoice {
+    ModelChoice {
+        provider: row.model.provider,
+        id: row.model.id,
+        name: row.model.name,
+        window_tokens: row.model.context_window.map_or(0, u64::from),
+        reasoning: row.model.reasoning,
+        cost: row.model.cost.rates,
+        input: row.model.input,
+        max_tokens: row.model.max_tokens,
+        accounts: row.accounts,
     }
 }
 

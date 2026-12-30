@@ -10,7 +10,7 @@ Clone the repository, then run the installer from the folder that holds the READ
 tools/install.sh && ~/.local/bin/frank
 ```
 
-You need `git`, `curl` and a C compiler. The first build is long: it compiles the six packages that hold the ten binaries. Rust is installed for you when no `cargo` is found. To skip the build, use the [ready-made downloads](install.md#ready-made-downloads).
+You need `git`, `curl` and a C compiler. The first build is long: it compiles the six packages that hold the ten binaries. Rust is installed for you when no `cargo` is found. A release may also carry [ready-made downloads](install.md#ready-made-downloads) that skip the build.
 
 ## Try it without an account
 
@@ -24,7 +24,7 @@ Print mode with a scripted reply needs no network and no sign-in. The steps are 
 
 ## Known limits
 
-- Ready-made downloads cover macOS on Apple silicon and Linux x86_64 with glibc 2.39 or newer. Elsewhere, build from the clone. The macOS programs are not signed with an Apple developer certificate.
+- Ready-made archives, where a release has them, are for macOS on Apple silicon and Linux x86_64 with glibc 2.39 or newer. Elsewhere, build from the clone. The macOS programs are not signed with an Apple developer certificate.
 - Chrome or Chromium is optional. Without it, the checking agent reads files and runs what it can.
 - The tree has no Rust test suite. Prove a change by running the built program.
 

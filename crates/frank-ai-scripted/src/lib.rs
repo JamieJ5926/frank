@@ -25,7 +25,8 @@
 //! object gives each model its own counter, so a parent and its children can be scripted apart in
 //! one process, and each `lane:` key its own counter apart from them. Live request `n` of a script
 //! gets reply `n`; a request cancelled before its reply takes none. The catalog row is always present in a scripted build, so a daemon started without
-//! either variable still serves it; a request with both unset fails and names them.
+//! either variable still serves it; a request with both unset fails and names them. The chat's model
+//! list leaves the rows out of a process with both unset.
 //! `FRANK_SCRIPTED_REPLY_PAUSE_MS`, read once per process, is a whole number of milliseconds each
 //! reply waits before it returns, so a scratch test can send steers while a reply is in flight. A
 //! cancelled request ends the wait and takes no reply. Unset or 0 means no pause.
@@ -272,12 +273,18 @@ pub static ENTRY: ProviderEntry = ProviderEntry {
     api: "scripted",
     provider: &Scripted,
     catalog_rows,
+    listed,
 };
 
 /// Always the row. The catalog is read once per process, so a row gated on the variable would be
 /// missing from any daemon started without it; the first request reads the variable instead.
 fn catalog_rows() -> Option<&'static str> {
     Some(SCRIPTED_ROW)
+}
+
+/// The test models are offered in the model list only to a process that was given a script.
+fn listed() -> bool {
+    std::env::var_os(REPLIES_VAR).is_some() || std::env::var_os(REPLIES_FILE_VAR).is_some()
 }
 
 /// Installs the shipped providers and the scripted one, once per process. A second call returns

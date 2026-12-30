@@ -19,7 +19,7 @@ A source checkout contains the source code and the shipped texts: `assets/` (the
 
 - Plain mode is the default: the first start offers the always-on agent types, and agents can already start read-only task subagents to delegate work. The factory workflow tools are opt-in with `frank factory on`: the factory agent types and runbooks, the board, the inbox, landing finished work with `frank land`, and task subagents that write and check ([lanes.md](lanes.md#many-agents-in-any-project)).
 - Bun, Chrome or Chromium, and Python are optional programs; Frank starts without them. See [Optional programs](#optional-programs).
-- The public source leaves out your own settings, sign-ins and session data. To skip the build, use the [ready-made downloads](#ready-made-downloads).
+- The public source leaves out your own settings, sign-ins and session data. A release may also carry [ready-made downloads](#ready-made-downloads) that skip the build.
 
 ## What you need
 
@@ -34,7 +34,12 @@ A source checkout contains the source code and the shipped texts: `assets/` (the
 
 ## What install.sh puts where
 
-The default prefix is `~/.local/bin`. `tools/install.sh --prefix DIR` installs somewhere else.
+The default prefix is `~/.local/bin`. `tools/install.sh --prefix DIR` installs somewhere else. A `--prefix` install does not [seed](#seeding) the agent folder, so on a new account bare `frank` then stops with a `prompt text preamble.md` error. Seed it with a second run that names the same folder (add `--prebuilt <pair-dir>` if you installed from a pair directory):
+
+```sh
+tools/install.sh --prefix DIR --seed-only
+DIR/frank
+```
 
 - Each binary named in `BINARIES` in `crates/frank-update/src/update.rs` is a symlink in `~/.local/bin`, so `~/.local/bin/frank` runs the installed `frank`.
 - Each install is a generation under `~/.local/bin/.frank-install/generations/`. `~/.local/bin/.frank-install/current` names the one in use. A failed install leaves the old generation selected. `frank-daemon.prev` is the build the daemon last ran, kept for rollback.
@@ -62,7 +67,7 @@ Frank also seeds itself. When it starts on an agent folder that has never been s
 
 ## Ready-made downloads
 
-The [releases page](https://github.com/JamieJ5926/frank/releases) holds archives for macOS on Apple silicon (`frank-darwin-arm64.tar.gz`) and Linux x86_64 (`frank-linux-x86_64.tar.gz`, built on Ubuntu 24.04, so it needs glibc 2.39 or newer), each with a `.sha256` file. For any other system, build from the clone. On macOS:
+A release that has ready-made archives lists them on the [releases page](https://github.com/JamieJ5926/frank/releases), each with a `.sha256` file: `frank-darwin-arm64.tar.gz` for macOS on Apple silicon and `frank-linux-x86_64.tar.gz` for Linux x86_64 (built on Ubuntu 24.04, so it needs glibc 2.39 or newer). If the page lists none, or none for your system, build from the clone. With a release there, on macOS:
 
 ```sh
 curl -fLO https://github.com/JamieJ5926/frank/releases/latest/download/frank-darwin-arm64.tar.gz && \
@@ -82,7 +87,7 @@ To install binaries you already built, on the same machine or a copy of it, run 
 
 A `--prebuilt` install builds nothing and records no checkout, so `git pull && tools/install.sh` and `frank update` are not how you update it. Get the newer binaries (a newer release pack, or a new pair built elsewhere) and run the same command again: `tools/install.sh --prebuilt` in the unpacked newer pack, or `tools/install.sh --prebuilt <newer-pair-dir>`, with the same `--prefix` if you used one. Then run `frank daemon reload` if a daemon is running.
 
-There is no archive for arm64 Linux yet. The macOS programs are not signed with an Apple developer certificate; `curl` downloads them without the quarantine mark a browser adds.
+There is no archive for arm64 Linux yet. When a release carries archives, the macOS programs in them are not signed with an Apple developer certificate; `curl` downloads them without the quarantine mark a browser adds.
 
 ## Optional programs
 
