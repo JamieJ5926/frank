@@ -84,12 +84,20 @@ pub fn steer(
     }
     // The chat takes the text first: its refusal (SteerRefused) is the client's error, and only an
     // accepted steer records its client id.
-    chat.steer_images(text, Vec::new(), force)
+    let queued = chat.steer_images(text, Vec::new(), force)
         .map_err(|refused| anyhow::anyhow!(refused))?;
     record_answer_ask(registry, &entry, text, false);
     entry.queue_steer(client_id, text, chat.queued_steer_count());
     entry.announce_queue(None);
     registry.persist_queue(&entry);
+    // A typed message sent while an ask round ran goes first: the round is cut and the turn
+    // answers the queued message before it ends, before the round resumes. A typed message other
+    // than an inbox answer is noted as unlanded, recorded as an ask once the model sees it. A
+    // shell's `frank msg` notice is not the user's typed word and keeps steering as before.
+    if answer_call(text).is_none() && !text.starts_with("<system-notice>") {
+        entry.note_unlanded(&queued);
+        registry.defer_for_typed(&entry);
+    }
     Ok(())
 }
 

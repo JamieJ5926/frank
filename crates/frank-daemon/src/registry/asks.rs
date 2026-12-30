@@ -164,6 +164,19 @@ impl Registry {
         (stop, control)
     }
 
+    /// After a typed message was queued on the chat while an ask round was running, let it go
+    /// first: the round is cut (not a user stop, so its ask stays open) and the turn is told to
+    /// answer the queued message before it ends, before any round resumes.
+    pub fn defer_for_typed(&self, entry: &Rc<SessionEntry>) {
+        if self.is_stopping() || !entry.turn_active() || !entry.is_ask_round() {
+            return;
+        }
+        entry.set_continue_after_round();
+        if let Some(token) = entry.cancel_token() {
+            token.cancel();
+        }
+    }
+
     /// Records a typed message of the user, `text`, in the root chat `entry` once its turn carries it.
     ///
     /// A text that repeats a live ask (its objective or a later message of it) is that ask: raised to
@@ -308,9 +321,9 @@ impl Registry {
         let plan_round = list.asks.iter().any(|ask| ask.id == ask_id && ask.plan.is_some());
         if !plan_round
             && let Some(id) = self.related_ask(&chat, text, None).await
-            && self.join_live(&chat, &id, text, None, now).is_some()
+            && let Some(key) = self.supersede_ask(&chat, &id, "replaced by a newer message", now)
         {
-            return;
+            self.dismiss_keyed(vec![key]);
         }
         let id = next_ask_id(&chat.asks().asks, now);
         let mut ask = new_ask(text, id, chat.goal_settings().max_turns_per_round, now);
@@ -590,8 +603,9 @@ impl Registry {
             let plan_claimed = active.and_then(|index| {
                 list.asks[index].plan.as_ref().and_then(|p| p.claimed.clone())
             });
-            let held_for_work = chat.goal_work_running() > 0
-                && !plan.starts_round(running_work, &plan_claimed);
+            // A typed ask waits for every child or job the chat started: only a plan round may start
+            // for a free plan item while other work runs.
+            let held_for_work = chat.goal_work_running() > 0;
             let user = list.asks.iter_mut().filter(|ask| {
                 !held_for_work && ask.plan.is_none() && !ask.pending_turn && match ask.phase {
                     AskPhase::Open => true,
@@ -868,7 +882,13 @@ impl Registry {
         }
         let session_id = entry.id().to_owned();
         let cwd = entry.descriptor().cwd.clone();
+        // Asks this settlement closed as superseded: their snapshots taken above are stale and
+        // must not be saved back over the close.
+        let mut superseded: Vec<String> = Vec::new();
         for original in pending {
+            if superseded.contains(&original.id) {
+                continue;
+            }
             let mut ask = original.clone();
             ask.pending_turn = false;
             let unplaced = std::mem::take(&mut ask.unplaced);
@@ -903,23 +923,16 @@ impl Registry {
                 if unplaced
                     && let Some(id) =
                         self.related_ask(&chat, &ask.goal.objective, Some(&ask.id)).await
-                    && let Some(target) = self.join_live(
-                        &chat,
-                        &id,
-                        &ask.goal.objective,
-                        left.then_some(&ask),
-                        now,
-                    )
-                    && left
                 {
-                    // What the turn left, its question or its block included, is now the joined
-                    // ask's.
-                    ask.phase = AskPhase::Done;
-                    ask.goal.phase = GoalPhase::Done;
-                    ask.question = None;
-                    ask.note = Some(format!("joined open ask {id}"));
-                    self.save_ask(entry, &chat, &ask);
-                    ask = target;
+                    let note = if left {
+                        "replaced by a newer message"
+                    } else {
+                        "answered by a newer message"
+                    };
+                    if let Some(key) = self.supersede_ask(&chat, &id, note, now) {
+                        dismiss.push(key);
+                    }
+                    superseded.push(id);
                 }
                 match outcome {
                     AskOutcome::Open | AskOutcome::Done { .. } => {}
@@ -978,45 +991,28 @@ impl Registry {
         }
     }
 
-    /// Joins the typed message `text` to the open or paused ask `into_id` as a later message.
-    /// `left` is the message's own record when its turn left something open: the ask then takes its
-    /// state and handoff. A waiting ask is never joined. Returns the joined ask when `into_id` took
-    /// the message.
-    fn join_live(
-        &self,
-        chat: &Chat,
-        into_id: &str,
-        text: &str,
-        left: Option<&AskRecord>,
-        now: i64,
-    ) -> Option<AskRecord> {
-        let list = chat.asks();
-        let mut target = list
-            .asks
-            .iter()
-            .find(|ask| {
-                ask.id == into_id && matches!(ask.phase, AskPhase::Open | AskPhase::Paused)
-            })
-            .cloned()?;
-        let text = text.trim();
-        if !text.is_empty() && !target.updates.iter().any(|update| same_text(update, text)) {
-            target.updates.push(text.to_owned());
+    /// Closes the open or paused typed ask `id` that a later message answered or replaced, so its
+    /// old text is never started again. Returns its inbox question key to dismiss.
+    fn supersede_ask(&self, chat: &Chat, id: &str, note: &str, now: i64) -> Option<String> {
+        let mut list = chat.asks();
+        let ask = list.asks.iter_mut().find(|ask| {
+            ask.id == id
+                && ask.plan.is_none()
+                && matches!(ask.phase, AskPhase::Open | AskPhase::Paused)
+        })?;
+        ask.phase = AskPhase::Done;
+        ask.goal.phase = GoalPhase::Done;
+        ask.note = Some(note.to_owned());
+        ask.question = None;
+        ask.pending_turn = false;
+        ask.unplaced = false;
+        ask.rest_until_ms = None;
+        ask.updated_ms = now;
+        let key = ask.question_key.take();
+        if let Err(error) = chat.record_ask(ask) {
+            eprintln!("frank-daemon: superseded ask not recorded: {error:#}");
         }
-        if let Some(settled) = left {
-            target.phase = settled.phase;
-            target.goal.phase = settled.goal.phase;
-            target.goal.handoff = settled.goal.handoff.clone();
-            target.question = settled.question.clone();
-            target.note = settled.note.clone();
-            target.rest_until_ms = None;
-        }
-        target.updated_ms = now;
-        target.goal.idle_rounds = 0;
-        target.failures = 0;
-        if let Err(error) = chat.record_ask(&target) {
-            eprintln!("frank-daemon: ask later message not recorded: {error:#}");
-        }
-        Some(target)
+        key
     }
 
     /// Ends an ask the user stopped: blocked with one line, its open question dismissed.

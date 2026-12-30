@@ -425,16 +425,12 @@ fn ends_with_question(reply: &str) -> bool {
     stripped.ends_with('?') || stripped.ends_with("?)")
 }
 
-fn first_text(reply: &str) -> String {
-    one_line(reply.trim())
-}
-
 /// Takes the typed turn that carried this ask's message into `ask`. A reply ending in a valid goal
 /// handoff settles the ask as a round does (the done check runs on a `done`). Without one, the turn
 /// decides from what it left open: todo items it created and left open, or child agents and jobs
 /// still running, mean the ask goes on with rounds; a closing question with items left open makes
-/// the ask wait on the user with that question; nothing left open means the ask is done with no
-/// round started.
+/// the ask wait on the user with that question; a reply with no block that leaves nothing open keeps
+/// the ask open for its next round, which must end with a block to close it.
 pub async fn finish_typed_turn(
     ask: &mut AskRecord,
     turn: TypedTurn<'_>,
@@ -448,7 +444,7 @@ pub async fn finish_typed_turn(
 /// Takes the typed turn that a running finish-plan round received as a steer into `ask`. The
 /// round's handoff block belongs to the plan, so only what the reply itself leaves open decides
 /// the message: a closing question waits on the user, todo items left open or work still running
-/// keep the ask open, and nothing left open means the reply answered it.
+/// keep the ask open, and a reply with no block that leaves nothing open keeps it open too.
 pub async fn finish_steer_turn(
     ask: &mut AskRecord,
     turn: TypedTurn<'_>,
@@ -542,20 +538,10 @@ async fn finish_turn(
             });
         }
         None => {
-            // Nothing left open: the reply answered it, so no round starts.
-            let summary = first_text(text);
-            let summary = if summary.is_empty() {
-                "the reply answered it".to_owned()
-            } else {
-                summary
-            };
-            goal.record(GoalHandoff {
-                done: true,
-                summary: summary.clone(),
-                next_steps: Vec::new(),
-                evidence: None,
-                blocked: None,
-            });
+            // No hand-off block: an open ask never closes on a reply that carries none, whether it
+            // answers a typed message, a completion notice or an advisory. It stays open and gets its
+            // next round, which must end with a block to close it.
+            goal.record(missing_handoff(HandoffError::Missing));
         }
     }
     ask.failures = 0;

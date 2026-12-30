@@ -44,6 +44,11 @@ pub(super) enum Input {
         print: bool,
     },
     Wake(Vec<Message>),
+    /// The typed messages the chat queued while an ask round ran, answered as the rest of that
+    /// turn once the round is cut, so a typed message goes first before any round resumes. An empty
+    /// list means the turn takes what the chat queued once it is admitted to run them, so the
+    /// messages stay withdrawable until then.
+    Queued(Vec<Message>),
     /// What continues a turn a handover cut. `messages` are each cut `bash` call answered from the job
     /// its session's journal holds, an aborted result when none is held, then the continuation. `waits`
     /// are the cut wait calls, which the turn runs again before its first model request. Their
@@ -188,6 +193,7 @@ impl Registry {
     /// so the connection that asked stays free to read a cancel or a steer.
     pub(super) fn start(self: &Rc<Self>, entry: &Rc<SessionEntry>, input: Input) {
         let token = CancellationToken::new();
+        entry.set_ask_round(matches!(input, Input::Ask { .. }));
         entry.begin_queueing(token.clone());
         let registry = Rc::clone(self);
         let task_entry = Rc::clone(entry);
@@ -224,6 +230,15 @@ impl Registry {
         input: Input,
         token: CancellationToken,
     ) {
+        let mut input = input;
+        let mut token = token;
+        // The admission permit, kept across a continuation that runs in the same turn.
+        let mut held_permit = None;
+        // Whether `TurnStarted` went out for this turn, which belongs to the whole turn rather than
+        // one run inside it, and the guard that clears its running flag when the turn unwinds.
+        let mut started = false;
+        let mut clear: Option<ClearRunning<'_>> = None;
+        loop {
         let held = match &input {
             Input::Prompt { held, .. } => *held,
             _ => 0,
@@ -236,73 +251,113 @@ impl Registry {
                 crate::inbox::wake_lost(entry.id(), entry.chat().as_deref());
             }
         };
-        let _permit = tokio::select! {
-            admitted = self.admission().admit() => match admitted {
-                Ok(permit) => permit,
-                Err(refused) => {
-                    log_kept(&entry, held, &refused.to_string());
+        if held_permit.is_none() {
+            held_permit = Some(tokio::select! {
+                admitted = self.admission().admit() => match admitted {
+                    Ok(permit) => permit,
+                    Err(refused) => {
+                        log_kept(&entry, held, &refused.to_string());
+                        drop_wake();
+                        end_refused(&entry, Some(refused.to_string()));
+                        // A typed prompt the daemon refused before any model call leaves its ask open for
+                        // the next tick, not waiting on a turn that will never run.
+                        if matches!(input, Input::Prompt { .. } | Input::Queued(_)) {
+                            self.release_pending_turns(&entry);
+                        }
+                        if let Input::Ask { ask_id, .. } = &input {
+                            self.refuse_round(&entry, ask_id);
+                        }
+                        return;
+                    }
+                },
+                _ = token.cancelled() => {
+                    log_kept(&entry, held, "the turn was cancelled before it started");
+                    // A resume cancelled before it is admitted leaves the transcript looking like a turn
+                    // still owed, so the next start would run the turn the user cancelled. The abort entry
+                    // is the record that ends it, the same one an escape mid-reply writes.
+                    // A cancel while the daemon drains is the drain's, not the user's: the ask stays open for the next daemon.
+                    if !self.is_stopping() {
+                        let user_stopped = entry.user_stopped();
+                        let facts = super::asks::TurnFacts {
+                            reply: None,
+                            worked: false,
+                            new_todos: Vec::new(),
+                            work_running: false,
+                            cancelled: user_stopped,
+                            cut: !user_stopped,
+                            prompt_asks: entry
+                                .chat()
+                                .map(|chat| Self::pending_turn_asks(&chat))
+                                .unwrap_or_default(),
+                            failed: false,
+                            failure: None,
+                        };
+                        if let Input::Ask { ask_id, .. } = &input {
+                            self.settle_round(&entry, ask_id, &facts).await;
+                        }
+                        if matches!(input, Input::Prompt { .. } | Input::Wake(_) | Input::Resume { .. } | Input::Queued(_)) {
+                            self.settle_typed_turns(&entry, &facts, false).await;
+                        }
+                    }
+                    if matches!(input, Input::Resume { .. })
+                        && let Some(chat) = entry.chat()
+                        && let Err(error) = chat.append_cancelled()
+                    {
+                        eprintln!(
+                            "frank-daemon: session {} cancel not recorded: {error:#}",
+                            entry.id()
+                        );
+                    }
                     drop_wake();
-                    end_refused(&entry, Some(refused.to_string()));
-                    // A typed prompt the daemon refused before any model call leaves its ask open for
-                    // the next tick, not waiting on a turn that will never run.
-                    if matches!(input, Input::Prompt { .. }) {
-                        self.release_pending_turns(&entry);
+                    // A round cut for a typed message queued on the chat leaves this turn to answer
+                    // that message rather than ending here. The messages stay in the chat queue
+                    // until the continuation is admitted, so a clear can still withdraw them.
+                    if matches!(input, Input::Ask { .. }) && entry.continue_after_round() {
+                        let _ = entry.take_continue_after_round();
+                        token = CancellationToken::new();
+                        entry.renew_cancel(token.clone());
+                        entry.set_ask_round(false);
+                        input = Input::Queued(Vec::new());
+                        continue;
                     }
-                    if let Input::Ask { ask_id, .. } = &input {
-                        self.refuse_round(&entry, ask_id);
-                    }
+                    end_refused(&entry, None);
                     return;
                 }
-            },
-            _ = token.cancelled() => {
-                log_kept(&entry, held, "the turn was cancelled before it started");
-                // A resume cancelled before it is admitted leaves the transcript looking like a turn
-                // still owed, so the next start would run the turn the user cancelled. The abort entry
-                // is the record that ends it, the same one an escape mid-reply writes.
-                // A cancel while the daemon drains is the drain's, not the user's: the ask stays open for the next daemon.
-                if !self.is_stopping() {
-                    let user_stopped = entry.user_stopped();
-                    let facts = super::asks::TurnFacts {
-                        reply: None,
-                        worked: false,
-                        new_todos: Vec::new(),
-                        work_running: false,
-                        cancelled: user_stopped,
-                        cut: !user_stopped,
-                        prompt_asks: entry
-                            .chat()
-                            .map(|chat| Self::pending_turn_asks(&chat))
-                            .unwrap_or_default(),
-                        failed: false,
-                        failure: None,
-                    };
-                    if let Input::Ask { ask_id, .. } = &input {
-                        self.settle_round(&entry, ask_id, &facts).await;
-                    }
-                    if matches!(input, Input::Prompt { .. } | Input::Wake(_) | Input::Resume { .. }) {
-                        self.settle_typed_turns(&entry, &facts, false).await;
-                    }
-                }
-                if matches!(input, Input::Resume { .. })
-                    && let Some(chat) = entry.chat()
-                    && let Err(error) = chat.append_cancelled()
-                {
-                    eprintln!(
-                        "frank-daemon: session {} cancel not recorded: {error:#}",
-                        entry.id()
-                    );
-                }
-                drop_wake();
-                end_refused(&entry, None);
-                return;
-            }
-        };
+            });
+        }
         let Some(chat) = entry.chat() else {
             log_kept(&entry, held, "the session is not loaded");
             drop_wake();
             end_refused(&entry, Some("the session is not loaded".to_owned()));
             return;
         };
+        // The continuation takes the typed messages off the chat queue now that it is admitted to
+        // answer them, and records their asks before they run as a typed prompt's ask is recorded.
+        if let Input::Queued(messages) = &mut input
+            && messages.is_empty()
+        {
+            let taken = chat.take_queued_messages();
+            if taken.is_empty() {
+                // A message withdrawn before its answer began leaves nothing to answer: the turn
+                // ends here and the round resumes on the next tick.
+                let turn = entry.status().turn.unwrap_or_default();
+                entry.broadcast(ServerMsg::TurnEnded { turn, error: None });
+                entry.count_turn();
+                entry.end_turn();
+                let home = self.adopt_identity(&entry);
+                self.watch_wakes(&home);
+                self.tick_asks();
+                return;
+            }
+            // Only messages noted as typed asks become asks: a shell's notice or a print client's
+            // prompt stays out, as it does when the model sees it in a running turn.
+            for text in chat.queued_message_texts(&taken) {
+                for typed in entry.take_unlanded(&text) {
+                    self.record_user_ask(&entry, &typed);
+                }
+            }
+            *messages = taken;
+        }
         // Every chat turn passes here, a resumed one too; a lane's chat does not, so it is never held.
         chat.set_request_hold(Some(self.request_hold(&entry)));
         // Agent messages and follow-ups arrive Interactive too, with no client id; the chat sends one
@@ -356,14 +411,26 @@ impl Registry {
             });
         }
         entry.begin_running();
-        let _clear = ClearRunning(&entry);
-        entry.broadcast(ServerMsg::TurnStarted);
+        // The guard lives for the whole turn, across a continuation run inside it.
+        if clear.is_none() {
+            clear = Some(ClearRunning(&entry));
+        }
+        if !started {
+            started = true;
+            entry.broadcast(ServerMsg::TurnStarted);
+        }
         let run = Box::pin(forward_asks(&entry, async {
             // The turn's first user message is the prompt's own; a later one is a steer the turn
             // drained, matched against the steers clients queued with an id.
             let mut prompt = match &input {
                 Input::Prompt { client_id, .. } => client_id.clone(),
-                Input::Wake(_) | Input::Resume { .. } | Input::Ask { .. } => None,
+                Input::Wake(_) | Input::Resume { .. } | Input::Ask { .. } | Input::Queued(_) => None,
+            };
+            // The typed messages this continuation admitted were recorded as asks then, so the landing
+            // of each one does not take a pen marker again: a later typed copy keeps its own marker.
+            let mut admitted_landing = match &input {
+                Input::Queued(messages) => chat.queued_message_texts(messages),
+                _ => Vec::new(),
             };
             let mut on_event = |event: AgentEvent| {
                 if let AgentEvent::MessageStart {
@@ -380,7 +447,9 @@ impl Registry {
                     let submitted = match &user.content {
                         UserMessageContent::Text(text) => {
                             let submitted = prompt.take().or_else(|| entry.take_steer(text));
-                            if !prompt_message.replace(false) {
+                            if let Some(at) = admitted_landing.iter().position(|admitted| admitted == text) {
+                                admitted_landing.swap_remove(at);
+                            } else if !prompt_message.replace(false) {
                                 landed_texts
                                     .borrow_mut()
                                     .extend(entry.take_unlanded(text));
@@ -400,7 +469,11 @@ impl Registry {
                                 UserContent::Text(text) => Some(text.text.as_str()),
                                 _ => None,
                             });
-                            if !prompt_message.replace(false) {
+                            if let Some(text) = text
+                                && let Some(at) = admitted_landing.iter().position(|admitted| admitted == text)
+                            {
+                                admitted_landing.swap_remove(at);
+                            } else if !prompt_message.replace(false) {
                                 if let Some(text) = text {
                                     landed_texts
                                         .borrow_mut()
@@ -469,7 +542,7 @@ impl Registry {
                 }
                 entry.broadcast(ServerMsg::Event { event });
             };
-            let outcome = match input {
+            let outcome = match &input {
                 Input::Prompt {
                     text,
                     images,
@@ -478,9 +551,9 @@ impl Registry {
                 } => {
                     frank_rpc::session::run_turn(
                         chat.as_ref(),
-                        source,
-                        &text,
-                        images,
+                        *source,
+                        text,
+                        images.clone(),
                         &token,
                         &mut on_event,
                     )
@@ -488,19 +561,27 @@ impl Registry {
                 }
                 Input::Ask { line, text, .. } => {
                     let sent = chat
-                        .send_round(&line, &text, &token, &mut on_event)
+                        .send_round(line, text, &token, &mut on_event)
                         .await
                         .map(|failed| failed.map(|failed| frank_rpc::port::CompactionFailed(failed.0)));
                     frank_rpc::session::report_turn(chat.as_ref(), &sent);
                     sent
                 }
                 Input::Wake(messages) => {
-                    frank_rpc::session::run_wake(chat.as_ref(), messages, &token, &mut on_event)
+                    frank_rpc::session::run_wake(chat.as_ref(), messages.clone(), &token, &mut on_event)
                         .await
                 }
                 Input::Resume { messages, waits } => {
                     let sent = chat
-                        .send_resumed(messages, waits, &token, &mut on_event)
+                        .send_resumed(messages.clone(), waits.clone(), &token, &mut on_event)
+                        .await
+                        .map(|failed| failed.map(|failed| frank_rpc::port::CompactionFailed(failed.0)));
+                    frank_rpc::session::report_turn(chat.as_ref(), &sent);
+                    sent
+                }
+                Input::Queued(messages) => {
+                    let sent = chat
+                        .send_messages(messages.clone(), &token, &mut on_event)
                         .await
                         .map(|failed| failed.map(|failed| frank_rpc::port::CompactionFailed(failed.0)));
                     frank_rpc::session::report_turn(chat.as_ref(), &sent);
@@ -577,6 +658,17 @@ impl Registry {
         self.persist_queue(&entry);
         // Close the inbox items of the `task` results this turn took, now that its messages are saved.
         crate::inbox::parent_turn_ended(entry.id(), &chat, normal);
+        // A typed message queued on the chat while an ask round ran goes first: the round is cut
+        // and this turn answers those messages as its own, before it ends or any round resumes. The
+        // messages stay on the chat queue until the continuation is admitted to answer them.
+        if matches!(input, Input::Ask { .. }) && entry.continue_after_round() {
+            let _ = entry.take_continue_after_round();
+            token = CancellationToken::new();
+            entry.renew_cancel(token.clone());
+            entry.set_ask_round(false);
+            input = Input::Queued(Vec::new());
+            continue;
+        }
         // The entire reply, including advisor and result-check passes, is over. A full reload
         // replaces the agent, so leave it staged if a cancelled or failed reply left input queued.
         let reload = chat.explicit_reload_pending() && chat.pending_message_count() == 0;
@@ -589,11 +681,13 @@ impl Registry {
         entry.end_turn();
         let home = self.adopt_identity(&entry);
         self.watch_wakes(&home);
-        // The next round of an open ask, or the next ask, starts as soon as this turn has ended. A turn
-        // something other than the user cancelled starts none here: a second attach that ended this chat
-        // unloads it once no turn is active, and its asks stay open in the session file.
+        // The next round of an open ask, or the next ask, starts as soon as this turn has ended. A
+        // turn something other than the user cancelled starts none here: a second attach that ended
+        // this chat unloads it once no turn is active, and its asks stay open in the session file.
         if !token.is_cancelled() || entry.user_stopped() {
             self.tick_asks();
+        }
+        return;
         }
     }
 }

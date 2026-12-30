@@ -30,12 +30,12 @@ use frank_rpc::commands::open::OpenRequest;
 use frank_rpc::jsonl;
 use frank_rpc::protocol::{
     BtwOutcome, ErrorCode, LaneTarget, MsgReceipt, PROTOCOL_MINOR, PROTOCOL_VERSION, Request,
-    RpcResponse, ServerMsg,
+    RpcResponse, ServerMsg, StreamingBehavior,
 };
 use frank_rpc::session;
 use frank_rpc::transport::{Transport, is_bad_record};
 use frank_types::hook::PromptSource;
-use frank_types::{AgentEvent, now_ms};
+use frank_types::{AgentEvent, ImageContent, now_ms};
 use serde::Serialize;
 use serde_json::json;
 use tokio::sync::mpsc::Receiver;
@@ -1972,13 +1972,36 @@ async fn prompt(
     // The user's typed text, kept for the ask loop of a root chat once the prompt is accepted. A print client's is not his to ask.
     let asked = (!bound.print).then(|| text.clone());
     if entry.turn_active() {
-        let reply = busy_prompt(registry, &entry, Some(bound.subscription), id, text, client_id).await;
-        if reply.is_none()
-            && let Some(text) = asked
+        // A `/name` that names no template or skill of the chat's generation is refused here, as
+        // an idle prompt is, so it never reaches the model.
+        if let Some(chat) = entry.chat()
+            && let Some(line) = chat.unknown_command(&text)
         {
-            // A running turn takes it into its queue: recorded when the model sees it, so a line
-            // withdrawn from the queue before then makes no ask.
-            entry.note_unlanded(&text);
+            return Some(wire_error(Some(id), None, line));
+        }
+        let before_queue = (!bound.print)
+            .then(|| entry.chat().map(|chat| chat.queued_texts()))
+            .flatten();
+        let reply = busy_prompt(registry, &entry, Some(bound.subscription), id, text, client_id).await;
+        if reply.is_none() {
+            if let Some(before) = before_queue {
+                // A running turn takes it into its queue: noted as the queue holds it, expanded, so the
+                // continuation matches it. A line withdrawn from the queue before the model sees it
+                // makes no ask.
+                if let Some(chat) = entry.chat() {
+                    let (before_steers, before_follow_ups) = before;
+                    let (after_steers, after_follow_ups) = chat.queued_texts();
+                    for queued in added_texts(&before_steers, &after_steers)
+                        .into_iter()
+                        .chain(added_texts(&before_follow_ups, &after_follow_ups))
+                    {
+                        entry.note_unlanded(&queued);
+                    }
+                }
+            }
+            // A typed message sent during an ask round goes first: the round is cut and the turn
+            // answers the queued message before it ends.
+            registry.defer_for_typed(&entry);
         }
         if reply.is_none() && acks {
             let saved = registry.persist_queue_acked(&entry);
@@ -2342,6 +2365,28 @@ async fn rpc<T: Transport>(
             .ok()
             .is_some_and(|(_, _, command)| matches!(command, RpcCommand::ClearQueue(_)));
         let queued_before = clearing.then(|| chat.queued_texts());
+        let typed_before = typed.is_some().then(|| chat.queued_texts());
+        // A typed message naming a `/name` the chat's generation has no template or skill for is
+        // refused here, as an idle prompt is, so it never reaches the model.
+        if let Some((message, ..)) = parsed
+            .as_ref()
+            .ok()
+            .and_then(|(_, _, command)| busy_typed_prompt(command))
+            && let Some(line) = chat.unknown_command(&message)
+            && let Ok((parsed_id, kind, _)) = &parsed
+        {
+            let response = RpcResponse::failed(parsed_id.clone(), kind.as_str(), line);
+            return send_owed(
+                transport,
+                bound.as_ref(),
+                &ServerMsg::Rpc { id, response },
+            )
+            .await;
+        }
+        let typed_busy = parsed
+            .as_ref()
+            .ok()
+            .is_some_and(|(_, _, command)| busy_typed_prompt(command).is_some());
         let mut replies: Vec<RpcResponse> = Vec::new();
         let answered = drain_bound_while(
             transport,
@@ -2378,11 +2423,17 @@ async fn rpc<T: Transport>(
         }
         if accepted
             && !print
-            && let Some(text) = typed
+            && let Some((before_steers, before_follow_ups)) = typed_before
         {
-            // A running turn takes it into its queue: recorded when the model sees it, so a line
-            // withdrawn from the queue before then makes no ask.
-            entry.note_unlanded(&text);
+            // A running turn takes it into its queue: noted as the queue holds it, expanded, so the
+            // continuation matches it. A line withdrawn before the model sees it makes no ask.
+            let (after_steers, after_follow_ups) = chat.queued_texts();
+            for queued in added_texts(&before_steers, &after_steers)
+                .into_iter()
+                .chain(added_texts(&before_follow_ups, &after_follow_ups))
+            {
+                entry.note_unlanded(&queued);
+            }
         }
         if accepted
             && let Some((before_steers, before_follow_ups)) = queued_before
@@ -2408,6 +2459,11 @@ async fn rpc<T: Transport>(
                     data.insert("turn".to_owned(), serde_json::Value::String(turn.clone()));
                 }
             }
+        }
+        // A typed message sent while an ask round ran goes first: the round is cut and the turn
+        // answers the queued message before it ends, before the round resumes.
+        if accepted && typed_busy {
+            registry.defer_for_typed(&entry);
         }
         let awaiting = deferred.is_some();
         if let Some(response) = deferred {
@@ -2746,6 +2802,42 @@ fn dropped_texts(before: &[String], after: &[String]) -> Vec<String> {
         }
     }
     dropped
+}
+
+/// The texts `after` holds beyond `before`, in order: what a queue took on one accepted message.
+fn added_texts(before: &[String], after: &[String]) -> Vec<String> {
+    dropped_texts(after, before)
+}
+
+/// The typed message a busy `RpcCommand` sends: its text, images, client id, prompt source, and
+/// whether it queued as a steering message (else a follow-up).
+fn busy_typed_prompt(
+    command: &RpcCommand,
+) -> Option<(String, Vec<ImageContent>, Option<String>, PromptSource, bool)> {
+    match command {
+        RpcCommand::Prompt(prompt) if prompt.source == PromptSource::Interactive => Some((
+            prompt.message.clone(),
+            prompt.images.clone(),
+            prompt.client_id.clone(),
+            prompt.source,
+            matches!(prompt.streaming_behavior, Some(StreamingBehavior::Steer)),
+        )),
+        RpcCommand::Steer(steer) => Some((
+            steer.message.clone(),
+            steer.images.clone(),
+            steer.client_id.clone(),
+            PromptSource::Interactive,
+            true,
+        )),
+        RpcCommand::FollowUp(follow_up) => Some((
+            follow_up.message.clone(),
+            follow_up.images.clone(),
+            None,
+            PromptSource::Interactive,
+            false,
+        )),
+        _ => None,
+    }
 }
 
 /// The text the user typed into a chat from a client, when the command is one they sent: an interactive

@@ -353,6 +353,12 @@ pub struct SessionEntry {
     cancel: RefCell<Option<CancellationToken>>,
     /// Whether the user stopped the running or queued turn. Any other cancel of its token leaves this unset.
     user_stopped: Cell<bool>,
+    /// Whether the running or queued turn is an ask round. A typed message sent meanwhile is queued
+    /// on the chat and the round is cut so the message is answered first.
+    ask_round: Cell<bool>,
+    /// Whether the turn ran an ask round that was cut for a typed message queued on the chat: the
+    /// turn answers that message before it ends, and the round resumes only after.
+    continue_after_round: Cell<bool>,
     /// One sender per attached connection, under the id `subscribe` returned.
     subscribers: RefCell<Vec<Subscriber>>,
     next_subscriber: Cell<u64>,
@@ -420,6 +426,8 @@ impl SessionEntry {
             held_answers: RefCell::new(Vec::new()),
             cancel: RefCell::new(None),
             user_stopped: Cell::new(false),
+            ask_round: Cell::new(false),
+            continue_after_round: Cell::new(false),
             subscribers: RefCell::new(Vec::new()),
             next_subscriber: Cell::new(0),
             turns: Cell::new(0),
@@ -1420,6 +1428,38 @@ impl SessionEntry {
         self.status_changed();
     }
 
+    /// Record whether the turn being queued or run is an ask round.
+    pub fn set_ask_round(&self, ask: bool) {
+        self.ask_round.set(ask);
+    }
+
+    /// Whether the current turn is an ask round.
+    pub fn is_ask_round(&self) -> bool {
+        self.ask_round.get()
+    }
+
+    /// Ask the turn to answer the typed messages the chat's queue holds before it ends: a typed
+    /// message sent during an ask round goes first, before the round resumes.
+    pub fn set_continue_after_round(&self) {
+        self.continue_after_round.set(true);
+    }
+
+    /// Whether the turn was told to answer the chat's queued messages before ending.
+    pub fn continue_after_round(&self) -> bool {
+        self.continue_after_round.get()
+    }
+
+    /// Take the flag that says to answer the chat's queued messages before ending.
+    pub fn take_continue_after_round(&self) -> bool {
+        self.continue_after_round.replace(false)
+    }
+
+    /// Store `token` as the cancel token of the turn still running, for the run that answers the
+    /// typed messages the chat queued while its round ran.
+    pub fn renew_cancel(&self, token: CancellationToken) {
+        *self.cancel.borrow_mut() = Some(token);
+    }
+
     /// Mark the session compacting with no turn in flight, so a client shows `compacting` for a
     /// compaction that runs outside a turn.
     pub fn begin_compacting(&self) {
@@ -1454,6 +1494,8 @@ impl SessionEntry {
         self.running.set(false);
         self.queued.set(false);
         self.queued_at_ms.set(0);
+        self.ask_round.set(false);
+        self.continue_after_round.set(false);
         *self.cancel.borrow_mut() = None;
         *self.turn.borrow_mut() = None;
         self.pending_steers.borrow_mut().clear();

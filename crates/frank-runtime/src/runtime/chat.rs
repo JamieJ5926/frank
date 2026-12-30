@@ -5786,6 +5786,17 @@ impl Chat {
         (inputs(steers), inputs(follow_ups))
     }
 
+    /// Takes the queued steering messages and follow-ups off the queue, steering first, oldest first,
+    /// so the turn can answer them as its own messages before it ends.
+    pub fn take_queued_messages(&self) -> Vec<Message> {
+        self.agent.take_queued()
+    }
+
+    /// The text of each queued user message among `messages`, in order.
+    pub fn queued_message_texts(&self, messages: &[Message]) -> Vec<String> {
+        messages.iter().filter_map(queued_input).map(|(text, _)| text).collect()
+    }
+
     /// Whether the active branch holds a user or assistant message, or a `bash_execution` run.
     pub fn has_conversation(&self) -> Result<bool> {
         self.session.borrow().has_conversation()

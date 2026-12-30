@@ -382,7 +382,7 @@ async fn run_loop(
 ) -> Result<()> {
     let mut first_turn = true;
     let mut stop_hook_active = false;
-    let mut pending = (config.get_steering_messages)();
+    let mut pending = if cancel.is_cancelled() { Vec::new() } else { (config.get_steering_messages)() };
     // Brief edits taken but not yet applied. A queued edit is pending work like a steering message.
     let mut edits: Vec<BriefEdit> = Vec::new();
     let mut chain = RepeatChain::default();
@@ -757,7 +757,9 @@ async fn run_loop(
                     () = job_reads() => {}
                 }
             }
-            pending = (config.get_steering_messages)();
+            // A cancelled run asks no model and stops here, so queued steering and follow-ups stay
+            // queued for whoever answers them next instead of landing with no answer.
+            pending = if cancel.is_cancelled() { Vec::new() } else { (config.get_steering_messages)() };
         }
 
         // A queued follow-up is answered by the owner as the next prompt's run once this one ends,
