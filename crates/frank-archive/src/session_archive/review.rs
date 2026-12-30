@@ -13,6 +13,7 @@ use reconcile::finish_running_review_at_settle;
 use super::reported_head_patterns::{
     REPORTED_CLAIM_LINE, REPORTED_DIFF_LINE, REPORTED_FULL_HEAD_LINE, REPORTED_HEAD_LINE,
 };
+use rusqlite::OptionalExtension;
 pub use review_ingest::{ReviewIngestOutcome, ingest_review_lane};
 pub(super) use review_ingest::synthesize_lane_run;
 
@@ -642,23 +643,29 @@ pub fn backfill_lane_reports(conn: &Connection, report_page_bytes: usize, write_
 pub fn backfill_ready_shas(conn: &Connection, write_granted: &HashSet<String>) -> anyhow::Result<usize> {
     let pending = conn
         .prepare(
-            "SELECT lane, report, claimed_head, transcript FROM lane_runs \
+            "SELECT lane, claimed_head FROM lane_runs \
              WHERE ready_sha IS NULL AND seat_write = 1 AND report IS NOT NULL AND report <> ''",
         )?
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, Option<String>>(2)?,
-                row.get::<_, String>(3)?,
-            ))
-        })?
+        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    let granted_lanes: Vec<String> = pending
+        .into_iter()
+        .filter(|(lane, claimed_head)| granted(write_granted, lane, claimed_head.as_deref()))
+        .map(|(lane, _)| lane)
+        .collect();
     let mut written = 0;
-    for (lane, report, claimed_head, transcript) in pending {
-        if !granted(write_granted, &lane, claimed_head.as_deref()) {
+    for lane in granted_lanes {
+        let Some((report, transcript)) = conn
+            .query_row(
+                "SELECT report, transcript FROM lane_runs \
+                 WHERE lane = ?1 AND ready_sha IS NULL AND seat_write = 1 AND report IS NOT NULL AND report <> ''",
+                params![lane],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?
+        else {
             continue;
-        }
+        };
         let Some(sha) = super::lane_run::ready_sha_of_report(&report, true) else {
             continue;
         };
