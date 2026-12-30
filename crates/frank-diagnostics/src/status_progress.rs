@@ -12,6 +12,7 @@
 //! requests it prints.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::{self, Write};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,7 +23,6 @@ use frank_archive::session_archive::progress_rows;
 use frank_archive::session_archive::progress_rows::{BehaviorCheck, ProgressRow};
 use frank_archive::session_archive::tracked_asks::Tracked;
 use frank_rpc::protocol::LaneRow;
-use serde_json::{Value, json};
 
 /// The archive connection type, named through frank-archive's re-export so this crate
 /// needs no rusqlite dependency of its own.
@@ -662,42 +662,87 @@ pub(crate) fn print_unavailable(error: &str) {
     println!("progress: unavailable ({error})");
 }
 
-/// The `progress` json: per-class counts plus every deduped request. On an unreadable archive
-/// the caller emits `{"error": …}` in this same key instead.
-pub(crate) fn progress_json(progress: &ProgressSummary) -> Value {
-    let mut by_class = serde_json::Map::new();
-    for &(class, count) in &progress.counts {
-        by_class.insert(class.label().to_owned(), json!(count));
+/// The `progress` json, written straight to `out`: per-class counts, then every deduped request, with
+/// the keys and order the value tree had. No tree of values is built; each string, number and flag goes
+/// through serde_json, so its bytes are the ones the tree printed. On an unreadable archive the caller
+/// writes `{"error": …}` under this same key instead.
+pub(crate) fn write_progress_json(out: &mut impl Write, progress: &ProgressSummary) -> io::Result<()> {
+    out.write_all(b"{\"counts\":{")?;
+    for (i, &(class, count)) in progress.counts.iter().enumerate() {
+        if i > 0 {
+            out.write_all(b",")?;
+        }
+        serde_json::to_writer(&mut *out, class.label())?;
+        out.write_all(b":")?;
+        serde_json::to_writer(&mut *out, &count)?;
     }
-    json!({
-        "counts": by_class,
-        "requests": progress.requests.iter().map(|request| json!({
-            "key": request.key,
-            "label": request.label.as_deref().unwrap_or(request.key.as_str()),
-            "class": request.class,
-            "workflowWord": request.workflow_word,
-            "behaviorChecks": request.behavior_checks.iter().map(|check| json!({
-                "lane": check.lane,
-                "kind": check.kind.label(),
-                "sha": check.sha,
-            })).collect::<Vec<_>>(),
-            "delivery": request.delivery.iter().map(|stage| json!({
-                "lane": stage.lane,
-                "stage": stage.stage,
-                "sha": stage.sha,
-            })).collect::<Vec<_>>(),
-            "hadPass": request.had_pass,
-            "hadFail": request.had_fail,
-            "hadLanded": request.had_landed,
-            "nextMissingProof": request.next_missing_proof,
-            "source": request.source,
-            "ownerLane": request.owner_lane,
-            "cause": request.cause,
-            "milestone": request.milestone,
-            "reason": request.reason,
-            "lastObservedAtMs": request.last_observed_at_ms,
-        })).collect::<Vec<_>>(),
-    })
+    out.write_all(b"},\"requests\":[")?;
+    for (i, request) in progress.requests.iter().enumerate() {
+        if i > 0 {
+            out.write_all(b",")?;
+        }
+        write_request(&mut *out, request)?;
+    }
+    out.write_all(b"]}")
+}
+
+/// One request's object: the keys `write_progress_json` writes for every request, in that order.
+fn write_request(out: &mut impl Write, request: &RequestProgress) -> io::Result<()> {
+    out.write_all(b"{\"key\":")?;
+    serde_json::to_writer(&mut *out, &request.key)?;
+    out.write_all(b",\"label\":")?;
+    serde_json::to_writer(&mut *out, request.label.as_deref().unwrap_or(request.key.as_str()))?;
+    out.write_all(b",\"class\":")?;
+    serde_json::to_writer(&mut *out, &request.class)?;
+    out.write_all(b",\"workflowWord\":")?;
+    serde_json::to_writer(&mut *out, &request.workflow_word)?;
+    out.write_all(b",\"behaviorChecks\":[")?;
+    for (i, check) in request.behavior_checks.iter().enumerate() {
+        if i > 0 {
+            out.write_all(b",")?;
+        }
+        out.write_all(b"{\"lane\":")?;
+        serde_json::to_writer(&mut *out, &check.lane)?;
+        out.write_all(b",\"kind\":")?;
+        serde_json::to_writer(&mut *out, check.kind.label())?;
+        out.write_all(b",\"sha\":")?;
+        serde_json::to_writer(&mut *out, &check.sha)?;
+        out.write_all(b"}")?;
+    }
+    out.write_all(b"],\"delivery\":[")?;
+    for (i, stage) in request.delivery.iter().enumerate() {
+        if i > 0 {
+            out.write_all(b",")?;
+        }
+        out.write_all(b"{\"lane\":")?;
+        serde_json::to_writer(&mut *out, &stage.lane)?;
+        out.write_all(b",\"stage\":")?;
+        serde_json::to_writer(&mut *out, &stage.stage)?;
+        out.write_all(b",\"sha\":")?;
+        serde_json::to_writer(&mut *out, &stage.sha)?;
+        out.write_all(b"}")?;
+    }
+    out.write_all(b"],\"hadPass\":")?;
+    serde_json::to_writer(&mut *out, &request.had_pass)?;
+    out.write_all(b",\"hadFail\":")?;
+    serde_json::to_writer(&mut *out, &request.had_fail)?;
+    out.write_all(b",\"hadLanded\":")?;
+    serde_json::to_writer(&mut *out, &request.had_landed)?;
+    out.write_all(b",\"nextMissingProof\":")?;
+    serde_json::to_writer(&mut *out, &request.next_missing_proof)?;
+    out.write_all(b",\"source\":")?;
+    serde_json::to_writer(&mut *out, &request.source)?;
+    out.write_all(b",\"ownerLane\":")?;
+    serde_json::to_writer(&mut *out, &request.owner_lane)?;
+    out.write_all(b",\"cause\":")?;
+    serde_json::to_writer(&mut *out, &request.cause)?;
+    out.write_all(b",\"milestone\":")?;
+    serde_json::to_writer(&mut *out, &request.milestone)?;
+    out.write_all(b",\"reason\":")?;
+    serde_json::to_writer(&mut *out, &request.reason)?;
+    out.write_all(b",\"lastObservedAtMs\":")?;
+    serde_json::to_writer(&mut *out, &request.last_observed_at_ms)?;
+    out.write_all(b"}")
 }
 
 /// The rows of `project`'s lanes; every row when `project` is `None`.

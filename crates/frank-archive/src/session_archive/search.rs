@@ -335,13 +335,19 @@ const RECALL_WORD_MIN: usize = 3;
 const RECALL_OVERFETCH: usize = 4;
 
 const DOC_SEARCH: &str = "
-SELECT d.mtime_ms, d.title, d.path, d.source,
+WITH hits AS MATERIALIZED (
+  SELECT d.id, d.mtime_ms, d.title, d.path, d.source
+  FROM doc_fts
+  JOIN doc d ON d.id = doc_fts.rowid
+  WHERE doc_fts MATCH ?1 AND (?3 IS NULL OR d.source = ?3)
+  ORDER BY d.mtime_ms DESC, d.id DESC
+  LIMIT ?2)
+SELECT h.mtime_ms, h.title, h.path, h.source,
   snippet(doc_fts, 1, '[', ']', '...', 16)
 FROM doc_fts
-JOIN doc d ON d.id = doc_fts.rowid
-WHERE doc_fts MATCH ?1 AND (?3 IS NULL OR d.source = ?3)
-ORDER BY d.mtime_ms DESC, d.id DESC
-LIMIT ?2";
+CROSS JOIN hits h ON h.id = doc_fts.rowid
+WHERE doc_fts MATCH ?1
+ORDER BY h.mtime_ms DESC, h.id DESC";
 
 // No LIMIT: a document whose file is gone must not use up the limit, so the rows are walked until enough
 // are kept, and the snippet is made only for a kept row.

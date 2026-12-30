@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::{BufWriter, Read, Write};
 use std::os::unix::io::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -260,10 +260,8 @@ pub async fn run<T: Table>(
             "landings": landings,
             "readyBranches": ready,
             "openAsks": asks.as_ref().map_or_else(|_| json!([]), status_asks::asks_json),
-            "progress": progress.as_ref().map_or_else(
-                |error| json!({"error": error}),
-                |requests| status_progress::progress_json(requests),
-            ),
+            // A placeholder: `write_document` writes the progress section in this position.
+            "progress": null,
             "topImprovements": improvements,
         });
         // Every project's running lanes: leads, units and workers sum to `lanesRunning`.
@@ -286,9 +284,40 @@ pub async fn run<T: Table>(
         if let Err(error) = &asks {
             out["openAsksError"] = json!(error);
         }
-        println!("{}", serde_json::to_string(&out)?);
+        let document = out.as_object().context("the --json document is an object")?;
+        let mut writer = BufWriter::new(std::io::stdout().lock());
+        write_document(&mut writer, document, &progress)?;
+        writer.write_all(b"\n")?;
+        writer.flush()?;
     }
     Ok(())
+}
+
+/// Writes the `--json` object to `out`, each key of `document` in its order, as `serde_json` writes an
+/// object. The `progress` placeholder is the progress section, streamed by
+/// `status_progress::write_progress_json`, or the `{"error": ...}` an unreadable archive gives.
+fn write_document(
+    out: &mut impl Write,
+    document: &serde_json::Map<String, Value>,
+    progress: &std::result::Result<status_progress::ProgressSummary, String>,
+) -> std::io::Result<()> {
+    out.write_all(b"{")?;
+    for (i, (key, value)) in document.iter().enumerate() {
+        if i > 0 {
+            out.write_all(b",")?;
+        }
+        serde_json::to_writer(&mut *out, key)?;
+        out.write_all(b":")?;
+        if key == "progress" {
+            match progress {
+                Ok(summary) => status_progress::write_progress_json(&mut *out, summary)?,
+                Err(error) => serde_json::to_writer(&mut *out, &json!({"error": error}))?,
+            }
+        } else {
+            serde_json::to_writer(&mut *out, value)?;
+        }
+    }
+    out.write_all(b"}")
 }
 
 /// A section thread's result; its panic is this thread's panic.
