@@ -611,7 +611,7 @@ pub fn report_unanswering(paths: &DaemonPaths) -> ExitCode {
             "daemon pid {} on build {} is running but does not answer this client (another protocol or hung); `frank daemon stop` stops it",
             holder.pid, holder.build
         ),
-        None => eprintln!("daemon not running"),
+        None => eprintln!("daemon not running: `frank daemon start` starts it"),
     }
     if paused(paths.dir()) {
         eprintln!("paused");

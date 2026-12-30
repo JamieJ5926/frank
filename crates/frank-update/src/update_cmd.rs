@@ -456,7 +456,10 @@ fn report(target: &Update, fetched: &update::Fetched, old: &str) -> u8 {
         ),
         None => println!("{old} differs from {reference} ({})", fetched.sha),
     }
-    println!("a build is needed for {}", fetched.sha);
+    println!(
+        "a build is needed for {}: `frank update` builds and installs it",
+        fetched.sha
+    );
     1
 }
 

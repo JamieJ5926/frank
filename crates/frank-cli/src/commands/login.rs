@@ -22,7 +22,10 @@ pub(crate) async fn run(
     trust_override: Option<bool>,
 ) -> ExitCode {
     let Some(provider) = provider else {
-        return exit_code(login::list(trust_override).map(|text| print!("{text}")));
+        return exit_code(login::list(trust_override).map(|text| {
+            print!("{text}");
+            println!("sign in with: frank login <provider>");
+        }));
     };
     exit_code(
         sign_in(
