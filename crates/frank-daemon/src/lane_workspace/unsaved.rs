@@ -499,13 +499,32 @@ fn bundle_repo(
         cleanup(&temp_refs);
         return Err(error);
     }
+    // The refs and `^sha` negatives go on stdin, one per line: one per unsaved tip and held commit can
+    // exceed the argument-list limit (E2BIG) on a long-lived lane.
+    let tmp_revs = kept_dir.join(format!(".tmp-revs-{token}"));
+    let mut revs = String::new();
+    for reference in &temp_refs {
+        revs.push_str(reference);
+        revs.push('\n');
+    }
+    for sha in &held_shas {
+        revs.push('^');
+        revs.push_str(sha);
+        revs.push('\n');
+    }
+    if let Err(error) = write_temp(&tmp_revs, revs.as_bytes()) {
+        let _ = std::fs::remove_file(&tmp_revs);
+        cleanup(&temp_refs);
+        return Err(error);
+    }
     let bundle_tmp_str = bundle_tmp.to_string_lossy();
-    let mut args = vec!["bundle", "create", &bundle_tmp_str];
-    let refs: Vec<&str> = temp_refs.iter().map(String::as_str).collect();
-    args.extend(refs);
-    let negatives: Vec<String> = held_shas.iter().map(|sha| format!("^{sha}")).collect();
-    args.extend(negatives.iter().map(String::as_str));
-    let created = git_in(&repo.path, &args, &[], None);
+    let created = git_in(
+        &repo.path,
+        &["bundle", "create", &bundle_tmp_str, "--stdin"],
+        &[],
+        Some(&tmp_revs),
+    );
+    let _ = std::fs::remove_file(&tmp_revs);
     if let Err(error) = created {
         cleanup(&temp_refs);
         let _ = std::fs::remove_file(&bundle_tmp);
