@@ -64,7 +64,7 @@ Make one hot path faster with one measured change, and show the number moved. Me
 
 ## Steps
 1. Take the hot path and the command that runs it from the brief. Build the program the normal way (the brief or the project's README names the build command).
-2. Measure the baseline: run that command 3 times and record each result. Quote the output verbatim, and note if the machine is busy.
+2. Measure the baseline: run that command 3 times and record each result. Quote the output verbatim, and record the load average with each run. If the machine is busy, measure anyway, interleaved as the benchmark-checklist skill says; never wait for the load to drop.
 3. Find the cost: read the code the path runs and look at a timing or profile of it. Write down the one thing that costs most.
 4. Make one change aimed at that cost. Try the cheapest fixes first: stop work nothing uses, do work once instead of again, do less, do it later, do it cheaper. Keep the change small and focused on that path.
 5. Build again and re-measure with the same command, 3 times. Quote the output verbatim. To compare two builds, measure both the same way on the same workload, and say how much two runs of the same build differ; compare release with release, or debug with debug, never a mix.
