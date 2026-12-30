@@ -138,11 +138,12 @@ fn runs_hidden_text(text: &str, parsed: &Parsed, wrappers: &[String]) -> bool {
         }
         (name.starts_with("python") || INTERPRETERS.contains(&name))
             && (simple.words.get(1).is_some_and(|word| word == "-")
-                || simple.words.iter().any(|word| {
-                    unknown(word)
+                || simple.words.iter().enumerate().any(|(at, word)| {
+                    (unknown(word) && !sqlite_database(&simple.words, at))
                         || SPAWNS.iter().any(|spawn| word.contains(spawn))
                         || print_redirect(word)
-                        || reads_unquoted_variable(text, word)
+                        || (reads_unquoted_variable(text, word)
+                            && !sqlite_database(&simple.words, at))
                 }))
     })
 }
@@ -160,6 +161,21 @@ fn print_redirect(word: &str) -> bool {
                     .any(|(arrow, _)| !statement[arrow + 1..].starts_with('='))
             })
     })
+}
+
+/// Whether the word at `at` is the database file of an `sqlite3` that also takes its SQL from its arguments.
+/// `sqlite3` opens that file and never runs its text as code, so an unknown value there is data. A dash word
+/// (an option such as `-cmd`) or a `.read` anywhere else could hand the database's position to code, so it keeps
+/// the word refused; a command with no SQL argument may read its SQL from stdin, so it keeps it too.
+fn sqlite_database(words: &[String], at: usize) -> bool {
+    at == 1
+        && words.len() >= 3
+        && words.first().is_some_and(|program| basename(program) == "sqlite3")
+        && !words[1].starts_with('-')
+        && words
+            .iter()
+            .enumerate()
+            .all(|(index, word)| index == 1 || (!word.starts_with('-') && !word.contains(".read")))
 }
 
 /// Whether `word` reads a `$` variable that is not visibly single-quoted in `text`: an interpreter may run
