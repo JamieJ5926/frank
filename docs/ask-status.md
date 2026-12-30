@@ -42,7 +42,7 @@ A chat row, first match wins:
 1. The carried record is `done`, and not because it joined another ask: `done`.
 2. A linked lane is running: as issue rule 2.
 3. The record is blocked or paused: `stuck: <its note>` (or `blocked` or `paused`); waiting on you: `stuck: waiting for your answer`.
-4. Linked lanes exist: as issue rules 3 and 4.
+4. Linked lanes exist and a reply answered the ask (rule 6), and every linked job ended with its report: its outcome is `yielded`, `read-only`, `verdict`, or `pushed-elsewhere` with no branch. Then `done`. A job with no recorded outcome, or one that is blocked, failed, cancelled or ready, is not. Exception: a build request (its first verb is `build`, `implement`, `fix`, `ship`, `land`, `merge`, `patch`, `write`, `add`, `change`, `make` or `deploy`, after a lead-in such as `can we`, `please`, `ok` or `we should`) whose linked jobs are all `read-only`, `verdict` or `yielded` stays as below, since no writer built it. Otherwise: as issue rules 3 and 4.
 5. The archive is unread: `unread: the session archive could not be read`. An unread row is not stuck: its lanes were never read, and the summary counts it as `unread`.
 6. A reply answered the ask in the chat: `done`. Every `user_asks` row that holds the message has the status `done` (its outcome is `addressed`), the message is the newest one of each such row, the reply that closed the row was sent at or after the message, and no carried record is open. An older message with other words that shares a done row reads `no job on record`. An outcome of `missed`, `parked` or `addressed-or-parked` leaves the status `open`, so it is not an answer.
 7. Otherwise, an open record with no linked lane included: `no job on record`.

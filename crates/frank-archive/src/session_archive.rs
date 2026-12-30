@@ -3137,9 +3137,9 @@ UPDATE lane_runs SET outcome = derived.outcome FROM (SELECT lane, CASE
     OR lane IN (SELECT v.lane FROM verdict v WHERE v.lane IS NOT NULL AND UPPER(TRIM(v.reason)) IN ('PASS', 'FAIL', 'BLOCKED'))
     THEN 'verdict'
   WHEN outcome_rule < ?1 THEN outcome
+  WHEN report_blocked = 1 OR accepted_yield = 'blocked' THEN 'blocked'
   WHEN seat_write = 0 OR report_routine = 1 THEN 'read-only'
   WHEN pushed_to IS NOT NULL OR pr_url IS NOT NULL THEN 'pushed-elsewhere'
-  WHEN report_blocked = 1 OR accepted_yield = 'blocked' THEN 'blocked'
   WHEN ready_sha IS NOT NULL THEN 'ready'
   WHEN accepted_yield = 'yielded' THEN 'yielded'
   ELSE 'no-result'

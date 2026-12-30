@@ -47,7 +47,7 @@ const HEADER: [&str; 8] = ["id", "ask", "asked last", "state", "started", "lande
 /// The lines under the table: what its id, state and cost columns mean.
 const LEGEND: [&str; 3] = [
     "id: #N is a GitHub issue; a bare number is a chat ask's first `ask: N` row (a lane brief may name a later repeat); `-` when it has none.",
-    "state: done = closed as completed on GitHub, or a chat ask whose record is done or whose reply answered it; part landed = a lane landed and no newer branch work is outstanding; running; stuck, with the reason (a lane stopped short, or a chat ask's record is waiting, paused or blocked/stopped even with no linked lane); not started = no lane; no job on record = a chat ask with no linked lane whose record is not done, waiting, paused or blocked and that no reply answers.",
+    "state: done = closed as completed on GitHub, or a chat ask whose record is done, or whose reply answered it and whose linked jobs all ended with their report; part landed = a lane landed and no newer branch work is outstanding; running; stuck, with the reason (a lane stopped short, or a chat ask's record is waiting, paused or blocked/stopped even with no linked lane); not started = no lane; no job on record = a chat ask with no linked lane whose record is not done, waiting, paused or blocked and that no reply answers.",
     "cost: the spend of the row's lanes and their run trees, each transcript counted once; `-` when the row has no lane or the archive was not read.",
 ];
 
@@ -837,9 +837,38 @@ fn issue_state(
     state_of(lanes, answered, landed, archive_read)
 }
 
+/// Whether a linked job ended with its report and left no branch work unlanded: yielded, read-only, a verdict, or
+/// pushed elsewhere with no branch. A job with no recorded outcome, or blocked, failed, cancelled or ready, is not.
+fn settled(lanes: &[Joined]) -> bool {
+    lanes.iter().all(|joined| match joined.lane.outcome.as_deref() {
+        Some("yielded" | "read-only" | "verdict") => true,
+        Some("pushed-elsewhere") => !joined.lane.branch,
+        _ => false,
+    })
+}
+
+/// Whether every linked job was research or review: no writer ran, so a build request has not been built.
+fn research_only(lanes: &[Joined]) -> bool {
+    lanes.iter().all(|joined| matches!(joined.lane.outcome.as_deref(), Some("read-only" | "verdict" | "yielded")))
+}
+
+/// Whether the ask's first verb asks for a change to be built, after the polite lead-ins (`can we`, `please`...).
+/// Only such a request is held back when research alone ran: a question about research is done when answered.
+fn asks_a_build(text: &str) -> bool {
+    const LEAD_INS: [&str; 10] = ["also ", "please ", "can we ", "could we ", "can you ", "could you ", "we need to ", "let's ", "ok ", "we should "];
+    const BUILD_VERBS: [&str; 12] = ["build", "implement", "fix", "ship", "land", "merge", "patch", "write", "add", "change", "make", "deploy"];
+    let mut rest = text.trim().to_lowercase();
+    while let Some(lead) = LEAD_INS.iter().find(|lead| rest.starts_with(**lead)) {
+        rest = rest[lead.len()..].to_owned();
+    }
+    let verb = rest.split(|c: char| !c.is_alphabetic()).next().unwrap_or("");
+    BUILD_VERBS.contains(&verb)
+}
+
 /// A chat ask's state, first match wins: done when its record is done; the lanes' state when a job runs; the record's
-/// stop; the lanes' state when a job is linked; done when a reply answered it (`ChatRow::answered`); else no job on
-/// record.
+/// stop; done when a reply answered it and every linked job ended with its report (`settled`), unless the ask asks for
+/// a build that only research ran (`asks_a_build`); the lanes' state when a job is linked; done when a reply answered
+/// it (`ChatRow::answered`); else no job on record.
 fn chat_state(
     row: &ChatRow,
     lanes: &[Joined],
@@ -861,6 +890,9 @@ fn chat_state(
             AskPhase::Blocked => return State::stuck(note.unwrap_or_else(|| "blocked".to_owned())),
             AskPhase::Open | AskPhase::Done => {}
         }
+    }
+    if !lanes.is_empty() && landed.is_none() && row.answered && settled(lanes) && !(asks_a_build(&row.text) && research_only(lanes)) {
+        return State::of(Kind::Done);
     }
     if !lanes.is_empty() {
         return state_of(lanes, answered, landed, asks_read);
