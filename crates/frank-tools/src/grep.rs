@@ -954,10 +954,13 @@ impl GrepTool {
             }
         }
         if roots.found.is_empty() && roots.text.is_empty() {
-            bail!(
-                "Path not found: {}; list each target in the semicolon-delimited `path`, as in `crates/a;crates/b`",
-                roots.missing.join(", ")
-            );
+            if is_list {
+                bail!(
+                    "Path not found: {}; list each target in the semicolon-delimited `path`, as in `crates/a;crates/b`",
+                    roots.missing.join(", ")
+                );
+            }
+            bail!("Path not found: {}", roots.missing.join(", "));
         }
         Ok(roots)
     }
