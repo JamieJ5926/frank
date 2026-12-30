@@ -288,10 +288,10 @@ pub async fn run<T: Table>(
             out["openAsksError"] = json!(error);
         }
         let document = out.as_object().context("the --json document is an object")?;
-        let mut writer = BufWriter::new(std::io::stdout().lock());
-        write_document(&mut writer, document, &progress)?;
-        writer.write_all(b"\n")?;
-        writer.flush()?;
+        let mut printed = BufWriter::new(PrintedStdout);
+        write_document(&mut printed, document, &progress)?;
+        printed.write_all(b"\n")?;
+        printed.flush()?;
     }
     Ok(())
 }
@@ -321,6 +321,23 @@ fn write_document(
         }
     }
     out.write_all(b"}")
+}
+
+/// The `--json` bytes go out through `print!`, the path `println!` takes. A closed pipe then panics
+/// with the message `install_sigpipe_hook` turns into a quiet exit 141, as the one-string `println!`
+/// did before the document was streamed.
+struct PrintedStdout;
+
+impl Write for PrintedStdout {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let text = std::str::from_utf8(buf).map_err(std::io::Error::other)?;
+        print!("{text}");
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        std::io::stdout().flush()
+    }
 }
 
 /// A section thread's result; its panic is this thread's panic.
