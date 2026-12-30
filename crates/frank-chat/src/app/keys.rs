@@ -506,6 +506,10 @@ impl super::Ui<'_> {
                 .modifiers
                 .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
             {
+                // The Agents cancel key is the column's own key here, so it runs before the column takes the letter.
+                if let Some(flow) = self.agent_cancel_key(chat, key_id(key).as_deref(), typed_char(key), asked.clone()).await {
+                    return flow;
+                }
                 // A `w` or digit typed into the Roles picker or a field edit is text, not a column key.
                 let roles_typing = self.state.sidebar.selected_id() == frank_settings::panel::PanelTab::Models.id()
                     && (frank_sidebar::models_roles_view::picking()

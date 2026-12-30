@@ -37,6 +37,7 @@ impl super::Ui<'_> {
         let keys = &self.prefs.keys;
         if !(keys.matches(Action::AgentCancel, id) || keys.matches(Action::AgentCancel, typed))
             || !self.state.input.lines().iter().all(String::is_empty)
+            || !frank_sidebar::focused()
             || !paints_rows(self.state.sidebar.mode)
             || self.state.sidebar.selected_id() != PanelTab::Agents.id()
             || !self.state.sidebar.agents_native()
