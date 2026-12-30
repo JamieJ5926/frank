@@ -744,7 +744,7 @@ fn paint_transcript(
                 card
             }
         });
-        let layout = |bar: bool, turn_h: u16| {
+        let layout = |bar: bool| {
             screen.scroll.restore(&scrolled);
             let taken = match (bar, rail) {
                 (false, _) => 0,
@@ -753,7 +753,6 @@ fn paint_transcript(
             };
             let text_area = Rect {
                 width: transcript_area.width.saturating_sub(taken),
-                height: transcript_area.height.saturating_sub(turn_h),
                 ..transcript_area
             };
             let window = transcript::window(
@@ -773,14 +772,9 @@ fn paint_transcript(
             (text_area, window)
         };
         transcript::pin(place.view, &strip.entries);
-        let (text_area, window, turn_h, turns) = turn_row::lay(
-            areas.bar,
-            look.redesign,
-            screen.turn_lines,
-            transcript_area.height,
-            &layout,
-        );
-        (hud_area, transcript_area, text_area, window, turn_h, turns)
+        transcript::set_stats(place.view, turn_row::stats(look.redesign, screen.turn_lines));
+        let (text_area, window) = layout(areas.bar);
+        (hud_area, transcript_area, text_area, window)
     };
     let mut laid = lay(areas, &chrome.pinned);
     // A settled answer may disagree with its own layout (below); it is tried again only once
@@ -799,8 +793,7 @@ fn paint_transcript(
         }
     }
     let bar = areas.bar;
-    let (hud_area, transcript_area, text_area, mut window, turn_h, turns) = laid;
-    turn_row::paint(frame, &turns, text_area, transcript_area, turn_h);
+    let (hud_area, transcript_area, text_area, mut window) = laid;
     // A selection whose rows moved or changed gets a stale generation, so it is not painted here
     // and the caller drops it.
     window.generation = transcript::hold_selection(

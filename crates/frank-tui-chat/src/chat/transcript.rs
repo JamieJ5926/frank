@@ -184,6 +184,8 @@ struct BlockCache {
     slots: Vec<Slot>,
     /// The entries drawn outside the transcript, which take no rows in it.
     pinned: Vec<usize>,
+    /// The closed turns' stats rows: each closing entry's index and its row, sorted by index.
+    stats: Vec<(usize, Line<'static>)>,
     /// The entry tops of the last painted frame, the rows a new selection was pressed on.
     shown: Vec<usize>,
     /// What the selection covered when it was last checked.
@@ -938,6 +940,7 @@ pub fn window(
             look,
             block_rows,
             anchor.map(|anchor| anchor.rev),
+            &cache.stats,
         );
         // A detached view follows its top row's entry to wherever the rows above now put it. The
         // entry is the one with the anchor's rev, else (it changed in place) the one at its index.
@@ -995,6 +998,7 @@ pub fn window(
         }
         let mut row = block_rows;
         let mut prev = None;
+        let stats = &cache.stats;
         for (entry, slot) in cache.slots.iter_mut().enumerate() {
             let size = slot.height;
             if size == 0 {
@@ -1046,6 +1050,15 @@ pub fn window(
                 }
             }
             row = end;
+            if let Some(line) = stats_of(stats, entry) {
+                if range.contains(&row) {
+                    lines.push(line.clone());
+                    maps.push(RowMap::SKIP);
+                    links.push(Vec::new());
+                    targets.push(None);
+                }
+                row += 1;
+            }
         }
         if height > 0 {
             let top = spans
@@ -1107,11 +1120,12 @@ pub fn window(
                 next = Some(kind);
             }
             let mut row = block_rows;
-            for (slot, gap) in cache.slots.iter_mut().zip(gaps) {
+            for (index, (slot, gap)) in cache.slots.iter_mut().zip(gaps).enumerate() {
                 if slot.height == 0 {
                     continue;
                 }
-                let end = row + slot.height + gap;
+                let stat = usize::from(stats_of(&cache.stats, index).is_some());
+                let end = row + slot.height + stat + gap;
                 if slot.splice.is_none() && (end <= lo || row >= hi) {
                     slot.plan = None;
                     slot.rows = None;
@@ -1147,6 +1161,19 @@ pub(super) fn pin(view: u64, pinned: &[usize]) {
             }
         }
         cache.pinned = pinned.to_vec();
+        cache.generation += 1;
+    });
+}
+
+/// Names the stats rows of `view`'s closed turns, sorted by closing entry. A stats row is a row of
+/// its entry, so a change to them starts a new generation the way `pin` does.
+pub(super) fn set_stats(view: u64, stats: Vec<(usize, Line<'static>)>) {
+    BLOCKS.with_borrow_mut(|blocks| {
+        let cache = blocks.entry(view).or_default();
+        if cache.stats == stats {
+            return;
+        }
+        cache.stats = stats;
         cache.generation += 1;
     });
 }
@@ -1235,13 +1262,23 @@ pub fn rows_returning(view: u64, entries: &[Entry], pinned: &[usize], anchor: us
     })
 }
 
+/// The stats row of the closing entry `entry`, when a closed turn sits on it.
+fn stats_of<'a>(stats: &'a [(usize, Line<'static>)], entry: usize) -> Option<&'a Line<'static>> {
+    stats
+        .binary_search_by_key(&entry, |(at, _)| *at)
+        .ok()
+        .map(|at| &stats[at].1)
+}
+
 /// The transcript's row total, and the row each entry's first row sits at. An entry with no rows
-/// sits where the rows above it end. Also the first entry whose slot holds `rev`.
+/// sits where the rows above it end, and a closing entry's stats row follows its rows. Also the
+/// first entry whose slot holds `rev`.
 fn entry_tops(
     slots: &[Slot],
     look: &Look,
     block_rows: usize,
     rev: Option<u64>,
+    stats: &[(usize, Line<'static>)],
 ) -> (usize, Vec<usize>, Option<usize>) {
     let mut total = block_rows;
     let mut prev = None;
@@ -1259,6 +1296,7 @@ fn entry_tops(
         total += gap_rows(look, prev.is_some() || block_rows > 0, prev, kind);
         tops.push(total);
         total += slot.height;
+        total += usize::from(stats_of(stats, index).is_some());
         prev = Some(kind);
     }
     (total, tops, found)
@@ -1372,8 +1410,16 @@ fn held_text<'c>(
     let block = startup_rows(startup, layout.width, height, look.startup_lettering);
     let blank = Line::default();
     let slots = &cache.slots;
+    let stats = &cache.stats;
     let row_at = |row: usize| {
         let (entry, at) = place(tops, row);
+        // A closing entry's stats row sits just past its rows and copies as nothing.
+        if entry
+            .checked_sub(1)
+            .is_some_and(|index| at == slots[index].height && stats_of(stats, index).is_some())
+        {
+            return (&blank, RowMap::SKIP);
+        }
         let painted = entry
             .checked_sub(1)
             .and_then(|index| slots[index].rows.as_ref())
@@ -1518,7 +1564,7 @@ pub fn selection_text(
             user_label,
         );
         let block_rows = startup_rows(startup, layout.width, height, look.startup_lettering).len();
-        let (_, tops, _) = entry_tops(&cache.slots, look, block_rows, None);
+        let (_, tops, _) = entry_tops(&cache.slots, look, block_rows, None, &cache.stats);
         held_text(
             cache, look, layout, startup, height, &tops, user_label, selection,
         )
