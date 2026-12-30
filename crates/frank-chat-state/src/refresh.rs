@@ -272,7 +272,8 @@ const DROPPED_VALUE_FLAGS: [&str; 7] = [
 const DROPPED_FLAGS: [&str; 3] = ["--plan", "--advisor", "--no-session"];
 
 /// argv for the replacement process. `args` are the original arguments after the program name.
-/// Drops the session selection (`-c`, `--continue`, `-r`, `--resume`, `--session VALUE`, `--session=VALUE`,
+/// Drops the session selection (`-c`, `--continue`, `-r`, `--resume`, and short clusters `-ca`,
+/// `-ac`, `-ra`, `-ar`; `--session VALUE`, `--session=VALUE`,
 /// `--session-id VALUE`, `--session-id=VALUE`, `--fork VALUE`, `--fork=VALUE`) and the model and level flags (`--model`, `--provider`,
 /// `--thinking`, each with its value, in both the separate and the `=` form), `--no-session`, and `--plan` and
 /// `--advisor`, so the live state decides them, and appends `--plan` when `resume.plan`,
@@ -302,6 +303,15 @@ pub fn exec_argv(mut args: impl Iterator<Item = OsString>, resume: &Resume<'_>) 
             }
             None if DROPPED_FLAGS.contains(&text) => {}
             None if matches!(text, "-c" | "--continue" | "-r" | "--resume") => {}
+            None if text.len() >= 3
+                && text.starts_with('-')
+                && !text.starts_with("--")
+                && text[1..].bytes().all(|flag| matches!(flag, b'a' | b'c' | b'r')) =>
+            {
+                if text.contains('a') {
+                    argv.push("-a".into());
+                }
+            }
             None => argv.push(arg),
         }
     }

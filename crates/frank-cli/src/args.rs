@@ -150,7 +150,7 @@ pub struct Args {
     #[arg(long, value_name = "NAME")]
     pub tab: Option<String>,
     /// Use a session file, or the session with this id or id prefix.
-    #[arg(long = "session", value_name = "PATH|ID")]
+    #[arg(long = "session", value_name = "PATH|ID", conflicts_with = "continue_session")]
     pub session: Option<String>,
     /// Name this session: writes a `session_info` entry holding NAME, as `/name NAME` does.
     #[arg(long = "name", short = 'n', visible_alias = "title", value_name = "NAME", value_parser = session_name)]
