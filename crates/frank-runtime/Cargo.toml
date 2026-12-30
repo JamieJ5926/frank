@@ -1,0 +1,59 @@
+[package]
+name = "frank-runtime"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+anyhow.workspace = true
+chrono = { workspace = true, features = ["clock"] }
+frank-agent = { path = "../frank-agent" }
+frank-ai = { path = "../frank-ai" }
+frank-archive = { path = "../frank-archive" }
+frank-ast = { path = "../frank-ast" }
+frank-browser = { path = "../frank-browser" }
+frank-computer = { path = "../frank-computer" }
+frank-config = { path = "../frank-config" }
+frank-decision = { path = "../frank-decision" }
+frank-extensions = { path = "../frank-extensions" }
+frank-ext-wire = { path = "../frank-ext-wire" }
+frank-fmt = { path = "../frank-fmt" }
+frank-fs = { path = "../frank-fs" }
+frank-judge = { path = "../frank-judge" }
+frank-lanes = { path = "../frank-lanes" }
+frank-loader = { path = "../frank-loader" }
+frank-lsp = { path = "../frank-lsp" }
+frank-machine = { path = "../frank-machine" }
+frank-mcp = { path = "../frank-mcp" }
+frank-memory = { path = "../frank-memory" }
+frank-panel-wire = { path = "../frank-panel-wire" }
+frank-proc = { path = "../frank-proc" }
+frank-rpc = { path = "../frank-rpc" }
+frank-session = { path = "../frank-session" }
+frank-settings = { path = "../frank-settings" }
+frank-sandbox = { path = "../frank-sandbox" }
+frank-theme = { path = "../frank-theme" }
+frank-tool-api = { path = "../frank-tool-api" }
+frank-tool-media = { path = "../frank-tool-media" }
+frank-tool-trait = { path = "../frank-tool-trait" }
+frank-tools = { path = "../frank-tools" }
+frank-tools-lanes = { path = "../frank-tools-lanes" }
+frank-tools-web = { path = "../frank-tools-web" }
+frank-types = { path = "../frank-types" }
+futures-util.workspace = true
+globset = "0.4"
+regex = "1"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "process", "rt", "sync", "time"] }
+tokio-util.workspace = true
+toml.workspace = true

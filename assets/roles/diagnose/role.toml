@@ -1,0 +1,4 @@
+# The shipped diagnose seat runs the diagnose playbook.
+playbook = "diagnose"
+rules = ["principle-fix-root-causes", "principle-evidence-before-claims", "principle-prove-it-works", "principle-explain-the-number", "principle-guard-the-context-window"]
+always_rules = false

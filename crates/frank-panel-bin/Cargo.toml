@@ -1,0 +1,20 @@
+[package]
+name = "frank-panel-bin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "frank-panel"
+path = "src/main.rs"
+test = false
+
+[lints]
+workspace = true
+
+[dependencies]
+frank-build-stamp = { path = "../frank-build-stamp" }
+frank-panel = { path = "../frank-panel" }
+frank-rpc = { path = "../frank-rpc" }

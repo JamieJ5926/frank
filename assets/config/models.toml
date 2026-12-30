@@ -1,0 +1,811 @@
+# Model catalog. Each `[[models]]` row is a `Model` with the M1 fields, plus `credentialCommand`, an argv whose stdout is the API key, run at request time so no key is stored, or `accounts`, the labels in `accounts.toml` the row draws its key from instead.
+# Prices are per million tokens. A rate key that is absent is unknown, not zero.
+# The `openai-completions` compat keys `maxTokensField` and `supportsStore` default to `max_completion_tokens` and `true`; a vendor that needs the older `max_tokens` field or no `store` sends those as row keys.
+
+# OpenRouter rows, read from GET https://openrouter.ai/api/v1/models on 2026-10-22. maxTokens is capped at 4096.
+
+[[models]]
+id = "qwen/qwen3-coder-30b-a3b-instruct"
+name = "Qwen: Qwen3 Coder 30B A3B Instruct (openrouter)"
+api = "openai-completions"
+provider = "openrouter"
+baseUrl = "https://openrouter.ai/api/v1"
+reasoning = false
+input = ["text"]
+contextWindow = 262144
+maxTokens = 4096
+accounts = ["openrouter"]
+
+[models.cost]
+input = 0.07
+output = 0.28
+
+[[models]]
+id = "poolside/laguna-s-2.1:free"
+name = "Poolside: Laguna S 2.1 (free) (openrouter)"
+api = "openai-completions"
+provider = "openrouter"
+baseUrl = "https://openrouter.ai/api/v1"
+reasoning = true
+input = ["text"]
+contextWindow = 262144
+maxTokens = 4096
+accounts = ["openrouter"]
+
+[models.cost]
+input = 0.0
+output = 0.0
+cacheRead = 0.0
+cacheWrite = 0.0
+
+# Anthropic-messages rows. The OpenRouter row uses the base URL ("https://openrouter.ai/api", Authorization with a Bearer prefix); the client posts to {baseUrl}/v1/messages.
+# Source: GET https://openrouter.ai/api/v1/models on 2026-10-22, anthropic/claude-haiku-5.5 (context_length 1000000; prompt 0.0000001, completion 0.0000005, cache read 0.00000001, cache write 0.000000125 per token). maxTokens 128000: GET https://openrouter.ai/api/v1/models/anthropic/claude-haiku-5.5/endpoints on 2026-11-01, max_completion_tokens 128000 on every endpoint.
+[[models]]
+id = "anthropic/claude-haiku-5.5"
+name = "Anthropic: Claude Haiku 5.5 (openrouter)"
+api = "anthropic-messages"
+provider = "openrouter"
+baseUrl = "https://openrouter.ai/api"
+apiKeyHeader = "Authorization"
+apiKeyPrefix = "Bearer "
+anthropicVersion = "2023-06-01"
+toolUseIdMax = 64
+minOutputTokens = 1024
+maxCacheBreakpoints = 4
+reasoning = true
+input = ["text", "image"]
+contextWindow = 1000000
+maxTokens = 128000
+accounts = ["openrouter"]
+
+[models.cost]
+input = 0.1
+output = 0.5
+cacheRead = 0.01
+cacheWrite = 0.125
+
+# Cost tiers for this model.
+[[models.cost.tiers]]
+inputTokensAbove = 100000
+input = 0.5
+output = 2.5
+cacheRead = 0.05
+cacheWrite = 0.625
+
+# Direct Anthropic row. needs-verify: this row has not been run live, because the key it was to be tested with had no credit.
+# maxTokens 64000: https://docs.anthropic.com/en/models/haiku-4-5/overview ("Max output 64K tokens"), read 2026-11-01.
+[[models]]
+id = "claude-haiku-4-5"
+name = "Claude Haiku 4.5 (anthropic)"
+api = "anthropic-messages"
+provider = "anthropic"
+baseUrl = "https://api.anthropic.com"
+apiKeyHeader = "x-api-key"
+anthropicVersion = "2023-06-01"
+toolUseIdMax = 64
+minOutputTokens = 1024
+maxCacheBreakpoints = 4
+toolStreamBeta = "fine-grained-tool-streaming-2025-05-14"
+reasoning = true
+input = ["text", "image"]
+contextWindow = 200000
+maxTokens = 64000
+accounts = ["anthropic"]
+
+[models.cost]
+input = 1
+output = 5
+cacheRead = 0.1
+cacheWrite = 1.25
+
+# Claude subscription rows (P4). The login is read from the macOS keychain item named in credentialCommand, which prints
+# only accessToken and expiresAt; Frank refuses an expired token and never refreshes it. `accounts` names the `anthropic`
+# account. A login ranks first: a stored Claude login of the provider (from `frank login anthropic` or `/login anthropic`), then this row's keychain login; a saved `anthropic` key is used only when no login works, or on a print or json run with `--account <key-label>`. A credential here is a
+# subscription login (Bearer, with the subscription headers below) except an account whose credentialCommand prints a key (`format = key`) or stores one (`storedKey`), or the provider's own key from its environment variable or the run's `--api-key`; those are sent as API keys (`x-api-key`).
+# Wire values: the identity, the tool names and the headers the login sends, and where the identity is placed.
+# Haiku contextWindow and maxTokens: https://docs.anthropic.com/en/models/haiku-5-5/overview, read 2026-10-31 ("Context window 1M tokens", "Max output 128K tokens").
+# Sonnet cost, contextWindow and maxTokens are set on this row.
+[[models]]
+id = "claude-haiku-5-5"
+name = "Claude Haiku 5.5 (Claude subscription)"
+api = "anthropic-messages"
+provider = "anthropic"
+baseUrl = "https://api.anthropic.com"
+apiKeyHeader = "x-api-key"
+anthropicVersion = "2023-06-01"
+toolUseIdMax = 64
+minOutputTokens = 1024
+maxCacheBreakpoints = 4
+reasoning = true
+adaptiveThinking = true
+perMessageEffort = "mid-conversation-output-config-2026-07-01"
+toolStreamBeta = "fine-grained-tool-streaming-2025-05-14"
+input = ["text", "image"]
+contextWindow = 1000000
+maxTokens = 128000
+systemIdentity = "You are Claude Code, Anthropic's official CLI for Claude."
+credentialCommand = ["/bin/sh", "-c", "set -o pipefail; /usr/bin/security find-generic-password -s 'Claude Code-credentials' -w | /usr/bin/jq -c '(.claudeAiOauth // .) | {accessToken, expiresAt}'"]
+credentialFormat = "claudeCodeOauth"
+wireToolNames = ["Read", "Write", "Edit", "Bash", "Grep", "Glob", "AskUserQuestion", "EnterPlanMode", "ExitPlanMode", "KillShell", "NotebookEdit", "Skill", "Task", "TaskOutput", "TodoWrite", "WebFetch", "WebSearch"]
+warning = "Anthropic subscription auth is active. Usage draws from your plan limits, but this use may violate Anthropic's terms — your account can be restricted or banned. An Anthropic API key avoids the risk. Manage usage at https://claude.ai/settings/usage."
+accounts = ["anthropic"]
+# Summarise point below the 100,000-token price tier in this row's cost. Off until root decides:
+# uncommenting caps every session on this model, root chat and Haiku leads included, and
+# `experiments` cannot put half the lanes on it (an arm sets only a preset and a plan).
+# compactionThresholdTokens = 95000
+
+[models.headers]
+anthropic-beta = "claude-code-20250219,oauth-2025-04-20"
+user-agent = "claude-cli/2.1.280"
+x-app = "cli"
+
+[models.cost]
+input = 0.1
+output = 0.5
+cacheRead = 0.01
+cacheWrite = 0.125
+
+# Cost tiers for this model.
+[[models.cost.tiers]]
+inputTokensAbove = 100000
+input = 0.5
+output = 2.5
+cacheRead = 0.05
+cacheWrite = 0.625
+
+[[models]]
+id = "claude-sonnet-5-5"
+name = "Claude Sonnet 5.5 (Claude subscription)"
+api = "anthropic-messages"
+provider = "anthropic"
+baseUrl = "https://api.anthropic.com"
+apiKeyHeader = "x-api-key"
+anthropicVersion = "2023-06-01"
+toolUseIdMax = 64
+minOutputTokens = 1024
+maxCacheBreakpoints = 4
+reasoning = true
+adaptiveThinking = true
+progressUpdates = true
+perMessageEffort = "mid-conversation-output-config-2026-07-01"
+toolStreamBeta = "fine-grained-tool-streaming-2025-05-14"
+input = ["text", "image"]
+contextWindow = 1000000
+compactionThresholdTokens = 800000
+maxTokens = 128000
+systemIdentity = "You are Claude Code, Anthropic's official CLI for Claude."
+credentialCommand = ["/bin/sh", "-c", "set -o pipefail; /usr/bin/security find-generic-password -s 'Claude Code-credentials' -w | /usr/bin/jq -c '(.claudeAiOauth // .) | {accessToken, expiresAt}'"]
+credentialFormat = "claudeCodeOauth"
+wireToolNames = ["Read", "Write", "Edit", "Bash", "Grep", "Glob", "AskUserQuestion", "EnterPlanMode", "ExitPlanMode", "KillShell", "NotebookEdit", "Skill", "Task", "TaskOutput", "TodoWrite", "WebFetch", "WebSearch"]
+warning = "Anthropic subscription auth is active. Usage draws from your plan limits, but this use may violate Anthropic's terms — your account can be restricted or banned. An Anthropic API key avoids the risk. Manage usage at https://claude.ai/settings/usage."
+accounts = ["anthropic"]
+
+[models.headers]
+anthropic-beta = "claude-code-20250219,oauth-2025-04-20"
+user-agent = "claude-cli/2.1.280"
+x-app = "cli"
+
+[models.cost]
+input = 2
+output = 10
+cacheRead = 0.1
+cacheWrite = 2.5
+
+# OpenAI-compatible local servers. Override the model id and limits in models.toml
+# to match the model loaded by the server. These defaults require no server key.
+[[models]]
+id = "qwen2.5-coder:7b"
+name = "Qwen2.5 Coder 7B (Ollama)"
+api = "openai-completions"
+provider = "ollama"
+baseUrl = "http://127.0.0.1:11434/v1"
+reasoning = false
+input = ["text"]
+contextWindow = 32768
+compactionThresholdTokens = 8000
+maxTokens = 4096
+maxTokensField = "max_tokens"
+supportsStore = false
+supportsUsageInStreaming = false
+credentialCommand = ["printf", "local"]
+
+[models.cost]
+
+[[models]]
+id = "qwen2.5-coder-7b-instruct"
+name = "Qwen2.5 Coder 7B (llama.cpp)"
+api = "openai-completions"
+provider = "llama.cpp"
+baseUrl = "http://127.0.0.1:8080/v1"
+reasoning = false
+input = ["text"]
+contextWindow = 4096
+maxTokens = 1024
+maxTokensField = "max_tokens"
+supportsStore = false
+supportsUsageInStreaming = false
+credentialCommand = ["printf", "local"]
+
+[models.cost]
+
+[[models]]
+id = "qwen2.5-coder-7b-instruct"
+name = "Qwen2.5 Coder 7B (LM Studio)"
+api = "openai-completions"
+provider = "lm-studio"
+baseUrl = "http://127.0.0.1:1234/v1"
+reasoning = false
+input = ["text"]
+contextWindow = 4096
+maxTokens = 1024
+maxTokensField = "max_tokens"
+supportsStore = false
+supportsUsageInStreaming = false
+credentialCommand = ["printf", "local"]
+
+[models.cost]
+
+# Both GPT-4o rows use the openai/gpt-4o list price, not a bill.
+# Source: https://ai-gateway.vercel.sh/v1/models (read 28 December 2026).
+# GitHub Copilot's OpenAI-compatible chat endpoint. Supply a token through
+# this row's credential command.
+[[models]]
+id = "gpt-4o"
+name = "GPT-4o (GitHub Copilot)"
+api = "openai-completions"
+provider = "github-copilot"
+baseUrl = "https://api.githubcopilot.com"
+apiKeyHeader = "Authorization"
+apiKeyPrefix = "Bearer "
+reasoning = false
+input = ["text", "image"]
+contextWindow = 128000
+maxTokens = 4096
+maxTokensField = "max_tokens"
+supportsStore = false
+headers = { "Editor-Version" = "copilot/1.0.82", "Copilot-Integration-Id" = "copilot-developer-cli", "Copilot-Harness-Id" = "copilot-sdk", "Openai-Intent" = "conversation-agent", "X-GitHub-Api-Version" = "2026-08-01" }
+accounts = ["github-copilot"]
+
+[models.cost]
+input = 2.5
+output = 10
+cacheRead = 1.25
+
+# Azure OpenAI uses the same request body as openai-completions. Set the
+# resource host and deployment in a user override, keeping the full route.
+[[models]]
+id = "gpt-4o"
+name = "GPT-4o (Azure OpenAI)"
+api = "openai-completions"
+provider = "azure"
+baseUrl = "https://RESOURCE.openai.azure.com/openai/deployments/gpt-4o/chat/completions?api-version=2024-10-21"
+apiKeyHeader = "api-key"
+reasoning = false
+input = ["text", "image"]
+contextWindow = 128000
+maxTokens = 4096
+maxTokensField = "max_tokens"
+supportsStore = false
+accounts = ["azure"]
+
+[models.cost]
+input = 2.5
+output = 10
+cacheRead = 1.25
+
+# xAI direct API. The numbers are the xAI row recorded from the Vercel gateway listing on 2026-11-02: context 500000, max tokens 128000, input 2, output 6 per million. supportsStore is false because the xAI compat class sends no store field.
+# The account label is xai, which `frank login xai` writes.
+# loopGuard is semantic: the unset exact guard let Grok pots repeat until the turn died.
+[[models]]
+id = "grok-4.7"
+name = "Grok 4.7 (xAI)"
+api = "openai-completions"
+provider = "xai"
+baseUrl = "https://api.x.ai/v1"
+reasoning = true
+input = ["text", "image"]
+contextWindow = 500000
+maxTokens = 128000
+supportsStore = false
+accounts = ["xai"]
+loopGuard = "semantic"
+
+[models.cost]
+input = 2
+output = 6
+
+# Wafer Serverless, the OpenAI-compatible endpoint at pass.wafer.ai. The id is Wafer's own GLM-5.3, as its live
+# GET https://pass.wafer.ai/v1/models lists it (2026-11-10). Wafer lists its efforts as none, low, high and max, default low
+# (docs.wafer.ai/serverless/chat-completions); thinkingLevelMap sends each Frank level to one of them. maxTokens is capped at
+# 65536, while Wafer lists 1048576.
+# supportsStore is false as on the xai row; Wafer's docs were not checked for `store` (unverified).
+# The key is the `wafer` account, which `frank provider add wafer` writes.
+[[models]]
+id = "GLM-5.3"
+name = "GLM-5.3 (Wafer)"
+api = "openai-completions"
+provider = "wafer"
+baseUrl = "https://pass.wafer.ai/v1"
+reasoning = true
+input = ["text"]
+contextWindow = 1048576
+maxTokens = 65536
+supportsStore = false
+accounts = ["wafer"]
+
+[models.cost]
+input = 0.20
+output = 1.80
+cacheRead = 0.18
+
+[models.thinkingLevelMap]
+off = "none"
+minimal = "low"
+low = "low"
+medium = "high"
+high = "high"
+xhigh = "max"
+max = "max"
+
+# ChatGPT subscription rows. The account label is chatgpt, which `frank login chatgpt` writes.
+# The ChatGPT plan is not billed per token. Account use shows OpenAI list prices, never money paid.
+# Source: https://ai-gateway.vercel.sh/v1/models (read 28 December, prices written 2026-12-28).
+# Source: OpenAI API pages https://developers.openai.com/api/docs/models/<id> state 1,050,000 context and 128,000 max output for all 12; caveat ChatGPT backend caps max_context_window at 872000 and default compaction threshold stays below it.
+# thinkingLevelMap: xhigh and max are the efforts each model lists on those pages and in the Codex client's model list
+# (github.com/openai/codex codex-rs/models-manager/models.json, read 2026-12-20); gpt-5.5 stops at xhigh, so max sends xhigh.
+# An empty off sends no reasoning field. None of these models lists minimal, so minimal sends low; low to max send their own name.
+[[models]]
+id = "gpt-6.3-astra"
+name = "GPT-6.3 Astra (ChatGPT)"
+api = "openai-responses"
+provider = "chatgpt"
+baseUrl = "https://chatgpt.com/backend-api/codex"
+reasoning = true
+input = ["text"]
+contextWindow = 1050000
+maxTokens = 128000
+accounts = ["chatgpt"]
+loopGuard = "semantic"
+thinkingLevelMap = { off = "", minimal = "low", low = "low", medium = "medium", high = "high", xhigh = "xhigh", max = "max" }
+
+cost = { input = 8, output = 40, cacheRead = 0.4, cacheWrite = 10, tiers = [{ inputTokensAbove = 272000, input = 16, output = 60, cacheRead = 0.8, cacheWrite = 20 }] }
+
+[[models]]
+id = "gpt-6.2-sol"
+name = "GPT-6.2 Sol (ChatGPT)"
+api = "openai-responses"
+provider = "chatgpt"
+baseUrl = "https://chatgpt.com/backend-api/codex"
+reasoning = true
+input = ["text"]
+contextWindow = 1050000
+maxTokens = 128000
+accounts = ["chatgpt"]
+loopGuard = "semantic"
+thinkingLevelMap = { off = "", minimal = "low", low = "low", medium = "medium", high = "high", xhigh = "xhigh", max = "max" }
+
+cost = { input = 2, output = 10, cacheRead = 0.1, cacheWrite = 2.5, tiers = [{ inputTokensAbove = 272000, input = 4, output = 15, cacheRead = 0.2, cacheWrite = 5 }] }
+
+[[models]]
+id = "gpt-6.2-astra"
+name = "GPT-6.2 Astra (ChatGPT)"
+api = "openai-responses"
+provider = "chatgpt"
+baseUrl = "https://chatgpt.com/backend-api/codex"
+reasoning = true
+input = ["text"]
+contextWindow = 1050000
+maxTokens = 128000
+accounts = ["chatgpt"]
+loopGuard = "semantic"
+thinkingLevelMap = { off = "", minimal = "low", low = "low", medium = "medium", high = "high", xhigh = "xhigh", max = "max" }
+
+cost = { input = 8, output = 40, cacheRead = 0.4, cacheWrite = 10, tiers = [{ inputTokensAbove = 272000, input = 16, output = 60, cacheRead = 0.8, cacheWrite = 20 }] }
+
+[[models]]
+id = "gpt-6-astra"
+name = "GPT-6 Astra (ChatGPT)"
+api = "openai-responses"
+provider = "chatgpt"
+baseUrl = "https://chatgpt.com/backend-api/codex"
+reasoning = true
+input = ["text"]
+contextWindow = 1050000
+maxTokens = 128000
+accounts = ["chatgpt"]
+loopGuard = "semantic"
+thinkingLevelMap = { off = "", minimal = "low", low = "low", medium = "medium", high = "high", xhigh = "xhigh", max = "max" }
+
+cost = { input = 10, output = 50, cacheRead = 1, cacheWrite = 12.5, tiers = [{ inputTokensAbove = 272000, input = 20, output = 75, cacheRead = 2, cacheWrite = 25 }] }
+
+[[models]]
+id = "gpt-6.1-sol"
+name = "GPT-6.1 Sol (ChatGPT)"
+api = "openai-responses"
+provider = "chatgpt"
+baseUrl = "https://chatgpt.com/backend-api/codex"
+reasoning = true
+input = ["text"]
+contextWindow = 1050000
+maxTokens = 128000
+accounts = ["chatgpt"]
+loopGuard = "semantic"
+thinkingLevelMap = { off = "", minimal = "low", low = "low", medium = "medium", high = "high", xhigh = "xhigh", max = "max" }
+
+cost = { input = 2, output = 10, cacheRead = 0.1, cacheWrite = 2.5, tiers = [{ inputTokensAbove = 272000, input = 4, output = 15, cacheRead = 0.2, cacheWrite = 5 }] }
+
+[[models]]
+id = "gpt-6.1-terra"
+name = "GPT-6.1 Terra (ChatGPT)"
+api = "openai-responses"
+provider = "chatgpt"
+baseUrl = "https://chatgpt.com/backend-api/codex"
+reasoning = true
+input = ["text"]
+contextWindow = 1050000
+maxTokens = 128000
+accounts = ["chatgpt"]
+loopGuard = "semantic"
+thinkingLevelMap = { off = "", minimal = "low", low = "low", medium = "medium", high = "high", xhigh = "xhigh", max = "max" }
+
+cost = { input = 1, output = 5, cacheRead = 0.05, cacheWrite = 1.25, tiers = [{ inputTokensAbove = 272000, input = 2, output = 7.5, cacheRead = 0.1, cacheWrite = 2.5 }] }
+
+[[models]]
+id = "gpt-6-sol"
+name = "GPT-6 Sol (ChatGPT)"
+api = "openai-responses"
+provider = "chatgpt"
+baseUrl = "https://chatgpt.com/backend-api/codex"
+reasoning = true
+input = ["text"]
+contextWindow = 1050000
+maxTokens = 128000
+accounts = ["chatgpt"]
+loopGuard = "semantic"
+thinkingLevelMap = { off = "", minimal = "low", low = "low", medium = "medium", high = "high", xhigh = "xhigh", max = "max" }
+
+cost = { input = 2, output = 10, cacheRead = 0.2, cacheWrite = 2.5, tiers = [{ inputTokensAbove = 272000, input = 4, output = 15, cacheRead = 0.4, cacheWrite = 5 }] }
+
+[[models]]
+id = "gpt-6-luna"
+name = "GPT-6 Luna (ChatGPT)"
+api = "openai-responses"
+provider = "chatgpt"
+baseUrl = "https://chatgpt.com/backend-api/codex"
+reasoning = true
+input = ["text"]
+contextWindow = 1050000
+maxTokens = 128000
+accounts = ["chatgpt"]
+loopGuard = "semantic"
+thinkingLevelMap = { off = "", minimal = "low", low = "low", medium = "medium", high = "high", xhigh = "xhigh", max = "max" }
+
+cost = { input = 0.1, output = 0.5, cacheRead = 0.01, cacheWrite = 0.125, tiers = [{ inputTokensAbove = 272000, input = 0.2, output = 0.75, cacheRead = 0.02, cacheWrite = 0.25 }] }
+
+[[models]]
+id = "gpt-5.6-sol"
+name = "GPT-5.6 Sol (ChatGPT)"
+api = "openai-responses"
+provider = "chatgpt"
+baseUrl = "https://chatgpt.com/backend-api/codex"
+reasoning = true
+input = ["text"]
+contextWindow = 1050000
+maxTokens = 128000
+accounts = ["chatgpt"]
+loopGuard = "semantic"
+thinkingLevelMap = { off = "", minimal = "low", low = "low", medium = "medium", high = "high", xhigh = "xhigh", max = "max" }
+
+cost = { input = 5, output = 30, cacheRead = 0.5, cacheWrite = 6.25, tiers = [{ inputTokensAbove = 271999, input = 10, output = 45, cacheRead = 1, cacheWrite = 12.5 }] }
+
+[[models]]
+id = "gpt-5.6-terra"
+name = "GPT-5.6 Terra (ChatGPT)"
+api = "openai-responses"
+provider = "chatgpt"
+baseUrl = "https://chatgpt.com/backend-api/codex"
+reasoning = true
+input = ["text"]
+contextWindow = 1050000
+maxTokens = 128000
+accounts = ["chatgpt"]
+loopGuard = "semantic"
+thinkingLevelMap = { off = "", minimal = "low", low = "low", medium = "medium", high = "high", xhigh = "xhigh", max = "max" }
+
+cost = { input = 2, output = 12, cacheRead = 0.2, cacheWrite = 2.5, tiers = [{ inputTokensAbove = 271999, input = 4, output = 18, cacheRead = 0.4, cacheWrite = 5 }] }
+
+[[models]]
+id = "gpt-5.6-luna"
+name = "GPT-5.6 Luna (ChatGPT)"
+api = "openai-responses"
+provider = "chatgpt"
+baseUrl = "https://chatgpt.com/backend-api/codex"
+reasoning = true
+input = ["text"]
+contextWindow = 1050000
+maxTokens = 128000
+accounts = ["chatgpt"]
+loopGuard = "semantic"
+thinkingLevelMap = { off = "", minimal = "low", low = "low", medium = "medium", high = "high", xhigh = "xhigh", max = "max" }
+
+cost = { input = 0.2, output = 1.2, cacheRead = 0.02, cacheWrite = 0.25, tiers = [{ inputTokensAbove = 271999, input = 0.4, output = 1.8, cacheRead = 0.04, cacheWrite = 0.5 }] }
+
+[[models]]
+id = "gpt-5.5"
+name = "GPT-5.5 (ChatGPT)"
+api = "openai-responses"
+provider = "chatgpt"
+baseUrl = "https://chatgpt.com/backend-api/codex"
+reasoning = true
+input = ["text"]
+contextWindow = 1050000
+maxTokens = 128000
+accounts = ["chatgpt"]
+loopGuard = "semantic"
+thinkingLevelMap = { off = "", minimal = "low", low = "low", medium = "medium", high = "high", xhigh = "xhigh", max = "xhigh" }
+
+cost = { input = 5, output = 30, cacheRead = 0.5, tiers = [{ inputTokensAbove = 271999, input = 10, output = 45, cacheRead = 1 }] }
+
+# OpenAI API row for gpt-6.2-sol, the model the ChatGPT row below also names. Prices: GET https://openrouter.ai/api/v1/models, read 2026-12-27. Context and max output: https://developers.openai.com/api/docs/models/gpt-6.2-sol, read 2026-12-27 (1,050,000 and 128,000). thinkingLevelMap is the model's own effort list, copied from the ChatGPT row.
+[[models]]
+id = "gpt-6.2-sol"
+name = "GPT-6.2 Sol (OpenAI)"
+api = "openai-responses"
+provider = "openai"
+baseUrl = "https://api.openai.com/v1"
+reasoning = true
+input = ["text", "image"]
+contextWindow = 1050000
+maxTokens = 128000
+accounts = ["openai"]
+thinkingLevelMap = { off = "", minimal = "low", low = "low", medium = "medium", high = "high", xhigh = "xhigh", max = "max" }
+
+[models.cost]
+input = 2
+output = 10
+cacheRead = 0.1
+cacheWrite = 2.5
+
+# Google's OpenAI-format API row for gemini-3.8-flash. Prices: https://ai.google.dev/gemini-api/docs/pricing, read 2026-12-27, the rates through 2026-12-31 (input 0.75, output 3.75, cached input 0.075 per million tokens; from 2027-01-01 the page lists 1.50, 7.50 and 0.15). Context and max output: https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash, read 2026-12-27 (1,048,576 and 65,536).
+# Google cannot turn thinking off and returns 400 for reasoning_effort `minimal`, so the map lists only low, medium and high: off and minimal send low, xhigh and max send high.
+[[models]]
+id = "gemini-3.8-flash"
+name = "Gemini 3.8 Flash (Google)"
+api = "openai-completions"
+provider = "google"
+baseUrl = "https://generativelanguage.googleapis.com/v1beta/openai"
+reasoning = true
+input = ["text", "image"]
+contextWindow = 1048576
+maxTokens = 65536
+supportsStore = false
+accounts = ["google"]
+thinkingLevelMap = { low = "low", medium = "medium", high = "high" }
+
+[models.cost]
+input = 0.75
+output = 3.75
+cacheRead = 0.075
+
+# DeepSeek API row for deepseek-flash. Prices: https://api-docs.deepseek.com/quick_start/pricing, read 2026-12-27, the peak rates per million tokens (cache miss input 0.3, cache hit input 0.006, output 1.2). Context 1M and max output 384K from the same page.
+[[models]]
+id = "deepseek-flash"
+name = "DeepSeek Flash (DeepSeek)"
+api = "openai-completions"
+provider = "deepseek"
+baseUrl = "https://api.deepseek.com"
+reasoning = true
+input = ["text", "image"]
+contextWindow = 1000000
+maxTokens = 384000
+maxTokensField = "max_tokens"
+supportsStore = false
+accounts = ["deepseek"]
+
+[models.cost]
+input = 0.3
+output = 1.2
+cacheRead = 0.006
+
+[[models]]
+id = "deepseek/deepseek-v4.1-flash-1214"
+name = "DeepSeek V4.1 Flash 1214 (Vercel AI Gateway)"
+api = "openai-completions"
+provider = "vercel-ai-gateway"
+baseUrl = "https://ai-gateway.vercel.sh/v1"
+reasoning = true
+input = ["text", "image"]
+contextWindow = 1048576
+maxTokens = 262144
+maxTokensField = "max_tokens"
+supportsStore = false
+accounts = ["vercel-ai-gateway"]
+
+[models.cost]
+input = 0.25
+output = 1.0
+cacheRead = 0.005
+
+# Providers. One `[[providers]]` row per provider `frank provider add <id>` can key: `auth` is how it
+# authenticates (`none`, `apiKey`, `oauth` or `device`), `baseUrl` the API root it calls, `api` the
+# wire protocol its model rows use, and `keyAccount` the `accounts.toml` label that holds its key
+# (unset: the provider id). Each `baseUrl` is cited from its source, or
+# left unset when no repo row or reference names one. The OAuth and device rows are the existing `frank login` flows.
+# `kind` is how the provider bills the user: `account` is a plan with a usage limit; `paid` is charged per use; `local` is no bill and no plan. A provider with no kind is `unknown`, which the cost totals count in neither.
+# The first two rows are Claude and ChatGPT. `credentialed_model` takes the first row with a `defaultModel` and a credential, and these two were the only such rows before the first-start screen, so they stay first and keep their default.
+# `title` is the name the first-start screen lists a provider by. `keyPage` is the web page where a person gets a key. `defaultModel` is the model a first start, and a run with no model named, starts on.
+[[providers]]
+id = "anthropic"
+kind = "account"
+auth = "oauth"
+title = "Claude"
+keyPage = "https://console.anthropic.com/settings/keys"
+baseUrl = "https://api.anthropic.com"
+api = "anthropic-messages"
+defaultModel = "claude-sonnet-5-5"
+credentialEnv = "ANTHROPIC_API_KEY"
+
+[[providers]]
+id = "chatgpt"
+kind = "account"
+auth = "oauth"
+title = "ChatGPT"
+baseUrl = "https://chatgpt.com/backend-api/codex"
+api = "openai-responses"
+defaultModel = "gpt-6.3-astra"
+
+[[providers]]
+id = "openai"
+kind = "paid"
+auth = "apiKey"
+title = "OpenAI"
+keyPage = "https://platform.openai.com/api-keys"
+baseUrl = "https://api.openai.com/v1"
+defaultModel = "gpt-6.2-sol"
+credentialEnv = "OPENAI_API_KEY"
+
+# Google's OpenAI-format address, https://ai.google.dev/gemini-api/docs/openai.
+[[providers]]
+id = "google"
+kind = "paid"
+auth = "apiKey"
+title = "Gemini"
+keyPage = "https://aistudio.google.com/apikey"
+baseUrl = "https://generativelanguage.googleapis.com/v1beta/openai"
+defaultModel = "gemini-3.8-flash"
+credentialEnv = "GEMINI_API_KEY"
+
+[[providers]]
+id = "openrouter"
+kind = "paid"
+auth = "apiKey"
+title = "OpenRouter"
+keyPage = "https://openrouter.ai/keys"
+baseUrl = "https://openrouter.ai/api/v1"
+defaultModel = "anthropic/claude-haiku-5.5"
+credentialEnv = "OPENROUTER_API_KEY"
+# The balance is read from GET /api/v1/key, data.limit_remaining (USD left on this key's limit). /credits has no remaining field (it needs total_credits minus total_usage), so the key endpoint is the only single-field remaining USD.
+[providers.balance]
+path = "/key"
+authHeader = "Authorization"
+authPrefix = "Bearer "
+jsonPath = "data.limit_remaining"
+unit = "usd"
+
+[[providers]]
+id = "xai"
+kind = "account"
+auth = "device"
+title = "xAI"
+baseUrl = "https://api.x.ai/v1"
+defaultModel = "grok-4.7"
+credentialEnv = "XAI_API_KEY"
+
+[[providers]]
+id = "deepseek"
+kind = "paid"
+auth = "apiKey"
+title = "DeepSeek"
+keyPage = "https://platform.deepseek.com/api_keys"
+baseUrl = "https://api.deepseek.com"
+defaultModel = "deepseek-flash"
+credentialEnv = "DEEPSEEK_API_KEY"
+# The balance is read from DeepSeek's /user/balance.
+[providers.balance]
+path = "/user/balance"
+authHeader = "Authorization"
+authPrefix = "Bearer "
+jsonPath = "balance_infos.0.total_balance"
+unit = "usd"
+
+[[providers]]
+id = "vercel-ai-gateway"
+kind = "paid"
+auth = "apiKey"
+title = "Vercel AI Gateway"
+keyPage = "https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai-gateway%2Fapi-keys"
+baseUrl = "https://ai-gateway.vercel.sh/v1"
+defaultModel = "deepseek/deepseek-v4.1-flash-1214"
+credentialEnv = "VERCEL_AI_GATEWAY_API_KEY"
+# The balance is read from GET /v1/credits, with `balance` a string in USD. It is the team's remaining balance, not per key.
+[providers.balance]
+path = "/credits"
+authHeader = "Authorization"
+authPrefix = "Bearer "
+jsonPath = "balance"
+unit = "usd"
+
+[[providers]]
+id = "ollama"
+kind = "local"
+auth = "none"
+title = "Ollama"
+baseUrl = "http://127.0.0.1:11434/v1"
+api = "openai-completions"
+defaultModel = "qwen2.5-coder:7b"
+
+[[providers]]
+id = "lm-studio"
+kind = "local"
+auth = "none"
+title = "LM Studio"
+baseUrl = "http://127.0.0.1:1234/v1"
+api = "openai-completions"
+defaultModel = "qwen2.5-coder-7b-instruct"
+
+[[providers]]
+id = "llama.cpp"
+kind = "local"
+auth = "none"
+title = "llama.cpp"
+baseUrl = "http://127.0.0.1:8080/v1"
+api = "openai-completions"
+defaultModel = "qwen2.5-coder-7b-instruct"
+
+[[providers]]
+id = "zai"
+kind = "paid"
+auth = "apiKey"
+
+[[providers]]
+id = "mistral"
+kind = "paid"
+auth = "apiKey"
+baseUrl = "https://api.mistral.ai/v1"
+
+[[providers]]
+id = "groq"
+kind = "paid"
+auth = "apiKey"
+baseUrl = "https://api.groq.com/openai/v1"
+
+[[providers]]
+id = "together"
+kind = "paid"
+auth = "apiKey"
+baseUrl = "https://api.together.xyz/v1"
+
+[[providers]]
+id = "cerebras"
+kind = "paid"
+auth = "apiKey"
+baseUrl = "https://api.cerebras.ai/v1"
+
+[[providers]]
+id = "wafer"
+kind = "paid"
+auth = "apiKey"
+baseUrl = "https://pass.wafer.ai/v1"
+
+# Billing kinds for provider ids that have no shipped `[[providers]]` row (their rows live in the user's
+# models.toml or were added with `frank provider add`). These are billing facts only and never enable,
+# disable or shadow a provider; `kind` on a shipped `[[providers]]` row says the same for a shipped row.
+[provider_kinds]
+opencode = "account"
+anthropic-api = "paid"
+vercel = "paid"
+vercel-fast = "paid"
+vercel-novita = "paid"
+vercel-modal = "paid"
+vercel-bedrock = "paid"
+

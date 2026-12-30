@@ -1,0 +1,1 @@
+A handoff note from the previous session of this project exists at {path}. It is {tokens} tokens, over the handoff.maxTokens limit, so it is not embedded here. Read it by path with the read tool before you act on the work it describes.

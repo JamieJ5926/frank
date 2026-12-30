@@ -1,0 +1,5 @@
+# A docs-keeper answers DOCS-OK or DOCS-GAP and writes no code, so its task items need no `deliverable`.
+deliverable = "verify"
+# The docs-keeper seat runs with the principle rules loaded.
+rules = ["principle-evidence-before-claims", "principle-prove-it-works", "principle-minimize-reader-load"]
+always_rules = false

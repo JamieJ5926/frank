@@ -1,0 +1,33 @@
+# What a shell command is: the word a waiting agent's row shows for it, and the retro's job classes. The one list of command
+# classes: tools/lane-retro.py reads it from beside itself, and crates/frank-tools/src/jobs/class.rs compiles it in.
+# Columns, tab-separated: class, word, scope, pattern. The first row whose pattern is found in the command wins.
+# scope `call`: a foreground bash call or a background job. scope `job`: a background job only, because the pattern also
+# finds text a short foreground call may name (`cat docs/bench.md`).
+# scope `part`: no class; its pattern replaces `{cmd}` in the rows below it.
+# Python's `re` and Rust's `regex` both read the patterns, in ASCII mode: no look-around, back-reference or inline flag.
+#
+# {cmd} is where a command word starts, past shell keywords, NAME=value words, env, time, nohup, nice, timeout, a shell (and
+# its -c string), an ssh command string, build-slot.sh and its holder (also as `$S holder`), and the program's folder.
+cmd		part	(?:^|[;&({!\n`]|\|\s|\b(?:do|then|else|elif|if|while|until)\s)\s*(?:\w+=(?:"[^"]*"|'[^']*'|[^\s"';&|]*)\s+|(?:/\S*/)?(?:env(?:\s+-(?:i|u\s+\S+))*|(?:time|nohup|exec|caffeinate)(?:\s+-\w+)*|nice(?:\s+-n)?(?:\s+-?\d+)?|timeout(?:\s+(?:-\S+|\d\S*))+)\s+|(?:/\S*/)?(?:ba|z)?sh\s+(?:-[elux]+\s+)*(?:-[elux]*c\s+["'])?|ssh\s[^'"\n;&|]*["']|["']?(?:[^\s;&|()'"]*/)?build-slot\.sh["']?\s+[\w.-]+\s+|["']?\$\{?\w+\}?["']?\s+[\w.-]+\s+)*["']?(?:[^\s;&|()'"]*/)?
+gate	checks	call	{cmd}(?:frank-factory["']?\s+gate\b|land-branch\.sh["']?\s[^;&|()\n]*--gate\b)
+landing	landing	call	{cmd}(?:land-branch\.sh|frank-factory["']?\s+land)(?:["'\s;&|)]|$)
+# Only the forms that land: land-batch.sh with branches and no flag but --name (not --dry-run, --prune-merged or --help), and
+# root-land.sh with --land. Without --land it stops after its gate, so that form is a check run.
+landing	landing	call	{cmd}land-batch\.sh["']?(?:(?:[ \t]|\\\n)+(?:--name(?:[ \t]|\\\n)+)?(?:"[^"]*"|'[^']*'|\$\([^()]*\)|[<>]&|[^\s;&|()"'\\#-])(?:"[^"]*"|'[^']*'|\$\([^()]*\)|[<>]&|[^\s;&|()"'\\])*)+(?:["']\s|[ \t]+#|["']?[ \t]*(?:[;|)\n]|&[&>)\s]|&?$))
+landing	landing	call	{cmd}root-land\.sh["']?(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\$\([^()]*\)|\\[\s\S]|[<>]&|[^;&|()\n"'\\#])*(?:[ \t]|\\\n)--land(?:["'\s;&|)]|$)
+gate	checks	call	{cmd}root-land\.sh["']?\s+["'$\w]
+test	test run	call	{cmd}cargo["']?(?:\s+[+-]\S+)*\s+(?:test|nextest)\b
+clippy	lint	call	{cmd}cargo["']?(?:\s+[+-]\S+)*\s+clippy\b
+build	build	call	{cmd}cargo["']?(?:\s+[+-]\S+)*\s+build\b
+check	compile	call	{cmd}cargo["']?(?:\s+[+-]\S+)*\s+check\b
+copy	copy	call	{cmd}(?:rsync|scp|ditto)\s
+copy	copy	call	^\s*(?:(?:cd|mkdir|cp)\s[^;&|\n]*(?:&&|;|\n)\s*)*cp\s[^;&|\n]*\s*$
+sleep	sleeping	call	{cmd}(?:until\s|(?:while|for)\s[^\n]*(?:;|\n)\s*do\b(?:[\s\S]*(?:[;&({\n]|\b(?:do|then|else)\s))?\s*sleep\s)
+sleep	sleeping	call	^\s*sleep\s+\d
+sleep	sleeping	job	{cmd}sleep\s+\d
+soak	soak	job	soak
+bench	bench	job	bench|hyperfine|lane-rss
+probe	probe	job	probe|ramp|scale
+scripted-test	test run	call	{cmd}(?:scripted-tests\.sh|tests/[\w./-]+\.sh)\b
+frank	frank	job	(?:^|[\s/])frank(?:-daemon|-factory)?\s
+other	job	job	^

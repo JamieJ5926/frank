@@ -1,0 +1,5 @@
+[common]
+aborted = "Operation aborted"
+bashUnrecorded = "Operation aborted\nThe daemon restarted during this command, and its result was not recorded. The command may still be running: do not run it again. Check with ps first."
+bashCut = "The daemon restarted and ended this command: it ran in a terminal (pty: true) that closed with the old daemon. The output above is what it had printed by then. Run it again if you still need its result."
+resumed = "Your session was interrupted by a daemon handover while a tool was running. The tool results above carry what each call reached; a command still running when the restart's wait ends reports the output it has so far and says it is still running. Continue exactly where you left off and do not ask the user what to do next."

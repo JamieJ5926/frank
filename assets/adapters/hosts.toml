@@ -1,0 +1,62 @@
+# Host map for `frank init --host <name>`: one table per host under `[hosts.<name>]`.
+# `frank init --host` reads the top-level `install` list and each row's `skills` and `project`
+# paths. `mcp` and `acp` are read by nothing yet.
+#
+# Every path is a template. `{home}` is the user's home directory. `{config}` is the config
+# directory: the value of the `configEnv` variable when it is set and non-empty, else `configDefault`
+# with `{home}` expanded. No path is a machine path.
+#
+# `install` names the shipped skill folders `frank init --host` copies into a host's skills path.
+#
+# A row with `unverified = true` has a skills path that was not read from the host's own
+# documentation. `frank init --host` prints a note for it and still writes there, so check the path
+# before relying on it. A `# unverified` comment marks an `mcp` or `acp` line the same way.
+
+install = ["drive-frank"]
+configEnv = "XDG_CONFIG_HOME"
+configDefault = "{home}/.config"
+
+[hosts.claude]
+skills = "{home}/.claude/skills"
+project = ".claude/skills"
+mcp = { file = "{home}/.claude.json", key = "mcpServers" }
+acp = "{home}/.claude/settings.json" # unverified
+
+[hosts.codex]
+skills = "{home}/.agents/skills"
+project = ".agents/skills"
+mcp = { file = "{home}/.codex/config.toml", key = "mcp_servers" }
+acp = "{home}/.codex/config.toml" # unverified
+
+[hosts.opencode]
+skills = "{config}/opencode/skills"
+project = ".opencode/skills"
+mcp = { file = "{config}/opencode/opencode.json", key = "mcp" }
+acp = "{config}/opencode/opencode.json" # unverified
+
+[hosts.cursor]
+skills = "{home}/.cursor/skills"
+project = ".cursor/skills"
+mcp = { file = "{home}/.cursor/mcp.json", key = "mcpServers" }
+acp = "{home}/.cursor/mcp.json" # unverified
+
+[hosts.hermes]
+skills = "{home}/.hermes/skills"
+mcp = { file = "{home}/.hermes/config.yaml", key = "mcp_servers" } # unverified
+acp = "{home}/.hermes/config.yaml" # unverified
+
+[hosts.omp]
+# discovery/agents.ts:31,125-127 in the harness's source
+skills = "{home}/.agents/skills"
+
+[hosts.cline]
+skills = "{home}/.cline/skills"
+project = ".cline/skills"
+mcp = { file = "{home}/.cline/data/settings/cline_mcp_settings.json", key = "mcpServers" } # unverified
+acp = "{home}/.cline/data/settings/cline_mcp_settings.json" # unverified
+
+[hosts.zed]
+skills = "{home}/.agents/skills"
+project = ".agents/skills"
+mcp = { file = "{config}/zed/settings.json", key = "context_servers" } # unverified
+acp = "{config}/zed/settings.json"

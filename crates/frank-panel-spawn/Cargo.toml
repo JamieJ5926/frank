@@ -1,0 +1,16 @@
+[package]
+name = "frank-panel-spawn"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true
+
+[dependencies]
+frank-proc = { path = "../frank-proc" }

@@ -1,0 +1,14 @@
+{
+  "name": "Frank",
+  "short_name": "Frank",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#2b2b2b",
+  "theme_color": "#2b2b2b",
+  "icons": [
+    { "src": "/portal/icon-180.png", "sizes": "180x180", "type": "image/png" },
+    { "src": "/portal/icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

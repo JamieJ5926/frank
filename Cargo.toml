@@ -1,0 +1,75 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.359"
+edition = "2024"
+rust-version = "1.90"
+license = "MIT"
+authors = ["Frank contributors"]
+repository = "https://github.com/JamieJ5926/frank"
+description = "Frank orchestrates large numbers of AI agents with the resources you already have: your computers, your model accounts and your keys."
+
+[workspace.dependencies]
+anyhow = "1"
+base64 = "0.22"
+rand = "0.8"
+sha2 = "0.10"
+hmac = "0.12"
+keyring-core = "1.1.0"
+apple-native-keyring-store = { version = "1.0.3", features = ["keychain"] }
+windows-native-keyring-store = "1.1.0"
+dbus-secret-service-keyring-store = { version = "1.1.0", features = ["crypto-rust", "vendored"] }
+futures-util = "0.3"
+clap = { version = "4", features = ["derive"] }
+ratatui = "0.30"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "http2"] }
+serde = { version = "1", features = ["derive"] }
+# preserve_order keeps a parsed object's keys in the file's order; session files and tool arguments rely on it. The default sorts them.
+serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = ["macros", "process"] }
+tokio-util = "0.7"
+toml = "0.8"
+toml_edit = "0.22"
+jsonschema = { version = "0.59", default-features = false }
+chrono = { version = "0.4", default-features = false, features = ["now"] }
+uuid = { version = "1", features = ["v4", "v7"] }
+similar = "3"
+ring = "0.17"
+
+# An installed debug build must not die on a dependency's debug_assert, and full debug info made each build folder about 20 GB.
+[profile.dev]
+debug = "line-tables-only"
+debug-assertions = false
+
+[profile.release]
+strip = "debuginfo"
+opt-level = "s"
+# Unwind stays the default. Do not set panic = "abort" here: the daemon's catch_unwind recovery (frank-daemon lib.rs:745, frank-archive index.rs:769 and :882) only works when panics unwind, and dist inherits this profile.
+
+# Shipping build: `cargo build --profile dist`. opt-level 1, 16 codegen units and no cross-crate LTO keep builds fast; stripping symbols reduces the shipped binary size. No debug info: release sets no `debug`. Historical measurements in docs/compile.md used earlier profile settings.
+[profile.dist]
+inherits = "release"
+# opt-level 1 for faster codegen. On darwin, -Cforce-unwind-tables=no comes from .cargo/config.toml and tools/build-slot.sh (docs/bench.md).
+opt-level = 1
+strip = "symbols"
+# no cross-crate LTO for dist: thin LTO codegen ran single-threaded (~73% CPU per rustc), 3-6 min per 50-75 MB binary, 12+ min per install build. `false` still runs thin-local LTO across each crate's own codegen units; only `"off"` stops that.
+lto = false
+# was 1: thin LTO with one codegen unit compiled and linked every bin single-threaded (dist builds 7.6-12 min on the build machine, the install/build slowness). 16 lets each crate's codegen run in parallel; binary a little larger, runtime unchanged.
+codegen-units = 16
+
+# frank-rpc is serde decoders: at opt-level 1 it was one of the slowest units of a dist build, at 0 its compile work falls by four fifths and chat startup does not move. frank-settings stays at 1: at 0 it made time to first input about 40 ms longer. Numbers: docs/compile.md.
+[profile.dist.package.frank-rpc]
+opt-level = 0
+
+[workspace.lints.rust]
+dead_code = "deny"
+unused_imports = "deny"
+unused_variables = "deny"
+unused_crate_dependencies = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(frank_dist)"] }
+
+[workspace.lints.clippy]
+# A future awaited by value lives in its caller's stack frame; the main thread has 8 MB. Box a larger one.
+large_futures = "deny"

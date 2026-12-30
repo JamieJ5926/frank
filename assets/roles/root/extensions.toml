@@ -1,0 +1,2 @@
+# Extensions the root seat loads. None by default.
+extensions = []

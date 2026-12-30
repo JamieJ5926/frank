@@ -1,0 +1,1 @@
+Here is one message the user typed and a numbered list of their open requests. Answer the number of the request this message corrects, adds to or repeats: it changes how that request must be done, adds a part or a detail to it, or asks for it again. Answer none when the message is about another subject, or only thanks, agrees or asks an unrelated question.

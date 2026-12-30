@@ -1,0 +1,45 @@
+# Shipped Frank launch profiles. Adding a profile is editing this file.
+
+[profiles.default]
+name = "default"
+description = "Today's launch behaviour with no profile overrides."
+
+[profiles.cheap]
+name = "cheap"
+description = "Cheapest viable models, low thinking, tight width and budgets."
+thinking_effort = "low"
+max_width = 3
+max_depth = 2
+wall_budget_secs = 300
+retry_budget = 1
+[profiles.cheap.model_roles]
+agent = "google-antigravity/gemini-3.8-flash-low"
+coordinator = "google-antigravity/gemini-3.8-flash-low"
+implementer = "google-antigravity/gemini-3.8-flash-low"
+
+[profiles.local]
+name = "local"
+description = "Local providers only. Refuse rather than fall back to an external provider."
+local_only = true
+
+[profiles.hillclimb]
+name = "hillclimb"
+description = "One metric, repeated runs, deterministic settings, generous budget, gates enforced."
+thinking_effort = "high"
+max_width = 8
+max_depth = 4
+wall_budget_secs = 7200
+retry_budget = 8
+isolate_lanes = true
+gates_enforced = true
+interactive = true
+
+[profiles.auto]
+name = "auto"
+description = "Unattended launch. Conservative width, every gate enforced."
+interactive = false
+gates_enforced = true
+max_width = 4
+max_depth = 3
+wall_budget_secs = 3600
+retry_budget = 2

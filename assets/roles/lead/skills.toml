@@ -1,0 +1,28 @@
+# The orchestrate playbook's skills: playbooks autoloads; arena, show-me-your-work,
+# the two principles it names, and the seven pack skills docs/playbooks.md names
+# (blast-radius, correct, the verification-skill pair and their formal twins,
+# recall) are catalogued,
+# carried over from the retired track-lead catalog. The unit playbooks are read at
+# playbooks/<file>,.md which the catalog does not gate.
+# principle-never-block-on-the-human and principle-outcome-oriented-execution are loaded for leads; never-block autoloads (1.6 KB).
+# multi-phase-plan.md, which the lead runs too, names /skill:technical-writing, /skill:unslop and /skill:no-comments; they are catalogued here, not autoloaded.
+autoload = ["playbooks", "principle-never-block-on-the-human"]
+catalog = [
+  "playbooks",
+  "principle-never-block-on-the-human",
+  "principle-outcome-oriented-execution",
+  "arena",
+  "blast-radius",
+  "correct",
+  "create-formal-verification-skill",
+  "create-verification-skill",
+  "maintain-formal-verification-skill",
+  "maintain-verification-skill",
+  "no-comments",
+  "principle-encode-lessons-in-structure",
+  "principle-separate-before-serializing-shared-state",
+  "recall",
+  "show-me-your-work",
+  "technical-writing",
+  "unslop",
+]

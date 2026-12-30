@@ -1,0 +1,28 @@
+[package]
+name = "frank-machine"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+chrono = { workspace = true, features = ["clock"] }
+frank-config = { path = "../frank-config" }
+frank-fmt = { path = "../frank-fmt" }
+frank-fs = { path = "../frank-fs" }
+frank-loadbalance = { path = "../frank-loadbalance" }
+frank-panel-wire = { path = "../frank-panel-wire" }
+frank-proc = { path = "../frank-proc" }
+frank-tool-trait = { path = "../frank-tool-trait" }
+frank-types = { path = "../frank-types" }
+libc = "0.2"
+serde.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "process", "rt", "sync", "time"] }
+tokio-util.workspace = true
+toml.workspace = true
+uuid.workspace = true

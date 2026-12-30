@@ -1,0 +1,2501 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>frank panel</title>
+<style>
+  /* The page's own colours. The server appends the chat theme's variables and, for a named theme,
+     its colour scheme in <style id="theme">. */
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#f6f7f9, #12151c); --card: light-dark(#ffffff, #1b202b);
+    --ink: light-dark(#1d2330, #e6e9f0); --muted: light-dark(#6b7385, #8b93a7);
+    --line: light-dark(#dde1ea, #2c3342); --accent: light-dark(#2f6fdb, #6aa0ff);
+    --good: light-dark(#1f8a4c, #4fbf7a); --warn: light-dark(#b7791f, #e0a84b);
+    --bad: light-dark(#c53030, #f06a6a);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 16px; background: var(--bg); color: var(--ink);
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 16px; margin-bottom: 14px; }
+  h1 { font-size: 18px; margin: 0; }
+  .meta { color: var(--muted); font-size: 12px; }
+  .settings { position: relative; margin-left: auto; align-self: center; }
+  .settings > button { display: flex; align-items: center; gap: 6px; font: inherit; font-size: 12px; color: var(--ink);
+    background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+  #settings-panel { position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; padding: 10px 12px; min-width: 220px;
+    background: var(--card); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.2); }
+  #settings-panel label { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px; }
+  #settings-panel select { font: inherit; }
+  #banner { display: none; padding: 8px 12px; border-radius: 6px; margin-bottom: 14px;
+    background: var(--card); border: 1px solid var(--line); }
+  #banner.show { display: block; }
+  #banner.bad { border-color: var(--bad); color: var(--bad); }
+  .grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+  #rosters, #machine { display: contents; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
+  .card h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 8px; }
+  .big { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .row { display: flex; justify-content: space-between; gap: 8px; padding: 3px 0; border-top: 1px solid var(--line); }
+  .row:first-of-type { border-top: 0; }
+  .row span:last-child { font-variant-numeric: tabular-nums; text-align: right; }
+  .muted { color: var(--muted); }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+  .chip.live { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  .chip.live.error { border-color: var(--bad); color: var(--bad); }
+  .bar { height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; margin: 6px 0 4px; }
+  .bar > i { display: block; height: 100%; width: 0; background: var(--accent); }
+  .bar > i.warn { background: var(--warn); }
+  .bar > i.bad { background: var(--bad); }
+  svg.spark { width: 100%; height: 36px; display: block; margin-top: 6px; }
+  svg.spark polyline { fill: none; stroke: var(--accent); stroke-width: 1.5; }
+  svg.spark.prefill polyline { stroke: var(--good); }
+  .st-live { color: var(--accent); font-weight: 600; }
+  .st-good { color: var(--good); }
+  .st-bad { color: var(--bad); }
+  .st-muted { color: var(--muted); }
+
+  /* shared widgets used by the designs */
+  .num { font-variant-numeric: tabular-nums; }
+  .x-bars { display: flex; align-items: flex-end; gap: 1px; height: 30px; min-width: 100px; }
+  .x-bars > i { flex: 1; min-width: 2px; min-height: 1px; background: var(--accent); }
+  .x-list { font-size: 12px; min-width: 0; }
+  .x-item { display: flex; flex-wrap: wrap; gap: 2px 8px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .x-machine { border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font-size: 12px; min-width: 150px;
+    font-variant-numeric: tabular-nums; }
+  .x-machine .bar { height: 4px; margin: 2px 0 4px; }
+  .x-slots { display: inline-flex; flex-wrap: wrap; gap: 2px; vertical-align: middle; }
+  .x-slots > i { width: 9px; height: 9px; border: 1px solid var(--muted); border-radius: 2px; }
+  .x-slots > i.on { background: var(--accent); border-color: var(--accent); }
+
+  /* fleet table */
+  .d-fleet .ft-strip { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 20px; margin-bottom: 10px; padding: 8px 12px; }
+  .d-fleet .ft-kv { min-width: 0; max-width: 320px; }
+  .d-fleet .ft-kv > b { display: block; font-size: 11px; font-weight: 400; color: var(--muted); text-transform: uppercase; }
+  .d-fleet .ft-kv > div { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+  .d-fleet .ft-machines { display: flex; flex-wrap: wrap; gap: 8px; }
+  .d-fleet .ft-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 8px; }
+  .d-fleet button, .d-fleet input[type=search] { font: inherit; font-size: 12px; color: var(--ink); background: var(--card);
+    border: 1px solid var(--line); border-radius: 6px; padding: 3px 9px; }
+  .d-fleet button { cursor: pointer; }
+  .d-fleet button[aria-pressed=true] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  .d-fleet .ft-main { display: flex; align-items: flex-start; gap: 10px; }
+  .d-fleet table { flex: 1; min-width: 0; width: 100%; table-layout: fixed; border-collapse: collapse;
+    background: var(--card); font-size: 12px; }
+  .d-fleet th, .d-fleet td { padding: 3px 6px; text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .d-fleet th button { border: 0; background: none; padding: 0; color: var(--muted); max-width: 100%; overflow: hidden; }
+  .d-fleet th[aria-sort=ascending] button::after { content: " \25B2"; }
+  .d-fleet th[aria-sort=descending] button::after { content: " \25BC"; }
+  .d-fleet td { font-variant-numeric: tabular-nums; }
+  .d-fleet tbody { border-top: 2px solid var(--line); }
+  .d-fleet tr.ft-unit { background: color-mix(in srgb, var(--accent) 9%, transparent); font-weight: 600; }
+  .d-fleet tr[data-lane], .d-fleet tr[data-row] { cursor: pointer; }
+  .d-fleet tr.ft-sel { outline: 1px solid var(--accent); outline-offset: -1px; }
+  .d-fleet tr.ft-line td { padding-top: 0; color: var(--muted); }
+  .d-fleet .ft-empty td { color: var(--muted); padding: 10px; }
+  .d-fleet aside { width: 320px; flex: none; position: sticky; top: 8px; max-height: calc(100vh - 16px); overflow: auto;
+    font-size: 12px; }
+  .d-fleet aside[hidden] { display: none; }
+  .d-fleet aside h3 { font-size: 13px; margin: 0 0 6px; overflow-wrap: anywhere; }
+  .d-fleet aside h4 { font-size: 11px; text-transform: uppercase; color: var(--muted); margin: 10px 0 4px; }
+  .d-fleet aside dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 1px 8px; margin: 0; }
+  .d-fleet aside dt { color: var(--muted); }
+  .d-fleet aside dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+  .d-fleet aside pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; }
+  .d-fleet aside .ft-kid { display: block; width: 100%; text-align: left; margin-bottom: 3px; overflow: hidden;
+    white-space: nowrap; text-overflow: ellipsis; }
+  @media (max-width: 1299px) {
+    .d-fleet .ft-cpu, .d-fleet .ft-mem, .d-fleet .ft-head { display: none; }
+    .d-fleet aside { width: 280px; }
+  }
+  .d-tabs { min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+  .d-tabs .strip { display: flex; flex-wrap: wrap; gap: 6px 18px; border-bottom: 1px solid var(--line); padding-bottom: 6px; margin-bottom: 8px; }
+  .d-tabs .group { display: flex; flex-wrap: wrap; gap: 2px; }
+  .d-tabs .tab { font: inherit; font-size: 13px; background: none; border: 1px solid transparent; border-radius: 6px; color: var(--muted); padding: 3px 7px; cursor: pointer; }
+  .d-tabs .tab[aria-selected="true"] { color: var(--ink); background: var(--card); border-color: var(--accent); font-weight: 600; }
+  .d-tabs .count { margin-left: 5px; font-size: 11px; color: var(--accent); }
+  .d-tabs .count:empty { display: none; }
+  .d-tabs .pipe { display: flex; flex-wrap: wrap; gap: 4px 20px; margin-bottom: 12px; font-size: 12px; color: var(--muted); }
+  .d-tabs .pipe b { color: var(--ink); font-size: 15px; margin-left: 5px; }
+  .d-tabs .body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .d-tabs .t-card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; min-width: 0; }
+  .d-tabs .t-card h3 { margin: 0 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+  .d-tabs .t-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); align-items: start; }
+  .d-tabs table.t-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .d-tabs table.t-table th { text-align: left; font-weight: 600; font-size: 11px; color: var(--muted); padding: 3px 8px 3px 0; }
+  .d-tabs table.t-table td { border-top: 1px solid var(--line); padding: 3px 8px 3px 0; vertical-align: top; }
+  .d-tabs .t-muted { color: var(--muted); margin: 0; }
+  .d-tabs .t-kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 12px; }
+  .d-tabs .t-kv .k { color: var(--muted); }
+  .d-tabs .phase { margin: 4px 0 0; font-size: 13px; }
+  .d-tabs .band { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .d-tabs .fields { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: baseline; font-size: 13px; }
+  .d-tabs .fields > * { min-width: 0; max-width: 100%; }
+  .d-tabs .field .k { color: var(--muted); font-size: 11px; margin-right: 4px; }
+  .d-tabs .last { flex-basis: 100%; color: var(--muted); font-size: 12px; }
+  .d-tabs .kids { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(min(250px, 100%), 1fr)); }
+  .d-tabs .kid { border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; min-width: 0; }
+  .d-tabs .split { display: grid; gap: 12px; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); align-items: start; }
+  .d-tabs .scroll { max-height: 65vh; overflow: auto; }
+  .d-tabs .item { display: block; width: 100%; text-align: left; font: inherit; color: inherit; background: none; border: 0; border-top: 1px solid var(--line); padding: 5px 4px; cursor: pointer; }
+  .d-tabs .item[aria-current="true"] { box-shadow: inset 3px 0 0 var(--accent); padding-left: 10px; }
+  .d-tabs .item .sub { display: block; color: var(--muted); font-size: 12px; }
+  .d-tabs .urgent { color: var(--bad); font-weight: 600; }
+  .d-tabs .text { white-space: pre-wrap; margin: 8px 0; }
+  .d-tabs .part { margin: 14px 0 0; font-size: 13px; }
+  .d-tabs .part + .text { margin-top: 2px; }
+  .d-tabs .t-long { display: block; min-width: 16ch; max-width: 48ch; overflow-wrap: anywhere; }
+  .d-tabs .t-long.t-pre { white-space: pre-wrap; max-width: none; }
+  .d-tabs .t-card .bar { min-width: 80px; }
+  .d-board { display: flex; flex-direction: column; gap: 12px; min-width: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .d-board .machines { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
+  .d-board .machines > *, .d-board .strip > * { min-width: 0; }
+  .d-board .machines:empty { display: none; }
+  .d-board .strip { display: grid; gap: 12px; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .d-board .box { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; max-height: 220px; overflow: auto; }
+  .d-board h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 8px; }
+  .d-board .stack { display: flex; height: 14px; border-radius: 4px; overflow: hidden; background: var(--line); margin-bottom: 6px; }
+  .d-board .stack i { display: block; min-width: 1px; }
+  .d-board .step { display: flex; align-items: baseline; gap: 6px; font-size: 12px; }
+  .d-board .step b { flex: none; width: 8px; height: 8px; border-radius: 2px; }
+  .d-board .step span { flex: 1; min-width: 0; }
+  .d-board .g0 { background: var(--accent); }
+  .d-board .g1 { background: var(--good); }
+  .d-board .g2 { background: var(--warn); }
+  .d-board .g3 { background: var(--bad); }
+  .d-board .g4 { background: var(--muted); }
+  .d-board .cols { display: grid; gap: 12px; grid-template-columns: repeat(5, minmax(0, 1fr)); align-items: start; }
+  .d-board .col { min-width: 0; }
+  .d-board .col .body { display: flex; flex-direction: column; gap: 8px; max-height: 70vh; overflow-y: auto; }
+  .d-board .unit { flex: none; min-width: 0; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; cursor: pointer; }
+  .d-board .unit:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .d-board .name { font-weight: 600; }
+  .d-board .facts { display: flex; flex-wrap: wrap; gap: 2px 10px; font-size: 12px; color: var(--muted); }
+  .d-board .facts > * { min-width: 0; }
+  .d-board .line { font-size: 12px; margin-top: 4px; }
+  .d-board .line > * { display: block; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .d-board .tray { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+  .d-board .kid { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; font-size: 12px; }
+  .d-board .kid > span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .d-board .kid .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+  .d-board .kid .dot.running { background: var(--accent); }
+  .d-board .kid .dot.completed { background: var(--good); }
+  .d-board .kid .dot.failed { background: var(--bad); }
+  .d-board .kid .dot.budget { background: var(--warn); }
+  .d-board .kid .host { flex: none; color: var(--muted); }
+  .d-board .detail { margin-top: 6px; border-top: 1px solid var(--line); padding-top: 4px; }
+  .d-board .detail .line > * { white-space: normal; overflow: visible; }
+  .d-board .detail .who { color: var(--muted); }
+  .d-board .ask { margin-top: 6px; border-top: 1px solid var(--line); padding-top: 4px; font-size: 12px; color: var(--warn); }
+  .d-board .ask.urgent { color: var(--bad); font-weight: 600; }
+  .d-board .none { color: var(--muted); font-size: 12px; }
+  .d-board .settled { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); align-items: start; max-height: 50vh; overflow-y: auto; }
+  @media (max-width: 1299px) {
+    .d-board .cols { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .d-board .strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>frank panel</h1>
+  <span class="meta" id="harness">harness —</span>
+  <span class="meta" id="session">session —</span>
+  <span class="meta" id="feed">feed this server</span>
+  <div class="settings" id="settings">
+    <button type="button" id="settings-button" aria-expanded="false" aria-controls="settings-panel"><span aria-hidden="true">&#9881;</span> Settings</button>
+    <div id="settings-panel" hidden>
+      <label for="design">Design <select id="design"></select></label>
+    </div>
+  </div>
+</header>
+<div id="banner" role="status"></div>
+<div id="view"></div>
+<template id="classic-page">
+<main class="grid">
+  <section class="card" aria-labelledby="h-model">
+    <h2 id="h-model">Model</h2>
+    <div class="big" id="model-id">—</div>
+    <div class="row"><span class="muted">provider</span><span id="model-provider">—</span></div>
+    <div class="row"><span class="muted">thinking</span><span id="model-thinking">—</span></div>
+    <div class="row"><span class="muted">window</span><span id="model-window">—</span></div>
+  </section>
+  <section class="card" aria-labelledby="h-state">
+    <h2 id="h-state">Session state</h2>
+    <div class="chips" id="chips">
+      <span class="chip" data-state="idle">idle</span>
+      <span class="chip" data-state="reading">reading</span>
+      <span class="chip" data-state="generating">generating</span>
+      <span class="chip" data-state="queued">queued</span>
+      <span class="chip" data-state="error">error</span>
+      <span class="chip" data-state="cut_off">cut_off</span>
+    </div>
+    <div class="row"><span class="muted">turn</span><span id="turn">—</span></div>
+    <div class="row"><span class="muted">queued</span><span id="queued">—</span></div>
+    <div class="row"><span class="muted">last event</span><span id="last-event">—</span></div>
+  </section>
+  <section class="card" aria-labelledby="h-tokens">
+    <h2 id="h-tokens">Tokens</h2>
+    <div class="big" id="tok-total">—</div>
+    <div class="sub">last finished reply, total</div>
+    <div class="row"><span class="muted">input</span><span id="tok-input">—</span></div>
+    <div class="row"><span class="muted">output</span><span id="tok-output">—</span></div>
+    <div class="row"><span class="muted">cache read</span><span id="tok-cache-read">—</span></div>
+    <div class="row"><span class="muted">cache write</span><span id="tok-cache-write">—</span></div>
+    <div class="row"><span class="muted">cost (USD)</span><span id="tok-cost">—</span></div>
+  </section>
+  <section class="card" aria-labelledby="h-speed">
+    <h2 id="h-speed">Speed</h2>
+    <div class="big" id="speed-decode">—</div>
+    <div class="sub">decode tokens/s <span id="speed-window"></span></div>
+    <svg class="spark" id="spark-decode" viewBox="0 0 100 36" preserveAspectRatio="none"><polyline points=""></polyline></svg>
+    <div class="row"><span class="muted">prefill t/s</span><span id="speed-prefill">—</span></div>
+    <svg class="spark prefill" id="spark-prefill" viewBox="0 0 100 36" preserveAspectRatio="none"><polyline points=""></polyline></svg>
+    <div class="row"><span class="muted">ttft</span><span id="speed-ttft">—</span></div>
+  </section>
+  <section class="card" aria-labelledby="h-context">
+    <h2 id="h-context">Context</h2>
+    <div class="big" id="ctx-pct">—</div>
+    <div class="bar" role="meter" aria-labelledby="h-context" aria-valuemin="0" aria-valuemax="100">
+      <i id="ctx-bar"></i>
+    </div>
+    <div class="sub" id="ctx-detail">—</div>
+  </section>
+  <div id="rosters"></div>
+  <div id="machine"></div>
+</main>
+</template>
+<script>
+(function () {
+  "use strict";
+  var DASH = "\u2014";
+  var rings = { decode: [], prefill: [] };
+  var ringSize = 60;
+  var lastPhase = null;
+  var es = null;
+  var opened = false;
+  var streamLane = null;
+  var retry = null;
+  var lastDoc = null;
+  var SCHEMA = "frank.panel/1";
+  var BASE = (new URLSearchParams(window.location.search).get("feed") || "").replace(/\/+$/, "");
+  var DESIGNS = {};
+
+  function $(id) { return document.getElementById(id); }
+
+  function setText(id, value) {
+    $(id).textContent = value === undefined || value === null ? DASH : String(value);
+  }
+
+  function has(v) { return v !== undefined && v !== null; }
+
+  function nonEmpty(list) { return Array.isArray(list) && list.length > 0; }
+
+  // ---- formatters ----
+
+  function fmtNum(n) {
+    if (!has(n)) return DASH;
+    return n.toLocaleString("en-US");
+  }
+
+  function fmtTokens(n) {
+    if (!has(n)) return DASH;
+    if (n < 1000) return String(n);
+    if (n < 999950) return (n / 1000).toFixed(1) + "k";
+    return (n / 1e6).toFixed(1) + "M";
+  }
+
+  function fmtUsd(micros) {
+    if (!has(micros)) return DASH;
+    return "$" + (micros / 1e6).toFixed(2);
+  }
+
+  function fmtDur(ms) {
+    if (!has(ms)) return DASH;
+    var s = Math.max(0, Math.floor(ms / 1000));
+    if (s < 60) return s + "s";
+    if (s < 3600) return Math.floor(s / 60) + "m " + (s % 60) + "s";
+    if (s < 86400) return Math.floor(s / 3600) + "h " + Math.floor(s / 60 % 60) + "m";
+    return Math.floor(s / 86400) + "d " + Math.floor(s / 3600 % 24) + "h";
+  }
+
+  function fmtRate(n) {
+    if (!has(n)) return DASH;
+    return n.toFixed(1);
+  }
+
+  function fmtMs(ms) {
+    if (!has(ms)) return DASH;
+    if (ms < 1000) return ms + " ms";
+    return (ms / 1000).toFixed(1) + " s";
+  }
+
+  function fmtTime(ms) {
+    if (!has(ms)) return DASH;
+    return new Date(ms).toLocaleTimeString("en-US", { hour12: false });
+  }
+
+  function fmtGiB(bytes) {
+    if (!has(bytes)) return DASH;
+    return (bytes / 1073741824).toFixed(1) + " GiB";
+  }
+
+  function fmtBytesPerSec(n) {
+    if (!has(n)) return DASH;
+    return (n / 1e6).toFixed(1) + " MB/s";
+  }
+
+  function fmtPct(n, digits) {
+    if (!has(n)) return DASH;
+    return n.toFixed(digits) + "%";
+  }
+
+  function fmtWatts(n) {
+    if (!has(n)) return DASH;
+    return n.toFixed(0) + " W";
+  }
+
+  // ---- DOM ----
+
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined) n.textContent = text;
+    return n;
+  }
+
+  function put(node, kids) {
+    var frag = document.createDocumentFragment();
+    for (var i = 0; i < kids.length; i++) if (kids[i]) frag.appendChild(kids[i]);
+    node.textContent = "";
+    node.appendChild(frag);
+  }
+
+  function meter(share) {
+    var bar = el("div", "bar");
+    var fill = el("i", share >= 90 ? "bad" : share >= 75 ? "warn" : "");
+    fill.style.width = Math.min(share, 100).toFixed(1) + "%";
+    bar.appendChild(fill);
+    return bar;
+  }
+
+  var STATE_CLS = {
+    running: "st-live", in_progress: "st-live",
+    completed: "st-good",
+    failed: "st-bad", timed_out: "st-bad", blocked: "st-bad", budget: "st-bad",
+    cancelled: "st-muted", abandoned: "st-muted", pending: "st-muted"
+  };
+
+  function stateCls(state) { return STATE_CLS[state] || ""; }
+
+  // ---- ticking times ----
+
+  function tickText(kind, ms) {
+    var now = Date.now();
+    if (kind === "ago") return fmtDur(now - ms) + " ago";
+    if (kind === "in") return ms <= now ? "due" : "in " + fmtDur(ms - now);
+    return fmtDur(now - ms);
+  }
+
+  function tickCell(kind, ms) {
+    if (!has(ms)) return el("span", "muted", DASH);
+    var n = el("span", "num", tickText(kind, ms));
+    n.setAttribute("data-tick", kind);
+    n.setAttribute("data-ms", ms);
+    n.title = new Date(ms).toLocaleString("en-US", { hour12: false });
+    return n;
+  }
+
+  function agoCell(ms) { return tickCell("ago", ms); }
+  function inCell(ms) { return tickCell("in", ms); }
+
+  setInterval(function () {
+    var cells = document.querySelectorAll("[data-tick]");
+    for (var i = 0; i < cells.length; i++) {
+      var text = tickText(cells[i].getAttribute("data-tick"), Number(cells[i].getAttribute("data-ms")));
+      if (cells[i].textContent !== text) cells[i].textContent = text;
+    }
+  }, 1000);
+
+  // ---- lane cells ----
+
+  function cell(text, title, cls) {
+    var absent = !has(text) || text === "";
+    var n = el("span", absent ? "muted" : cls, absent ? DASH : String(text));
+    if (title) n.title = title;
+    return n;
+  }
+
+  function laneName(l) { return l.displayName || l.label || l.id; }
+  function laneStateWord(l) { return l.failed ? "failed" : l.state; }
+  // An unknown state word is a newer daemon's, never read as settled.
+  function isRunning(l) { return l.state === "running" || l.state === "unknown"; }
+
+  function stateCell(l) {
+    var word = laneStateWord(l);
+    return cell(word, l.error || "", stateCls(word));
+  }
+
+  function tokensCell(l) {
+    var title = has(l.inputTokens) || has(l.outputTokens) || has(l.cachedTokens)
+      ? "in " + fmtNum(l.inputTokens) + " \u00b7 out " + fmtNum(l.outputTokens) + " \u00b7 cached " + fmtNum(l.cachedTokens)
+      : "";
+    return cell(has(l.tokens) ? fmtTokens(l.tokens) : null, title, "num");
+  }
+
+  function timeCell(l) {
+    if (!has(l.startedMs)) return cell(null);
+    if (has(l.settledMs)) return cell(fmtDur(l.settledMs - l.startedMs), "run time", "num");
+    return tickCell("age", l.startedMs);
+  }
+
+  function costCell(l) { return cell(has(l.costMicros) ? fmtUsd(l.costMicros) : null, "", "num"); }
+  function cpuCell(l) { return cell(has(l.cpu) ? l.cpu + "%" : null, "percent of one core", "num"); }
+
+  function fmtMiB(mib) { return mib < 1024 ? Math.round(mib) + " MiB" : (mib / 1024).toFixed(1) + " GiB"; }
+
+  function memCell(l) { return cell(has(l.rss) ? fmtMiB(l.rss) : null, "", "num"); }
+
+  function headCell(l) {
+    return cell(l.head ? l.head.slice(0, 8) : null, [l.branch, l.head].filter(Boolean).join(" "), "num");
+  }
+
+  function hostCell(l) { return cell(l.host, l.host); }
+
+  function modelText(l) { return l.model ? l.model + (l.thinking ? ":" + l.thinking : "") : null; }
+
+  function modelCell(l) { return cell(modelText(l), modelText(l)); }
+
+  function nameCell(l) { return cell(laneName(l), l.id); }
+
+  function toolText(tool) {
+    if (!tool) return "";
+    var args = tool.args || {};
+    var arg = args.command || args.path || args.pattern || "";
+    return tool.name + (typeof arg === "string" && arg ? " " + arg.split("\n")[0] : "");
+  }
+
+  function lineText(l) {
+    return l.liveReplyTail || l.error || (l.report || "").trim().split("\n")[0] || toolText(l.lastTool) || DASH;
+  }
+
+  function lineCell(l) {
+    var text = lineText(l);
+    return cell(text, text, l.error && !l.liveReplyTail ? "st-bad" : "");
+  }
+
+  var STEP_WORDS = { check: "checking", clippy: "clippy", test: "testing" };
+
+  // The word and detail `LaneActivity::text` gives, without its seconds, which would stand still between updates
+  // here. A wait reason they do not hold follows them, as in `frank status`.
+  function activityText(l) {
+    var a = l.activity;
+    var reason = l.waitReason;
+    // A settled lane's action only repeats that it settled.
+    if (!a) return reason || (isRunning(l) ? l.action || DASH : "");
+    var children = a.children || [];
+    var step = STEP_WORDS[a.step] || "building";
+    var parts;
+    switch (a.kind) {
+      case "working":
+        if (!a.job) return reason ? "waiting \u00b7 " + reason.replace(/^waiting /, "") : "working";
+        parts = [a.job.what || "job", a.job.id];
+        break;
+      case "waitingChildren": parts = [children.length === 1 ? "helper" : "helpers", children.join(", ")]; break;
+      case "queuedBuildSlot":
+        parts = [a.gate ? "gate q" : "queued", a.ahead ? a.ahead + " ahead" : "",
+          a.reason || reason || (a.ahead ? "" : "next")];
+        break;
+      case "building": parts = [step, a.machine || "here"]; break;
+      case "gating": parts = ["gating", step]; break;
+      case "landing": parts = ["landing"]; break;
+      case "waitingProvider":
+        parts = ["provider", "retry " + a.attempt + "/" + a.max_attempts, (a.error || "").split("\n")[0].trim()];
+        break;
+      case "waitingUser": parts = ["asks you"]; break;
+      default: return reason || l.action || DASH;
+    }
+    if (reason && parts.indexOf(reason) < 0) parts.push(reason);
+    return parts.filter(Boolean).join(" \u00b7 ");
+  }
+
+  // ---- units ----
+
+  function units(s) {
+    var lanes = (s && s.lanes) || [];
+    var byId = Object.create(null);
+    var children = Object.create(null);
+    var seen = Object.create(null);
+    var out = [];
+    lanes.forEach(function (l) { byId[l.id] = l; });
+    function parentOf(l) { return l.parent && l.parent !== l.id ? byId[l.parent] : undefined; }
+    lanes.forEach(function (l) {
+      if (parentOf(l)) (children[l.parent] || (children[l.parent] = [])).push(l);
+    });
+    function build(root) {
+      var u = { lane: root, kids: [], all: [root] };
+      seen[root.id] = true;
+      (function walk(lane, depth) {
+        (children[lane.id] || []).forEach(function (kid) {
+          if (seen[kid.id]) return;
+          seen[kid.id] = true;
+          u.kids.push({ lane: kid, depth: depth });
+          u.all.push(kid);
+          walk(kid, depth + 1);
+        });
+      })(root, 1);
+      out.push(u);
+    }
+    lanes.forEach(function (l) { if (!parentOf(l) && !seen[l.id]) build(l); });
+    // What is left hangs on a parent cycle: climb until a lane repeats, and start the unit there.
+    lanes.forEach(function (l) {
+      if (seen[l.id]) return;
+      var climbed = Object.create(null);
+      var at = l;
+      while (!climbed[at.id]) { climbed[at.id] = true; at = parentOf(at); }
+      build(at);
+    });
+    return out;
+  }
+
+  var PHASES = ["landing", "failed", "ready", "review", "running", "settled"];
+
+  function unitPhase(u, s) {
+    var root = u.lane;
+    var landing = u.all.some(function (l) { return l.activity && l.activity.kind === "landing"; }) ||
+      ((s && s.landHeads) || []).some(function (h) { return h.lane === root.id || h.unitLane === root.id; });
+    if (landing) return "landing";
+    if (root.state === "failed" || root.failed || root.state === "budget") return "failed";
+    var ready = (s && s.fleet && s.fleet.readyHeads) || [];
+    if (ready.some(function (r) { return r.lane === root.id; })) return "ready";
+    if (isRunning(root) && u.kids.some(function (k) {
+      return isRunning(k.lane) && /^(reviewer|verifier)/.test(k.lane.seat || "");
+    })) return "review";
+    if (u.all.some(isRunning)) return "running";
+    return "settled";
+  }
+
+  // ---- fleet widgets ----
+
+  function none() { return el("div", "muted", DASH); }
+
+  // The last `hours` hours of landings, oldest first, an hour with none included.
+  function landingHours(fleet, hours) {
+    var byHour = {};
+    ((fleet && fleet.landingsPerHour) || []).forEach(function (r) { byHour[Math.floor(r.hourMs / 3600000)] = r; });
+    var last = Math.floor(Date.now() / 3600000);
+    var counts = [];
+    for (var i = last - hours + 1; i <= last; i++) {
+      counts.push(byHour[i] ? { at: byHour[i].hourMs, n: byHour[i].count } : { at: i * 3600000, n: 0 });
+    }
+    return counts;
+  }
+
+  function landedCount(fleet, hours) {
+    return landingHours(fleet, hours).reduce(function (sum, c) { return sum + c.n; }, 0);
+  }
+
+  function landingBars(fleet, hours) {
+    if (!fleet || !nonEmpty(fleet.landingsPerHour)) return none();
+    var counts = landingHours(fleet, hours);
+    var max = Math.max.apply(null, counts.map(function (c) { return c.n; }).concat(1));
+    var box = el("div", "x-bars");
+    box.setAttribute("role", "img");
+    counts.forEach(function (c) {
+      var bar = el("i");
+      bar.style.height = (c.n / max * 100).toFixed(1) + "%";
+      bar.title = fmtTime(c.at) + " \u00b7 " + c.n + " landed";
+      box.appendChild(bar);
+    });
+    box.setAttribute("aria-label", landedCount(fleet, hours) + " landings in " + hours + " hours");
+    box.title = box.getAttribute("aria-label");
+    return box;
+  }
+
+  function fmtSecs(secs) { return has(secs) ? fmtDur(secs * 1000) : DASH; }
+
+  function fleetList(items, row) {
+    if (!nonEmpty(items)) return none();
+    var box = el("div", "x-list");
+    items.forEach(function (it) {
+      var line = el("div", "x-item");
+      put(line, row(it));
+      box.appendChild(line);
+    });
+    return box;
+  }
+
+  function readyList(fleet) {
+    return fleetList(fleet && fleet.readyHeads, function (r) {
+      return [el("span", "", r.label || r.lane), cell(r.branch), headCell(r), agoCell(r.readyMs)];
+    });
+  }
+
+  function landedList(fleet, max) {
+    return fleetList(fleet && fleet.landings && fleet.landings.slice(0, max), function (r) {
+      return [el("span", "", r.unit), headCell(r), cell(has(r.secs) ? fmtSecs(r.secs) : null), agoCell(r.atMs)];
+    });
+  }
+
+  // The last run of a command row: its code, then the last non-blank line of its output.
+  function lastResultCell(res) {
+    if (!res) return null;
+    var code = res.timedOut ? "timeout" : has(res.exitCode) ? "exit " + res.exitCode : "signal";
+    var lines = String(res.output || "").split("\n").filter(function (l) { return l.trim() !== ""; });
+    var text = lines.length ? code + " · " + lines[lines.length - 1] : code;
+    var failed = res.timedOut || res.exitCode !== 0;
+    var span = el("span", failed ? "st-bad" : "muted", text);
+    span.title = res.output || "";
+    return span;
+  }
+
+  function scheduleList(fleet, max) {
+    return fleetList(fleet && fleet.schedules && fleet.schedules.slice(0, max), function (r) {
+      return [el("span", "", r.label || r.id), inCell(r.nextDueMs),
+        el("span", "muted", r.cron || (has(r.everyMs) ? "every " + fmtDur(r.everyMs) : DASH)),
+        lastResultCell(r.lastResult),
+        r.lastError ? el("span", "st-bad", r.lastError) : null];
+    });
+  }
+
+  function machineCards(s, compact) {
+    return ((s && s.devices) || []).map(function (d) {
+      var host = d.host || {};
+      var card = el("div", "x-machine");
+      var head = el("div");
+      put(head, [el("b", "", d.name),
+        d.reachable ? null : el("span", "st-bad", " unreachable")]);
+      if (d.error) head.title = d.error;
+      card.appendChild(head);
+      card.appendChild(el("div", "", "cpu " + fmtPct(host.cpuPercent, 0)));
+      if (has(host.cpuPercent)) card.appendChild(meter(host.cpuPercent));
+      card.appendChild(el("div", "", "mem " + (has(host.ramUsedBytes)
+        ? fmtGiB(host.ramUsedBytes) + " of " + fmtGiB(host.ramTotalBytes) : DASH)));
+      if (has(host.ramUsedBytes) && host.ramTotalBytes > 0) card.appendChild(meter(host.ramUsedBytes / host.ramTotalBytes * 100));
+      var slots = el("div", "", "slots ");
+      if (has(host.gateSlotsTotal)) {
+        var boxes = el("span", "x-slots");
+        for (var i = 0; i < host.gateSlotsTotal; i++) boxes.appendChild(el("i", i < host.gateSlotsUsed ? "on" : ""));
+        boxes.title = (has(host.gateSlotsUsed) ? host.gateSlotsUsed : DASH) + " of " + host.gateSlotsTotal + " held";
+        slots.appendChild(boxes);
+      } else {
+        slots.appendChild(document.createTextNode(DASH));
+      }
+      card.appendChild(slots);
+      var waiting = s.buildQueue && s.buildQueue.filter(function (t) {
+        // A ticket that names no machine waits in this machine's queue.
+        return (t.machine ? t.machine === d.id : d.transport === "local") && has(t.waitedSecs);
+       }).length;
+      card.appendChild(el("div", "", "lanes " + (has(d.lanes) ? d.lanes : DASH) +
+        (has(d.laneSlotsTotal) ? " / " + d.laneSlotsTotal : "") + " \u00b7 queue " + (has(waiting) ? waiting : DASH)));
+      if (!compact) {
+        if (d.subtitle) card.appendChild(el("div", "muted", d.subtitle));
+        card.appendChild(el("div", "", "disk free " + fmtGiB(host.diskFreeBytes)));
+        (host.gpus || []).forEach(function (g) {
+          card.appendChild(el("div", "", g.name + " " + fmtPct(g.utilPercent, 0)));
+        });
+      }
+      return card;
+    });
+  }
+
+  // ---- stored choices ----
+
+  var memory = {};
+  var store = {
+    get: function (key, fallback) {
+      try {
+        var raw = window.localStorage.getItem(key);
+        if (raw !== null) return JSON.parse(raw);
+      } catch (e) { /* storage is blocked or holds a foreign value: the in-memory copy stands */ }
+      return key in memory ? memory[key] : fallback;
+    },
+    set: function (key, value) {
+      memory[key] = value;
+      try { window.localStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* kept in memory */ }
+    }
+  };
+
+  // ---- classic design ----
+
+  function spark(id, values) {
+    var line = $(id).querySelector("polyline");
+    var max = 0;
+    for (var i = 0; i < values.length; i++) if (values[i] > max) max = values[i];
+    var pts = [];
+    var n = values.length;
+    for (var j = 0; j < n; j++) {
+      var x = n === 1 ? 100 : (j / (n - 1)) * 100;
+      var y = max > 0 ? 34 - (values[j] / max) * 32 : 34;
+      pts.push(x.toFixed(2) + "," + y.toFixed(2));
+    }
+    line.setAttribute("points", pts.join(" "));
+  }
+
+  function pushRing(name, value) {
+    if (!has(value)) return;
+    var ring = rings[name];
+    // An unchanged value is not a new measurement, so it adds no point.
+    if (ring.length && ring[ring.length - 1] === value) return;
+    ring.push(value);
+    while (ring.length > ringSize) ring.shift();
+  }
+
+  // Runs on every frame, whichever design is shown.
+  function collectRings(s) {
+    var phase = (s.session || {}).state;
+    var speed = s.speed;
+    // Decode is sampled while a reply streams; prefill once, when the reply ends.
+    if (speed && phase === "generating") pushRing("decode", speed.decodeTps);
+    if (speed && phase === "idle" && lastPhase === "generating") pushRing("prefill", speed.prefillTps);
+    lastPhase = phase;
+  }
+
+  function clearRings() {
+    rings.decode = [];
+    rings.prefill = [];
+    lastPhase = null;
+  }
+
+  function clearContext() {
+    setText("ctx-pct", DASH);
+    setText("ctx-detail", DASH);
+    $("ctx-bar").style.width = "0%";
+    $("ctx-bar").className = "";
+  }
+
+  function renderChips(state, queued) {
+    var chips = document.querySelectorAll(".chip");
+    var live = state;
+    if (state === "idle" && queued > 0) live = "queued";
+    for (var i = 0; i < chips.length; i++) {
+      var c = chips[i];
+      var on = c.getAttribute("data-state") === live;
+      c.className = "chip" + (on ? " live" : "") + (on && live === "error" ? " error" : "");
+    }
+  }
+
+  function renderClassicState(s) {
+    var session = s.session || {};
+    var model = s.model || {};
+    var tokens = s.tokens;
+    var speed = s.speed;
+    var context = s.context;
+
+    setText("model-id", model.id);
+    setText("model-provider", model.provider);
+    setText("model-thinking", model.thinkingLevel);
+    setText("model-window", model.windowTokens === undefined ? DASH : fmtNum(model.windowTokens) + " tokens");
+
+    renderChips(session.state, session.queued || 0);
+    setText("turn", session.turn);
+    setText("queued", session.queued);
+    setText("last-event", fmtTime(session.lastEventMs));
+
+    setText("tok-total", tokens ? fmtNum(tokens.total) : DASH);
+    setText("tok-input", tokens ? fmtNum(tokens.input) : DASH);
+    setText("tok-output", tokens ? fmtNum(tokens.output) : DASH);
+    setText("tok-cache-read", tokens ? fmtNum(tokens.cacheRead) : DASH);
+    setText("tok-cache-write", tokens ? fmtNum(tokens.cacheWrite) : DASH);
+    var cost = tokens && tokens.cost ? (tokens.cost.nanoUsd / 1e9).toFixed(6) : DASH;
+    setText("tok-cost", cost);
+
+    setText("speed-decode", speed ? fmtRate(speed.decodeTps) : DASH);
+    setText("speed-window", speed && speed.windowMs !== undefined ? "over " + fmtMs(speed.windowMs) : "");
+    setText("speed-prefill", speed ? fmtRate(speed.prefillTps) : DASH);
+    setText("speed-ttft", speed ? fmtMs(speed.ttftMs) : DASH);
+
+    if (context && context.usedTokens !== undefined && context.limitTokens) {
+      var pct = (context.usedTokens / context.limitTokens) * 100;
+      setText("ctx-pct", pct.toFixed(1) + "%");
+      var bar = $("ctx-bar");
+      bar.style.width = Math.min(pct, 100).toFixed(1) + "%";
+      bar.className = pct >= 90 ? "bad" : pct >= 75 ? "warn" : "";
+      setText("ctx-detail", fmtNum(context.usedTokens) + " of " + fmtNum(context.limitTokens) + " tokens");
+    } else {
+      clearContext();
+    }
+    renderMachine(s.machine);
+    renderRosters(s);
+  }
+
+  function machineCard(title) {
+    var card = el("section", "card");
+    card.appendChild(el("h2", "", title));
+    return card;
+  }
+
+  function machineRow(label, value, valueCls) {
+    var row = el("div", "row");
+    row.appendChild(el("span", "muted", label));
+    row.appendChild(el("span", valueCls || "", value));
+    return row;
+  }
+
+  function ofPair(value, limit, fmt) {
+    if (!has(value)) return DASH;
+    return fmt(value) + (has(limit) ? " of " + fmt(limit) : "");
+  }
+
+  function pcie(gpu) {
+    var parts = [];
+    if (has(gpu.pcieGen)) parts.push("Gen" + gpu.pcieGen);
+    if (has(gpu.pcieWidth)) parts.push("x" + gpu.pcieWidth);
+    return parts.length ? parts.join(" ") : DASH;
+  }
+
+  function renderMachine(m) {
+    var box = $("machine");
+    box.textContent = "";
+    if (!m) return;
+
+    if (has(m.cpuPercent) || has(m.cpuCores) || has(m.cpuThreads)) {
+      var cpu = machineCard("CPU");
+      cpu.appendChild(el("div", "big", fmtPct(m.cpuPercent, 1)));
+      var counts = [];
+      if (has(m.cpuCores)) counts.push(m.cpuCores + " cores");
+      if (has(m.cpuThreads)) counts.push(m.cpuThreads + " threads");
+      if (counts.length) cpu.appendChild(el("div", "sub", counts.join(" \u00b7 ")));
+      box.appendChild(cpu);
+    }
+
+    if (has(m.ramUsedBytes) && has(m.ramTotalBytes)) {
+      var mem = machineCard("Memory");
+      mem.appendChild(el("div", "big", ofPair(m.ramUsedBytes, m.ramTotalBytes, fmtGiB)));
+      if (m.ramTotalBytes > 0) mem.appendChild(meter(m.ramUsedBytes / m.ramTotalBytes * 100));
+      box.appendChild(mem);
+    }
+
+    if (m.disks && m.disks.length) {
+      var disks = machineCard("Disks");
+      m.disks.forEach(function (d) {
+        disks.appendChild(machineRow(d.mount, "read " + fmtBytesPerSec(d.readBytesPerSec) +
+          " \u00b7 write " + fmtBytesPerSec(d.writeBytesPerSec)));
+      });
+      box.appendChild(disks);
+    }
+
+    (m.gpus || []).forEach(function (g) {
+      var gpu = machineCard("GPU");
+      gpu.appendChild(el("div", "big", g.name));
+      gpu.appendChild(machineRow("utilization", fmtPct(g.utilPercent, 0)));
+      gpu.appendChild(machineRow("VRAM", ofPair(g.memUsedBytes, g.memTotalBytes, fmtGiB)));
+      if (has(g.memUsedBytes) && has(g.memTotalBytes) && g.memTotalBytes > 0) {
+        gpu.appendChild(meter(g.memUsedBytes / g.memTotalBytes * 100));
+      }
+      gpu.appendChild(machineRow("temperature", has(g.tempC) ? g.tempC + " \u00b0C" : DASH));
+      gpu.appendChild(machineRow("power", ofPair(g.powerW, g.powerLimitW, fmtWatts)));
+      gpu.appendChild(machineRow("PCIe", pcie(g)));
+      box.appendChild(gpu);
+    });
+  }
+
+  function renderRosters(s) {
+    var box = $("rosters");
+    box.textContent = "";
+    if (!s) return;
+
+    if (nonEmpty(s.todos)) {
+      var todos = machineCard("Todos");
+      s.todos.forEach(function (p) {
+        if (p.phase) todos.appendChild(el("div", "sub", p.phase));
+        (p.items || []).forEach(function (it) {
+          var text = has(it.blocker) ? it.text + " \u2014 " + it.blocker : it.text;
+          todos.appendChild(machineRow(text, it.status, stateCls(it.status)));
+        });
+      });
+      box.appendChild(todos);
+    }
+
+    if (nonEmpty(s.subagents)) {
+      var kids = machineCard("Subagents");
+      s.subagents.forEach(function (c) {
+        var tail = [c.state];
+        if (has(c.model)) tail.push(c.model);
+        if (has(c.durationMs)) tail.push(fmtMs(c.durationMs));
+        kids.appendChild(machineRow(c.seat + " " + c.id, tail.join(" \u00b7 "), stateCls(c.state)));
+      });
+      box.appendChild(kids);
+    }
+  }
+
+  function renderClassicEmpty() {
+    ["model-id", "model-provider", "model-thinking", "model-window",
+     "turn", "queued", "last-event", "tok-total", "tok-input", "tok-output", "tok-cache-read",
+     "tok-cache-write", "tok-cost", "speed-decode", "speed-prefill", "speed-ttft"].forEach(function (id) {
+      setText(id, DASH);
+    });
+    setText("speed-window", "");
+    clearContext();
+    renderMachine(null);
+    renderRosters(null);
+    renderChips(null, 0);
+  }
+
+  DESIGNS.classic = {
+    label: "Classic",
+    mount: function (root) {
+      root.appendChild($("classic-page").content.cloneNode(true));
+    },
+    render: function (root, s) {
+      if (s) renderClassicState(s);
+      else renderClassicEmpty();
+      spark("spark-decode", rings.decode);
+      spark("spark-prefill", rings.prefill);
+    }
+  };
+
+  // ---- fleet table design ----
+
+  DESIGNS.fleet = (function () {
+    // [key, header, column width, sort value of a lane]
+    var COLS = [
+      ["lane", "lane", 22, function (l) { return laneName(l).toLowerCase(); }],
+      ["seat", "seat", 9, function (l) { return l.seat; }],
+      ["state", "state / activity", 17, function (l) { return laneStateWord(l) + " " + activityText(l); }],
+      ["model", "model", 13, function (l) { return l.model; }],
+      ["host", "host", 7, function (l) { return l.host || null; }],
+      ["age", "age", 7, function (l) {
+        return has(l.startedMs) ? (has(l.settledMs) ? l.settledMs : Date.now()) - l.startedMs : null;
+      }],
+      ["tokens", "tokens", 7, function (l) { return l.tokens; }],
+      ["cost", "cost", 6, function (l) { return l.costMicros; }],
+      ["cpu", "cpu", 5, function (l) { return l.cpu; }],
+      ["mem", "mem", 7, function (l) { return l.rss; }],
+      ["head", "head", 8, function (l) { return l.head; }]
+    ];
+    var FILTERS = ["all", "running", "waiting", "failed", "settled"];
+    var WAITS = { waitingChildren: 1, queuedBuildSlot: 1, waitingProvider: 1, waitingUser: 1 };
+    var sortKey = null;
+    var sortDir = 1;
+    var filter = "all";
+    var query = "";
+    var fold = false;
+    var selected = null;
+    var ui = null;
+
+    // Whether a running lane counts as waiting, by the rule of the daemon's tally (`LaneActivity::waits`): a lane that
+    // waits only on its own children does not, since they are counted themselves.
+    function waits(l) {
+      var a = l.activity;
+      if (!a || (a.kind === "working" && !a.job)) return Boolean(l.waitReason);
+      return a.kind === "working" || Boolean(WAITS[a.kind]);
+    }
+
+    function laneClass(l) {
+      if (l.state === "failed" || l.failed || l.state === "budget") return "failed";
+      if (!isRunning(l)) return "settled";
+      return waits(l) ? "waiting" : "running";
+    }
+
+    function matches(l) {
+      if (filter !== "all" && laneClass(l) !== filter) return false;
+      if (!query) return true;
+      return [laneName(l), l.id, l.seat, l.model || ""].join("\n").toLowerCase().indexOf(query) >= 0;
+    }
+
+    function byDefault(a, b) {
+      return (b.all.some(isRunning) - a.all.some(isRunning)) || ((b.lane.startedMs || 0) - (a.lane.startedMs || 0));
+    }
+
+    // Units move as blocks: a number column ranks a unit by its largest lane, a text column by its unit lane.
+    function sortUnits(list) {
+      list.sort(byDefault);
+      if (!sortKey) return;
+      var value = COLS.filter(function (c) { return c[0] === sortKey; })[0][3];
+      var keyed = list.map(function (u) {
+        var v = value(u.lane);
+        u.all.forEach(function (l) {
+          var x = value(l);
+          if (typeof x === "number" && !(v >= x)) v = x;
+        });
+        return { u: u, v: v };
+      });
+      keyed.sort(function (a, b) {
+        if (!has(a.v) || !has(b.v)) return has(b.v) - has(a.v);
+        return a.v < b.v ? -sortDir : a.v > b.v ? sortDir : 0;
+      });
+      keyed.forEach(function (k, i) { list[i] = k.u; });
+    }
+
+    function td(cls, kids) {
+      var n = el("td", cls);
+      for (var i = 0; i < kids.length; i++) n.appendChild(kids[i]);
+      return n;
+    }
+
+    // The narrow layout hides the last three columns; a wider span would add empty ones.
+    function visibleCols() {
+      return window.matchMedia("(max-width: 1299px)").matches ? COLS.length - 3 : COLS.length;
+    }
+
+    function laneRows(body, l, depth) {
+      var row = el("tr", (depth ? "" : "ft-unit") + (l.id === selected ? " ft-sel" : ""));
+      row.setAttribute("data-lane", l.id);
+      row.tabIndex = 0;
+      var name = td("", [nameCell(l)]);
+      name.style.paddingLeft = 6 + Math.min(depth, 8) * 14 + "px";
+      name.title = l.id;
+      var activity = activityText(l);
+      var state = td("", [stateCell(l), document.createTextNode(" " + activity)]);
+      state.title = activity;
+      [name, td("", [cell(l.seat, l.seat)]), state, td("", [modelCell(l)]), td("", [hostCell(l)]),
+        td("", [timeCell(l)]), td("", [tokensCell(l)]), td("", [costCell(l)]), td("ft-cpu", [cpuCell(l)]),
+        td("ft-mem", [memCell(l)]), td("ft-head", [headCell(l)])].forEach(function (n) { row.appendChild(n); });
+      var line = el("tr", "ft-line");
+      line.setAttribute("data-row", l.id);
+      var text = td("", [lineCell(l)]);
+      text.colSpan = visibleCols();
+      text.style.paddingLeft = name.style.paddingLeft;
+      line.appendChild(text);
+      body.appendChild(row);
+      body.appendChild(line);
+    }
+
+    function kv(label, value) {
+      var box = el("div", "ft-kv");
+      box.appendChild(el("b", "", label));
+      var v = el("div");
+      if (typeof value === "object" && value) v.appendChild(value);
+      else v.textContent = has(value) && value !== "" ? value : DASH;
+      box.appendChild(v);
+      return box;
+    }
+
+    function renderStrips(s, list) {
+      var session = (s && s.session) || {};
+      var context = s && s.context;
+      var tokens = s && s.tokens;
+      var fleet = s && s.fleet;
+      put(ui.root, [
+        kv("session", session.name || session.id),
+        kv("model", s && s.model && s.model.id),
+        kv("context", context && has(context.usedTokens) && context.limitTokens
+          ? fmtPct(context.usedTokens / context.limitTokens * 100, 1) : null),
+        kv("tokens", tokens && has(tokens.total) ? fmtTokens(tokens.total) : null),
+        kv("cost", tokens && tokens.cost ? fmtUsd(tokens.cost.nanoUsd / 1000) : null),
+        kv("state", session.state)
+      ]);
+      var phases = {};
+      var running = 0;
+      list.forEach(function (u) {
+        var p = unitPhase(u, s);
+        phases[p] = (phases[p] || 0) + 1;
+        running += u.all.filter(isRunning).length;
+      });
+      var machines = el("div", "ft-machines");
+      var cards = machineCards(s, true);
+      put(machines, cards.length ? cards : [none()]);
+      var queue = s && s.buildQueue && s.buildQueue.filter(function (t) { return has(t.waitedSecs); }).length;
+      put(ui.fleet, [
+        kv("running", s && s.lanes ? String(running) : null),
+        kv("units", PHASES.filter(function (p) { return phases[p]; })
+          .map(function (p) { return phases[p] + " " + p; }).join(" \u00b7 ")),
+        kv("landings 24 h", landingBars(fleet, 24)),
+        kv("gate p50", fleet && has(fleet.gateP50Secs) ? fmtSecs(fleet.gateP50Secs) : null),
+        kv("ready", fleet && fleet.readyHeads ? String(fleet.readyHeads.length) : null),
+        kv("queued", has(queue) ? String(queue) : null),
+        machines,
+        kv("next schedule", scheduleList(fleet, 1))
+      ]);
+    }
+
+    function block(title, node) { return [el("h4", "", title), node]; }
+
+    function renderDrawer(s, lanes) {
+      var lane = lanes.filter(function (l) { return l.id === selected; })[0];
+      var drawer = ui.drawer;
+      drawer.hidden = !lane;
+      if (!lane) { drawer.textContent = ""; drawer.removeAttribute("data-detail"); return; }
+      var same = drawer.getAttribute("data-detail") === lane.id;
+      var top = same ? drawer.scrollTop : 0;
+      var oldLive = same && drawer.querySelector(".ft-live");
+      var liveTop = oldLive && oldLive.scrollHeight - oldLive.scrollTop - oldLive.clientHeight > 4 ? oldLive.scrollTop : null;
+      var oldReport = same && drawer.querySelector(".ft-report");
+      var reportTop = oldReport ? oldReport.scrollTop : 0;
+      var focused = drawer.contains(document.activeElement) && document.activeElement.getAttribute("data-pick");
+      var focusClose = drawer.contains(document.activeElement) && document.activeElement.hasAttribute("data-close");
+      drawer.setAttribute("data-detail", lane.id);
+
+      var close = el("button", "", "Close");
+      close.type = "button";
+      close.setAttribute("data-close", "");
+      var dl = el("dl");
+      function field(name, node) {
+        dl.appendChild(el("dt", "", name));
+        var dd = el("dd");
+        dd.appendChild(node);
+        dl.appendChild(dd);
+      }
+      field("id", cell(lane.id));
+      field("label", cell(lane.label));
+      field("name", nameCell(lane));
+      field("playbook", cell(lane.playbook));
+      field("parent", cell(lane.parent));
+      field("depth", cell(lane.depth));
+      field("seat", cell(lane.seat));
+      field("tier", cell(lane.tier));
+      field("model", modelCell(lane));
+      field("state", stateCell(lane));
+      field("action", cell(lane.action));
+      field("activity", cell(lane.activity ? activityText(lane) : null));
+      field("host", hostCell(lane));
+      field("project", cell(lane.project));
+      field("branch", cell(lane.branch));
+      field("head", cell(lane.head));
+      field("age", timeCell(lane));
+      field("started", agoCell(lane.startedMs));
+      field("settled", agoCell(lane.settledMs));
+      field("cost", costCell(lane));
+      field("tokens", tokensCell(lane));
+      field("input", cell(has(lane.inputTokens) ? fmtNum(lane.inputTokens) : null));
+      field("output", cell(has(lane.outputTokens) ? fmtNum(lane.outputTokens) : null));
+      field("cached", cell(has(lane.cachedTokens) ? fmtNum(lane.cachedTokens) : null));
+      field("output/s", cell(lane.outputPerSec));
+      field("cpu", cpuCell(lane));
+      field("mem", memCell(lane));
+      field("last tool", cell(toolText(lane.lastTool)));
+      field("request", cell(lane.request ? "waiting " + fmtMs(lane.request.waitingMs) + " \u00b7 out " +
+        fmtNum(lane.request.bytesOut) + " B \u00b7 in " + fmtNum(lane.request.bytesIn) + " B" : null));
+      field("failed", cell(lane.failed ? "yes" : "no"));
+      field("error", cell(lane.error, "", "st-bad"));
+
+      var live = el("pre", "ft-live", lane.streaming ? lane.streaming.slice(-4000) : lane.liveReplyTail || DASH);
+      var report = el("pre", "ft-report", lane.report || DASH);
+      var kids = el("div");
+      var children = lanes.filter(function (l) { return l.parent === lane.id && l !== lane; });
+      put(kids, children.length ? children.map(function (l) {
+        var b = el("button", "ft-kid", laneName(l) + " \u00b7 " + l.seat + " \u00b7 " + laneStateWord(l));
+        b.type = "button";
+        b.setAttribute("data-pick", l.id);
+        return b;
+      }) : [none()]);
+      put(drawer, [close, el("h3", "", laneName(lane))].concat([dl], block("live output", live),
+        block("report", report), block("children", kids)));
+      drawer.scrollTop = top;
+      live.scrollTop = liveTop === null ? live.scrollHeight : liveTop;
+      report.scrollTop = reportTop;
+      if (focusClose) close.focus({ preventScroll: true });
+      else if (focused) {
+        Array.prototype.forEach.call(kids.children, function (b) {
+          if (b.getAttribute("data-pick") === focused) b.focus({ preventScroll: true });
+        });
+      }
+    }
+
+    function render(root, s) {
+      var lanes = (s && s.lanes) || [];
+      var list = units(s);
+      renderStrips(s, list);
+
+      var counts = { all: lanes.length, running: 0, waiting: 0, failed: 0, settled: 0 };
+      lanes.forEach(function (l) { counts[laneClass(l)]++; });
+      ui.filters.forEach(function (b) {
+        var f = b.getAttribute("data-filter");
+        b.textContent = f + " " + counts[f];
+        b.setAttribute("aria-pressed", String(f === filter));
+      });
+      ui.heads.forEach(function (th) {
+        if (th.getAttribute("data-sort") === sortKey) th.setAttribute("aria-sort", sortDir > 0 ? "ascending" : "descending");
+        else th.removeAttribute("aria-sort");
+      });
+
+      sortUnits(list);
+      var active = document.activeElement;
+      var focused = active && ui.table.contains(active) && active.getAttribute("data-lane");
+      var bodies = document.createDocumentFragment();
+      var narrowed = filter !== "all" || query;
+      list.forEach(function (u) {
+        var kids = fold ? [] : u.kids.filter(function (k) { return matches(k.lane); });
+        // The unit lane stays as the heading of a matching child.
+        if (narrowed && !kids.length && !matches(u.lane)) return;
+        var body = el("tbody", "unit");
+        laneRows(body, u.lane, 0);
+        kids.forEach(function (k) { laneRows(body, k.lane, k.depth); });
+        bodies.appendChild(body);
+      });
+      if (!bodies.firstChild) {
+        var empty = el("tbody", "ft-empty");
+        var tr = el("tr");
+        var only = el("td", "", lanes.length ? "no lane matches" : DASH);
+        only.colSpan = visibleCols();
+        tr.appendChild(only);
+        empty.appendChild(tr);
+        bodies.appendChild(empty);
+      }
+      while (ui.table.tBodies.length) ui.table.removeChild(ui.table.tBodies[0]);
+      ui.table.appendChild(bodies);
+      if (focused) {
+        var rows = ui.table.querySelectorAll("tr[data-lane]");
+        for (var i = 0; i < rows.length; i++) {
+          if (rows[i].getAttribute("data-lane") === focused) { rows[i].focus({ preventScroll: true }); break; }
+        }
+      }
+      renderDrawer(s, lanes);
+    }
+
+    function select(id) {
+      selected = id;
+      followLane();
+      requestRender();
+    }
+
+    function onClick(ev) {
+      var t = ev.target.closest("[data-sort],[data-filter],[data-pick],[data-close],tr[data-lane],tr[data-row]");
+      if (!t) return;
+      if (t.hasAttribute("data-sort")) {
+        var key = t.getAttribute("data-sort");
+        sortDir = key === sortKey ? -sortDir : 1;
+        sortKey = key;
+        requestRender();
+      } else if (t.hasAttribute("data-filter")) {
+        filter = t.getAttribute("data-filter");
+        requestRender();
+      } else if (t.hasAttribute("data-close")) {
+        select(null);
+      } else {
+        select(t.getAttribute("data-pick") || t.getAttribute("data-lane") || t.getAttribute("data-row"));
+      }
+    }
+
+    function mount(root) {
+      var strip = el("section", "card ft-strip");
+      var fleet = el("section", "card ft-strip");
+      var tools = el("div", "ft-tools");
+      var filters = FILTERS.map(function (f) {
+        var b = el("button", "", f);
+        b.type = "button";
+        b.setAttribute("data-filter", f);
+        tools.appendChild(b);
+        return b;
+      });
+      var foldLabel = el("label");
+      var foldBox = el("input");
+      foldBox.type = "checkbox";
+      foldBox.checked = fold;
+      foldBox.addEventListener("change", function () { fold = foldBox.checked; requestRender(); });
+      foldLabel.appendChild(foldBox);
+      foldLabel.appendChild(document.createTextNode(" fold children"));
+      tools.appendChild(foldLabel);
+      var search = el("input");
+      search.type = "search";
+      search.placeholder = "name, id, seat, model";
+      search.setAttribute("aria-label", "Filter lanes");
+      search.value = query;
+      search.addEventListener("input", function () { query = search.value.toLowerCase(); requestRender(); });
+      tools.appendChild(search);
+
+      var table = el("table");
+      var group = el("colgroup");
+      var head = el("tr");
+      var heads = COLS.map(function (c) {
+        var col = el("col", "ft-" + c[0]);
+        col.style.width = c[2] + "%";
+        group.appendChild(col);
+        var th = el("th", "ft-" + c[0]);
+        th.setAttribute("data-sort", c[0]);
+        var b = el("button", "", c[1]);
+        b.type = "button";
+        th.appendChild(b);
+        head.appendChild(th);
+        return th;
+      });
+      var thead = el("thead");
+      thead.appendChild(head);
+      put(table, [group, thead]);
+      var drawer = el("aside", "card");
+      drawer.setAttribute("aria-label", "Selected lane");
+      drawer.hidden = true;
+      var main = el("div", "ft-main");
+      put(main, [table, drawer]);
+      put(root, [strip, fleet, tools, main]);
+      ui = { root: strip, fleet: fleet, filters: filters, heads: heads, table: table, drawer: drawer };
+      root.addEventListener("click", onClick);
+      root.addEventListener("keydown", function (ev) {
+        if ((ev.key === "Enter" || ev.key === " ") && ev.target.matches("tr[data-lane]")) {
+          ev.preventDefault();
+          select(ev.target.getAttribute("data-lane"));
+        }
+      });
+    }
+
+    return {
+      label: "Fleet table", mount: mount, render: render,
+      unmount: function () { ui = null; },
+      openLane: function () { return selected; }
+    };
+  })();
+
+  // ---- render scheduler ----
+
+  var current = null;
+  var pending = null;
+  var pointerDown = false;
+  var held = false;
+
+  function banner(text, bad) {
+    var b = $("banner");
+    b.textContent = text;
+    b.className = "show" + (bad ? " bad" : "");
+  }
+
+  function clearBanner() {
+    $("banner").className = "";
+    $("banner").textContent = "";
+  }
+
+  function renderNow() {
+    try {
+      DESIGNS[current.id].render(current.root, lastDoc);
+    } catch (e) {
+      banner("Design " + current.id + " failed: " + e.message, true);
+    }
+  }
+
+  function run() {
+    pending = null;
+    if (pointerDown) held = true;
+    else renderNow();
+  }
+
+  function requestRender() {
+    if (pending) return;
+    // A hidden tab gets no animation frame, so it renders from a timer.
+    pending = document.hidden ? { timer: setTimeout(run, 0) } : { frame: requestAnimationFrame(run) };
+  }
+
+  document.addEventListener("visibilitychange", function () {
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    cancelAnimationFrame(pending.frame);
+    pending = null;
+    requestRender();
+  });
+
+  function release() {
+    pointerDown = false;
+    if (!held) return;
+    held = false;
+    // After this event turn, so the click the release makes lands on the nodes it was aimed at.
+    setTimeout(requestRender, 0);
+  }
+
+  document.addEventListener("pointerdown", function (ev) {
+    // A select popup can swallow the pointerup, so it never holds a render.
+    if (ev.button === 0 && ev.target.tagName !== "SELECT") pointerDown = true;
+  }, true);
+  document.addEventListener("pointerup", release, true);
+  document.addEventListener("pointercancel", release, true);
+  document.addEventListener("contextmenu", release, true);
+  document.addEventListener("pointermove", function (ev) { if (pointerDown && ev.buttons === 0) release(); }, true);
+  window.addEventListener("blur", release);
+
+  // ---- design switch ----
+
+  function show(id) {
+    if (current && DESIGNS[current.id].unmount) DESIGNS[current.id].unmount(current.root);
+    var root = el("div", "d-" + id);
+    put($("view"), [root]);
+    current = { id: id, root: root };
+    document.body.dataset.design = id;
+    followLane();
+    try {
+      DESIGNS[id].mount(root);
+    } catch (e) {
+      banner("Design " + id + " failed: " + e.message, true);
+      return;
+    }
+    renderNow();
+  }
+
+  function settingsOpen(open) {
+    $("settings-panel").hidden = !open;
+    $("settings-button").setAttribute("aria-expanded", String(open));
+  }
+
+  function startSettings() {
+    var select = $("design");
+    var order = ["fleet", "tabs", "board", "classic"];
+    order.forEach(function (id) {
+      if (!DESIGNS[id]) return;
+      var o = el("option", "", DESIGNS[id].label);
+      o.value = id;
+      select.appendChild(o);
+    });
+    var stored = store.get("panelDesign", "fleet");
+    select.value = order.indexOf(stored) >= 0 && DESIGNS[stored] ? stored : "fleet";
+    select.addEventListener("change", function () {
+      store.set("panelDesign", select.value);
+      show(select.value);
+    });
+    $("settings-button").addEventListener("click", function () { settingsOpen($("settings-panel").hidden); });
+    document.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape" && !$("settings-panel").hidden) {
+        settingsOpen(false);
+        $("settings-button").focus();
+      }
+    });
+    document.addEventListener("click", function (ev) {
+      if (!$("settings").contains(ev.target)) settingsOpen(false);
+    });
+    show(select.value);
+  }
+
+  // ---- connection ----
+
+  function drawHeader(s) {
+    var harness = s && s.harness;
+    var id = s && s.session && s.session.id;
+    setText("harness", harness ? harness.name + " " + harness.version + " · " + harness.protocol : "harness " + DASH);
+    setText("session", id ? "session " + id : "session " + DASH);
+  }
+
+  function takeState(s) {
+    lastDoc = s;
+    collectRings(s);
+    drawHeader(s);
+    requestRender();
+  }
+
+  function renderDisconnected() {
+    lastDoc = null;
+    clearRings();
+    drawHeader(null);
+    requestRender();
+  }
+
+  function loadSnapshot() {
+    fetch(BASE + "/panel.json", { cache: "no-store" })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (s) {
+        if (!s) return;
+        if (s.schema !== SCHEMA) refuse(s.schema);
+        else takeState(s);
+      })
+      .catch(function () {});
+  }
+
+  // Ends the stream for good: only a reload opens another.
+  function endStream() {
+    if (es) es.close();
+    es = null;
+  }
+
+  function refuse(schema) {
+    endStream();
+    renderDisconnected();
+    banner("Refused feed. It speaks " + (schema || "no schema") + ", and this page reads " + SCHEMA + ".", true);
+  }
+
+  function handle(msg) {
+    if (msg.type === "hello") {
+      if (msg.schema !== SCHEMA) { refuse(msg.schema); return; }
+      ringSize = msg.historyPoints || ringSize;
+      clearBanner();
+    } else if (msg.type === "state") {
+      if (msg.schema !== SCHEMA) { refuse(msg.schema); return; }
+      clearBanner();
+      takeState(msg);
+    } else if (msg.type === "bye") {
+      endStream();
+      renderDisconnected();
+      banner("Stream ended: " + msg.reason, true);
+    }
+  }
+
+  // The lane whose live text the design on show draws, or null.
+  function openLane() {
+    var design = current && DESIGNS[current.id];
+    return design && design.openLane ? design.openLane() : null;
+  }
+
+  // The feed carries a lane's live text only while a stream names the lane, so a change of the open
+  // lane swaps the stream. A stream that ended for good stays ended, and a due retry reads the lane itself.
+  function followLane() {
+    if (!es || retry || openLane() === streamLane) return;
+    es.close();
+    // The feed was not lost, so the first open of the new stream keeps the history rings.
+    opened = false;
+    connect();
+  }
+
+  function connect() {
+    retry = null;
+    streamLane = openLane();
+    var query = streamLane === null ? "" : "?lane=" + encodeURIComponent(streamLane);
+    try { es = new EventSource(BASE + "/panel/events" + query); } catch (e) { banner("Cannot read feed " + (BASE || "this server"), true); renderDisconnected(); return; }
+    es.onopen = function () {
+      if (opened) {
+        clearRings();
+        loadSnapshot();
+      }
+      opened = true;
+    };
+    es.addEventListener("theme", function (ev) {
+      var style = $("theme") || document.head.appendChild(el("style"));
+      style.id = "theme";
+      style.textContent = ev.data;
+    });
+    es.onmessage = function (ev) {
+      var msg;
+      try { msg = JSON.parse(ev.data); } catch (e) { return; }
+      handle(msg);
+    };
+    es.onerror = function () {
+      if (es.readyState === EventSource.CLOSED) {
+        // The server answers 503 while no daemon feeds it, and EventSource does not retry a failed
+        // response, so the page retries after a second.
+        banner("Disconnected. Reconnecting…", true);
+        renderDisconnected();
+        retry = setTimeout(connect, 1000);
+        return;
+      }
+      banner("Disconnected. Reconnecting…", true);
+      renderDisconnected();
+    };
+  }
+
+  var tabBodies = {};
+
+  function tCard(title, kids) {
+    var card = el("section", "t-card");
+    put(card, [el("h3", "", title)].concat(kids));
+    return card;
+  }
+
+  function tTable(headers, rows) {
+    var table = el("table", "t-table");
+    var head = el("tr");
+    headers.forEach(function (h) { head.appendChild(el("th", "", h)); });
+    var thead = el("thead");
+    thead.appendChild(head);
+    table.appendChild(thead);
+    var body = el("tbody");
+    rows.forEach(function (row) {
+      var tr = el("tr");
+      row.forEach(function (cell) {
+        var td = el("td");
+        if (cell === undefined || cell === null || cell === "") td.textContent = DASH;
+        else if (cell.nodeType) td.appendChild(cell);
+        else td.textContent = String(cell);
+        tr.appendChild(td);
+      });
+      body.appendChild(tr);
+    });
+    table.appendChild(body);
+    return table;
+  }
+
+  function tKv(pairs) {
+    var box = el("div", "t-kv");
+    pairs.forEach(function (pair) {
+      var value = pair[1];
+      box.appendChild(el("span", "k", pair[0]));
+      if (value && value.nodeType) box.appendChild(value);
+      else box.appendChild(el("span", "", value === undefined || value === null || value === "" ? DASH : String(value)));
+    });
+    return box;
+  }
+
+  function tNone() {
+    return el("p", "t-muted", "not in this feed");
+  }
+
+  (function () {
+    var GROUPS = [
+      [["agents", "Agents"], ["inbox", "Inbox"], ["units", "Units"], ["todos", "Todos"]],
+      [["devices", "Devices"], ["usage", "Usage"]],
+      [["models", "Models"], ["sessions", "Sessions"], ["extensions", "Extensions"], ["settings", "Settings"], ["proxy", "Proxy"], ["irc", "IRC"]],
+      [["rules", "Rules"], ["hooks", "Hooks"], ["gates", "Gates"], ["queue", "Queue"], ["providers", "Providers"]]
+    ];
+    var IDS = [];
+    GROUPS.forEach(function (group) { group.forEach(function (t) { IDS.push(t[0]); }); });
+    var PHASES = [["running", "Running"], ["review", "Review"], ["landing", "Landing"], ["ready", "READY"], ["failed", "Failed"], ["settled", "Settled"]];
+    var PIPE = [["ready", "READY"], ["running", "Running"], ["review", "Review"], ["failed", "Failed"], ["landing", "Landing"]];
+
+    var tab = "agents";
+    var picked = null;
+    var shell = null, pipe = null, body = null, buttons = {}, counts = {};
+    var onKey = null, onHash = null;
+
+    function has(v) { return v !== undefined && v !== null; }
+    function dash() { return el("p", "t-muted", DASH); }
+    function list(v) { return v || []; }
+    function secs(v) { return has(v) ? fmtDur(v * 1000) : null; }
+    function ago(ms) { return has(ms) ? agoCell(ms) : null; }
+
+    function hashTab() {
+      var id = window.location.hash.slice(1);
+      return IDS.indexOf(id) < 0 ? null : id;
+    }
+
+    function openTab(id) {
+      tab = id;
+      store.set("panelTab", id);
+      if (window.location.hash !== "#" + id) history.replaceState(null, "", "#" + id);
+    }
+
+    function setTab(id) {
+      openTab(id);
+      requestRender();
+    }
+
+    function field(label, node) {
+      var f = el("span", "field");
+      f.appendChild(el("span", "k", label));
+      f.appendChild(node);
+      return f;
+    }
+
+    function laneBlock(l, cls, depth) {
+      var box = el("div", cls);
+      box.setAttribute("data-lane", l.id);
+      var fields = el("div", "fields");
+      put(fields, [
+        depth > 1 ? el("span", "t-muted", "\u21b3 depth " + depth) : null,
+        el("strong"), stateCell(l),
+        field("activity", el("span", "", activityText(l) || DASH)),
+        field("seat", el("span", "", l.seat || DASH)),
+        field("model", modelCell(l)),
+        field("host", hostCell(l)),
+        field("time", timeCell(l)),
+        field("tokens", tokensCell(l)),
+        field("cost", costCell(l)),
+        field("cpu", cpuCell(l)),
+        field("mem", memCell(l))
+      ]);
+      fields.querySelector("strong").appendChild(nameCell(l));
+      var last = el("div", "last");
+      last.appendChild(lineCell(l));
+      fields.appendChild(last);
+      box.appendChild(fields);
+      return box;
+    }
+
+    tabBodies.agents = function (body, s) {
+      var all = units(s);
+      var out = [];
+      PHASES.forEach(function (phase) {
+        var here = all.filter(function (u) { return unitPhase(u, s) === phase[0]; });
+        if (!here.length) return;
+        out.push(el("h2", "phase", phase[1] + " (" + here.length + ")"));
+        here.forEach(function (u) {
+          var band = el("section", "t-card band");
+          band.appendChild(laneBlock(u.lane, "lead", 0));
+          if (u.kids.length) {
+            var kids = el("div", "kids");
+            u.kids.forEach(function (k) { kids.appendChild(laneBlock(k.lane, "kid", k.depth)); });
+            band.appendChild(kids);
+          }
+          out.push(band);
+        });
+      });
+      put(body, out.length ? out : [dash()]);
+    };
+
+    function pickRow(key, title, sub, urgent) {
+      var row = el("button", "item");
+      row.type = "button";
+      row.setAttribute("data-pick", key);
+      if (key === picked) row.setAttribute("aria-current", "true");
+      row.appendChild(el("span", urgent ? "urgent" : "", (urgent ? "! " : "") + title));
+      var line = el("span", "sub");
+      sub.forEach(function (part, i) {
+        if (i) line.appendChild(document.createTextNode(" \u00b7 "));
+        line.appendChild(part && part.nodeType ? part : document.createTextNode(part || DASH));
+      });
+      row.appendChild(line);
+      return row;
+    }
+
+    // The words of a unit report that say something went wrong.
+    var BAD_WORDS = ["FAILED", "OUT OF BUDGET", "BLOCKED", "FAIL", "FINDINGS", "INCORRECT", "stopped"];
+
+    function badCls(word) { return BAD_WORDS.indexOf(word) < 0 ? "" : "urgent"; }
+
+    // A unit report in the order and words of `UnitReport::story` (crates/frank-panel-wire): the outcome line, the
+    // missing parts, then a section for each part there is, with the lane's own report last.
+    function unitStory(unit, report) {
+      var kinds = [["review", list(unit.reviews)], ["verifier", list(unit.verifiers)]];
+      var results = [["gate", unit.gate], ["landing", unit.landing]].filter(function (r) { return r[1]; });
+      var hasReport = !!(report && report.trim());
+      var line = el("div", "text");
+      var sections = [];
+
+      function say(name, words, after) {
+        line.append((line.firstChild ? " \u00b7 " : "") + name);
+        words.forEach(function (word, i) {
+          if (i) line.append(", ");
+          line.append(el("span", badCls(word), word));
+        });
+        line.append(after);
+      }
+      function section(cls, heading, text) {
+        sections.push(el("h4", "part " + cls, heading));
+        text = (text || "").trim();
+        if (text) sections.push(el("div", "text", text));
+      }
+      function verdictWord(v) { return v.word || "no verdict"; }
+
+      if (unit.outcome) say("", [unit.outcome], unit.head ? " " + unit.head.slice(0, 9) : "");
+      kinds.forEach(function (k) { if (k[1].length) say(k[0] + " ", k[1].map(verdictWord), ""); });
+      results.forEach(function (r) { say(r[0] + " ", [r[1].word], ""); });
+
+      var missing = [
+        hasReport ? null : "report",
+        kinds[0][1].length ? null : "review",
+        kinds[1][1].length ? null : "verifier verdict",
+        unit.gate ? null : "gate result"
+      ].filter(Boolean);
+
+      if (has(unit.failure)) section("urgent", "FAILURE", unit.failure);
+      kinds.forEach(function (k) {
+        k[1].forEach(function (v) {
+          var word = verdictWord(v);
+          section(badCls(word), k[0].toUpperCase() + " " + word + " \u00b7 " + v.lane +
+            (v.head ? " \u00b7 on " + v.head.slice(0, 9) : ""), v.text);
+        });
+      });
+      results.forEach(function (r) { section(badCls(r[1].word), r[0].toUpperCase() + " " + r[1].word, r[1].text); });
+      if (hasReport) section("", "REPORT", report);
+
+      return [
+        line.firstChild ? line : null,
+        missing.length ? el("p", "t-muted", "missing: " + missing.join(", ")) : null
+      ].concat(sections);
+    }
+
+    function inboxReader(item) {
+      var options = list(item.options).map(function (label, i) {
+        var note = item.optionNotes && item.optionNotes[i];
+        return el("li", "", label + (note ? " \u2014 " + note : "") + (label === item.defaultOption ? " (default)" : ""));
+      });
+      var ol = null;
+      if (options.length) {
+        ol = el("ol");
+        put(ol, options);
+      }
+      return [
+        el("strong", "", item.title),
+        tKv([
+          ["kind", item.kind],
+          ["state", item.state],
+          ["from", item.fromLabel || item.fromId || item.fromKind],
+          ["project", item.project],
+          ["posted", item.createdMs ? agoCell(item.createdMs) : null],
+          ["decide by", item.state === "open" || !item.state ? inCell(item.decideByMs) : fmtTime(item.decideByMs)],
+          ["replies", item.replies],
+          ["answer", item.answer],
+          ["answered", ago(item.answeredAtMs)]
+        ])
+      ].concat(item.unit ? unitStory(item.unit, item.body) : [el("div", "text", item.body || DASH)], [ol]);
+    }
+
+    tabBodies.inbox = function (body, s) {
+      var inbox = s.inbox || {};
+      var mail = s.mail ? list(s.mail.items) : [];
+      var entries = {};
+      var folders = [];
+
+      // Each section is { items, prefix, idKey, row, read }; a folder lists its sections' items in order.
+      function folder(title, sections) {
+        var count = sections.reduce(function (n, section) { return n + section.items.length; }, 0);
+        if (!count) return;
+        folders.push(el("h3", "", title + " (" + count + ")"));
+        sections.forEach(function (section) {
+          section.items.forEach(function (item) {
+            var key = section.prefix + item[section.idKey];
+            entries[key] = { item: item, read: section.read };
+            folders.push(section.row(key, item));
+          });
+        });
+      }
+      function inboxRow(key, i) {
+        return pickRow(key, i.title, [i.fromLabel || i.fromId || i.fromKind, i.kind, i.createdMs ? agoCell(i.createdMs) : null], i.urgent);
+      }
+
+      var openItems = list(inbox.items);
+      folder("Open", [{ items: openItems.filter(function (i) { return i.person; }), prefix: "i:", idKey: "id", row: inboxRow, read: inboxReader }]);
+      folder("Settled", [{ items: list(inbox.settled), prefix: "s:", idKey: "id", row: inboxRow, read: inboxReader }]);
+      folder("Replies", [{ items: list(inbox.replies), prefix: "r:", idKey: "entryId", row: function (key, r) {
+        return pickRow(key, r.text.split("\n")[0], [agoCell(r.timeMs)]);
+      }, read: function (r) {
+        return [tKv([["sent", agoCell(r.timeMs)]]), el("div", "text", r.text)];
+      } }]);
+      folder("Mail", [
+        { items: openItems.filter(function (i) { return !i.person; }), prefix: "i:", idKey: "id", row: inboxRow, read: inboxReader },
+        { items: mail, prefix: "m:", idKey: "id", row: function (key, m) {
+          return pickRow(key, m.text.split("\n")[0], [m.fromLabel || m.from, agoCell(m.timeMs)]);
+        }, read: function (m) {
+          return [tKv([["from", m.fromLabel || m.from], ["sent", agoCell(m.timeMs)]]), el("div", "text", m.text)];
+        } }
+      ]);
+
+      if (!folders.length) {
+        put(body, [tCard("Inbox", [dash()])]);
+        return;
+      }
+      var entry = picked !== null && entries[picked];
+      var left = el("section", "t-card scroll");
+      left.setAttribute("data-scroll", "inbox-list");
+      put(left, folders);
+      var right = el("section", "t-card scroll");
+      right.setAttribute("data-scroll", "inbox-read:" + picked);
+      put(right, entry ? entry.read(entry.item) : [el("p", "t-muted", "select an item to read it")]);
+      var split = el("div", "split");
+      put(split, [left, right]);
+      put(body, [split]);
+    };
+
+    tabBodies.units = function (body, s) {
+      var rows = list(s.units).map(function (u) {
+        return [u.title, u.state, u.id, u.parent, u.claimant, u.stage, u.attempts, u.lastVerdict, u.blockedReason];
+      });
+      put(body, [
+        tCard("Units", [rows.length ? tTable(["Title", "State", "Id", "Parent", "Claimant", "Stage", "Attempts", "Last verdict", "Blocked"], rows) : dash()]),
+        tCard("READY heads", [s.fleet ? readyList(s.fleet) : dash()])
+      ]);
+    };
+
+    tabBodies.todos = function (body, s) {
+      if (!s.todos || !s.todos.length) {
+        put(body, [tCard("Todos", [tNone()])]);
+        return;
+      }
+      var grid = el("div", "t-grid");
+      put(grid, s.todos.map(function (p) {
+        var items = list(p.items);
+        var done = items.filter(function (i) { return i.status === "completed"; }).length;
+        return tCard((p.phase || DASH) + " " + done + "/" + items.length, [
+          tTable(["Item", "Status", "Blocker"], items.map(function (i) {
+            return [i.text, String(i.status).replace("_", " "), i.blocker];
+          }))
+        ]);
+      }));
+      put(body, [grid]);
+    };
+
+    tabBodies.devices = function (body, s) {
+      var machines = el("div", "t-grid");
+      put(machines, s.devices && s.devices.length ? machineCards(s, false) : [tNone()]);
+      var slots = list(s.buildQueue).map(function (t) {
+        return [t.holder, t.command, t.machine, secs(t.waitedSecs), secs(t.heldSecs)];
+      });
+      put(body, [
+        machines,
+        tCard("Build slots", [slots.length ? tTable(["Holder", "Command", "Machine", "Waited", "Held"], slots) : dash()])
+      ]);
+    };
+
+    tabBodies.gates = function (body, s) {
+      var fleet = s.fleet;
+      var steps = fleet ? list(fleet.gateSteps) : [];
+      var receipts = list(s.gateReceipts).map(function (r) {
+        return [r.unit, r.host, r.verdict, agoCell(r.atMs), r.summary];
+      });
+      var lands = list(s.landHeads).map(function (h) {
+        return [h.unit, h.lane, h.unitLane, h.sha ? h.sha.slice(0, 8) : null, h.status];
+      });
+      var grid = el("div", "t-grid");
+      put(grid, [
+        tCard("Landings per hour (24 h)", [fleet ? landingBars(fleet, 24) : dash()]),
+        tCard("Gate steps", [
+          tKv([["gate p50", fleet ? secs(fleet.gateP50Secs) : null], ["gates queued", s.gatesQueued]]),
+          steps.length ? tTable(["Step", "Runs", "p50", "p90"], steps.map(function (g) {
+            return [g.step, g.runs, secs(g.p50Secs), secs(g.p90Secs)];
+          })) : null
+        ]),
+        tCard("READY heads", [fleet ? readyList(fleet) : dash()]),
+        tCard("Landed", [fleet ? landedList(fleet, 50) : dash()])
+      ]);
+      put(body, [
+        grid,
+        tCard("Landing now", [lands.length ? tTable(["Unit", "Lane", "Unit lane", "Head", "Status"], lands) : dash()]),
+        tCard("Gate receipts", [receipts.length ? tTable(["Unit", "Host", "Verdict", "When", "Summary"], receipts) : dash()])
+      ]);
+    };
+
+    tabBodies.queue = function (body, s) {
+      var rows = list(s.queue).map(function (q) { return [String(q.kind).replace("_", " "), q.text]; });
+      put(body, [
+        tCard("Queue", [rows.length ? tTable(["Kind", "Item"], rows) : dash()]),
+        tCard("Schedules", [s.fleet ? scheduleList(s.fleet, Infinity) : dash()])
+      ]);
+    };
+
+    // `#name`, or `#room/name` outside the default room, which the feed leaves out.
+    function channelName(channel) {
+      var name = channel.name.replace(/^#+/, "");
+      return has(channel.room) ? "#" + channel.room + "/" + name : "#" + name;
+    }
+
+    // The feed's hub sends, a channel post's entries (one per member, all under one id) folded into one.
+    // `message` is the post's first delivered entry, or its first entry when it reached no one.
+    function ircSends(messages) {
+      var sends = [];
+      var posts = Object.create(null);
+      messages.forEach(function (m) {
+        var sent = m.channel ? posts[m.id] : null;
+        if (!sent) {
+          sent = { message: m, members: 0, missed: 0 };
+          sends.push(sent);
+          if (m.channel) posts[m.id] = sent;
+        }
+        if (m.delivered && !sent.message.delivered) sent.message = m;
+        sent.members++;
+        if (!m.delivered) sent.missed++;
+      });
+      return sends;
+    }
+
+    function ircTo(sent) {
+      var m = sent.message;
+      if (!m.channel) return m.to;
+      var count = m.delivered && sent.missed ? " (" + sent.missed + " of " + sent.members + " missed)" : "";
+      return channelName(m.channel) + count;
+    }
+
+    tabBodies.irc = function (body, s) {
+      // The feed lists oldest first; the newest message is drawn on top.
+      var rows = ircSends(list(s.irc)).reverse().map(function (sent) {
+        var m = sent.message;
+        return [fmtTime(m.tsMs), m.from, ircTo(sent), m.body, m.delivered ? "delivered" : "not delivered" + (m.reason ? ": " + m.reason : "")];
+      });
+      var card = tCard("IRC", [rows.length ? tTable(["Time", "From", "To", "Message", "Delivery"], rows) : dash()]);
+      card.className += " scroll";
+      card.setAttribute("data-scroll", "irc");
+      put(body, [card]);
+    };
+
+    function badges(s) {
+      var out = {};
+      if (!s) return out;
+      out.agents = list(s.lanes).filter(function (l) { return l.state === "running"; }).length;
+      if (s.inbox) out.inbox = list(s.inbox.items).filter(function (i) { return i.person; }).length;
+      if (s.queue) out.queue = s.queue.length;
+      if (s.fleet) out.gates = list(s.fleet.readyHeads).length;
+      return out;
+    }
+
+    function drawPipe(s) {
+      var n = {};
+      if (s) units(s).forEach(function (u) {
+        var phase = unitPhase(u, s);
+        n[phase] = (n[phase] || 0) + 1;
+      });
+      var cells = PIPE.map(function (p) { return [p[1], s ? n[p[0]] || 0 : DASH]; });
+      cells.push(["Landed 24 h", s && s.fleet ? landedCount(s.fleet, 24) : DASH]);
+      put(pipe, cells.map(function (c) {
+        var span = el("span", "", c[0]);
+        span.appendChild(el("b", "", String(c[1])));
+        return span;
+      }));
+    }
+
+    DESIGNS.tabs = {
+      label: "Tabs",
+      mount: function (root) {
+        shell = el("div", "d-tabs");
+        var strip = el("div", "strip");
+        strip.setAttribute("role", "tablist");
+        buttons = {};
+        counts = {};
+        GROUPS.forEach(function (group) {
+          var box = el("div", "group");
+          box.setAttribute("role", "presentation");
+          group.forEach(function (t) {
+            var button = el("button", "tab", t[1]);
+            button.type = "button";
+            button.setAttribute("role", "tab");
+            button.setAttribute("data-tab", t[0]);
+            counts[t[0]] = el("span", "count");
+            button.appendChild(counts[t[0]]);
+            buttons[t[0]] = button;
+            box.appendChild(button);
+          });
+          strip.appendChild(box);
+        });
+        pipe = el("div", "pipe");
+        body = el("div", "body");
+        body.setAttribute("role", "tabpanel");
+        put(shell, [strip, pipe, body]);
+        put(root, [shell]);
+
+        shell.addEventListener("click", function (e) {
+          var hit = e.target.closest("[data-tab], [data-pick]");
+          if (!hit) return;
+          if (hit.hasAttribute("data-tab")) {
+            setTab(hit.getAttribute("data-tab"));
+          } else {
+            picked = hit.getAttribute("data-pick");
+            requestRender();
+          }
+        });
+        onKey = function (e) {
+          if (e.ctrlKey || e.metaKey || e.altKey) return;
+          var active = document.activeElement;
+          if (active && (/^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName) || active.isContentEditable)) return;
+          var at = IDS.indexOf(tab);
+          if (/^[1-9]$/.test(e.key)) setTab(IDS[Number(e.key) - 1]);
+          else if (e.key === "[") setTab(IDS[(at + IDS.length - 1) % IDS.length]);
+          else if (e.key === "]") setTab(IDS[(at + 1) % IDS.length]);
+        };
+        onHash = function () {
+          var id = hashTab();
+          if (id && id !== tab) setTab(id);
+        };
+        document.addEventListener("keydown", onKey);
+        window.addEventListener("hashchange", onHash);
+
+        var saved = store.get("panelTab", "agents");
+        openTab(hashTab() || (IDS.indexOf(saved) < 0 ? "agents" : saved));
+      },
+      render: function (root, s) {
+        var badge = badges(s);
+        IDS.forEach(function (id) {
+          buttons[id].setAttribute("aria-selected", String(id === tab));
+          counts[id].textContent = badge[id] ? String(badge[id]) : "";
+        });
+        drawPipe(s);
+
+        var tops = {};
+        body.querySelectorAll("[data-scroll]").forEach(function (n) { tops[n.getAttribute("data-scroll")] = n.scrollTop; });
+        var active = document.activeElement;
+        var focused = active && body.contains(active) ? active.getAttribute("data-pick") : null;
+
+        if (!s) put(body, [dash()]);
+        else if (tabBodies[tab]) tabBodies[tab](body, s);
+        else put(body, [tNone()]);
+
+        body.querySelectorAll("[data-scroll]").forEach(function (n) { n.scrollTop = tops[n.getAttribute("data-scroll")] || 0; });
+        if (focused !== null) body.querySelectorAll("[data-pick]").forEach(function (n) {
+          if (n.getAttribute("data-pick") === focused) n.focus({ preventScroll: true });
+        });
+      },
+      unmount: function () {
+        document.removeEventListener("keydown", onKey);
+        window.removeEventListener("hashchange", onHash);
+      }
+    };
+  })();
+
+    // A value the feed leaves out stays null, so tTable and tKv draw DASH for it.
+    function tdVal(v) { return v === undefined || v === null || v === "" ? null : String(v); }
+    function tdNum(n) { return n === undefined || n === null ? null : fmtNum(n); }
+    function tdTok(n) { return n === undefined || n === null ? null : fmtTokens(n); }
+    function tdNanoUsd(n) { return n === undefined || n === null ? null : fmtUsd(n / 1000); }
+    function tdTime(ms) { return ms === undefined || ms === null ? null : fmtTime(ms); }
+    function tdLong(text, extra) {
+      return text ? el("span", "t-long" + (extra ? " " + extra : ""), text) : null;
+    }
+    // The wire sends account labels unmasked; this hides an email's local part as `mask_account` does.
+    function tdAccount(a) {
+      if (!a) return null;
+      var at = a.indexOf("@");
+      if (at < 1) return a;
+      var local = a.slice(0, at);
+      var stars = new Array((local.length <= 2 ? local.length : local.length - 2) + 1).join("*");
+      var shown = local.length <= 2 ? stars : local.charAt(0) + stars + local.charAt(local.length - 1);
+      return shown + a.slice(at);
+    }
+    // A card holding a table, or the muted line when the feed has no rows.
+    function tdList(title, headers, list, row) {
+      return tCard(title, [list && list.length ? tTable(headers, list.map(row)) : tNone()]);
+    }
+
+    var TD_TOKEN_HEADS = ["calls", "ok", "in", "out", "cache read", "cache write", "reasoning", "total", "cost"];
+    function tdTokenCells(t) {
+      return [tdNum(t.calls), tdNum(t.okCalls), tdTok(t.input), tdTok(t.output), tdTok(t.cacheRead), tdTok(t.cacheWrite),
+        tdTok(t.reasoning), tdTok(t.input + t.output + t.cacheRead + t.cacheWrite), tdNanoUsd(t.costNanoUsd)];
+    }
+    function tdTokens(title, head, list, key) {
+      return tdList(title, [head].concat(TD_TOKEN_HEADS), list, function (t) {
+        return [key ? key(t) : tdVal(t.key)].concat(tdTokenCells(t));
+      });
+    }
+    function tdSpend(title, head, list, key) {
+      return tdList(title, [head, "requests", "tokens", "cost"], list, function (t) {
+        return [key ? key(t.key) : tdVal(t.key), tdNum(t.requests), tdTok(t.totalTokens), tdNanoUsd(t.costNanoUsd)];
+      });
+    }
+
+    var TD_WINDOWS = { fiveHour: "5 hour", weekly: "weekly", other: "other" };
+    function tdUsedBar(pct) {
+      var box = el("div");
+      var bar = el("div", "bar");
+      var fill = el("i", pct >= 90 ? "bad" : pct >= 75 ? "warn" : "");
+      fill.style.width = Math.max(0, Math.min(pct, 100)).toFixed(1) + "%";
+      put(bar, [fill]);
+      put(box, [bar, el("span", "t-muted", fmtPct(pct, 0))]);
+      return box;
+    }
+
+    tabBodies.usage = function (body, s) {
+      var tu = s.tokenUsage, u = s.usage, cards = [];
+      if (tu) {
+        cards.push(tdTokens("Tokens, last " + tu.windowDays + " d", "scope", [tu.totals], function () { return "all"; }),
+          tdTokens("Tokens by model", "model", tu.byModel),
+          tdTokens("Tokens by seat", "seat", tu.bySeat),
+          tdTokens("Tokens by lane", "lane", tu.byLane));
+      } else {
+        cards.push(tCard("Tokens", [tNone()]));
+      }
+      if (u) {
+        cards.push(tdSpend("Spend, last " + u.windowDays + " d", "scope", [u.totals], function () { return "all"; }),
+          tdSpend("Spend by provider", "provider", u.byProvider),
+          tdSpend("Spend by model", "model", u.byModel),
+          tdSpend("Spend by account", "account", u.byAccount, tdAccount));
+      } else {
+        cards.push(tCard("Spend", [tNone()]));
+      }
+      cards.push(
+        tdList("Plan limits", ["provider", "account", "window", "used", "resets in", "failure"], s.planLimits, function (p) {
+          return [p.provider, tdAccount(p.account), TD_WINDOWS[p.window] || p.window, tdUsedBar(p.usedPercent),
+            p.resetsAtMs === undefined ? null : inCell(p.resetsAtMs), tdLong(p.failure)];
+        }),
+        tdList("Provider balances", ["provider", "remaining"], s.providerBalances, function (b) {
+          return [b.provider, b.remaining];
+        }),
+        tdList("Request failures", ["provider", "account", "reason"], s.requestFailures, function (f) {
+          return [f.provider, tdAccount(f.account), tdLong(f.reason)];
+        }));
+      put(body, cards);
+    };
+
+    tabBodies.models = function (body, s) {
+      var m = s.models;
+      if (!m) { put(body, [tCard("Models", [tNone()])]); return; }
+      var heads = ["model", "provider", "name", "home", "window", "max out", "reasoning", "input", "in $/M", "out $/M", "accounts"];
+      if (m.showUsage) heads.push("used tokens");
+      put(body, [
+        tdList("Catalog", heads, m.models, function (r) {
+          var row = [r.id, r.provider, tdVal(r.name), r.home ? "home" : "", tdTok(r.windowTokens), tdTok(r.maxTokens),
+            r.reasoning === undefined ? null : r.reasoning ? "yes" : "no", tdVal((r.input || []).join(", ")),
+            tdNanoUsd(r.inputPriceNanoUsd), tdNanoUsd(r.outputPriceNanoUsd),
+            tdLong((r.accounts || []).map(tdAccount).join(", "))];
+          if (m.showUsage) row.push(tdTok(r.usageTokens));
+          return row;
+        }),
+        tdList("Roles", ["role", "model"], m.roles, function (r) { return [r.role, tdVal(r.model)]; }),
+        tdList("Role folders and playbooks", ["kind", "name", "model", "owner", "fallbacks", "thinking", "width"], m.files, function (f) {
+          return [f.kind, f.name, f.model ? f.model.value : null, f.model ? f.model.owner : null,
+            tdLong((f.fallbacks || []).join(", ")), tdVal(f.thinking), tdVal(f.width)];
+        })
+      ]);
+    };
+
+    var TD_SESSION_HEADS = ["title", "state", "project", "model", "messages", "tokens", "cost", "children", "last activity"];
+    function tdSessionRow(r) {
+      return [tdLong(r.name || r.firstMessage || r.id), r.asking ? r.state + " (asking)" : r.state, tdLong(r.project),
+        tdVal(r.model), tdNum(r.messageCount), tdTok(r.tokens), tdNanoUsd(r.costNanoUsd),
+        // The wire omits `children` only when it is zero.
+        fmtNum(r.children || 0), agoCell(r.lastEventMs)];
+    }
+
+    tabBodies.sessions = function (body, s) {
+      if (!s.sessions) { put(body, [tCard("Sessions", [tNone()])]); return; }
+      var active = [], past = [];
+      s.sessions.slice().sort(function (a, b) { return b.lastEventMs - a.lastEventMs; }).forEach(function (r) {
+        (r.state !== "unloaded" || r.children || r.asking ? active : past).push(r);
+      });
+      function card(title, list) {
+        return tCard(title + " (" + list.length + ")",
+          [list.length ? tTable(TD_SESSION_HEADS, list.map(tdSessionRow)) : el("div", "t-muted", "none")]);
+      }
+      put(body, [card("Active", active), card("Past", past)]);
+    };
+
+    tabBodies.extensions = function (body, s) {
+      var x = s.extensions;
+      if (!x) { put(body, [tCard("Extensions", [tNone()])]); return; }
+      put(body, [
+        x.loadedUnknown
+          ? tCard("Loaded", [el("div", "t-muted", "this host runs no chat, so the loaded extensions are unknown")])
+          : tdList("Loaded", ["name", "harness", "provides", "state"], x.loaded, function (e) {
+            return [e.name, e.harness, tdLong(e.provides), tdLong(e.state)];
+          }),
+        tdList("Skills", ["name", "source", "description", "path"], x.skills, function (k) {
+          return [k.name, k.source, tdLong(k.description), tdLong(k.path)];
+        }),
+        tdList("Extension tabs", ["title", "id", "body"], x.tabs, function (t) {
+          return [t.title, t.id, tdLong(t.body, "t-pre")];
+        })
+      ]);
+    };
+
+    tabBodies.settings = function (body, s) {
+      if (!s.settings || !s.settings.length) { put(body, [tCard("Settings", [tNone()])]); return; }
+      var groups = {};
+      s.settings.forEach(function (v) {
+        (groups[v.table] || (groups[v.table] = [])).push(v);
+      });
+      put(body, Object.keys(groups).sort().map(function (name) {
+        return tdList(name + " (" + groups[name].length + ")", ["key", "value", "default", "layer"], groups[name], function (v) {
+          // A profile layer arrives as {profile: name}, every other layer as its word.
+          var layer = typeof v.source === "string" ? v.source : "profile:" + v.source.profile;
+          return [tdLong(v.id), tdLong(v.value), tdLong(v.default), layer];
+        });
+      }));
+    };
+
+    tabBodies.proxy = function (body, s) {
+      if (!s.proxy) { put(body, [tCard("Proxy", [tNone()])]); return; }
+      var rows = s.proxy.rows.slice().reverse();
+      put(body, [tCard("Proxy calls (" + rows.length + ")", [rows.length
+        ? tTable(["time", "provider", "model", "status", "latency", "tokens", "error"], rows.map(function (r) {
+          return [tdTime(r.atMs), r.provider, r.model, tdVal(r.status), fmtDur(r.latencyMs), tdTok(r.tokens), tdLong(r.error)];
+        }))
+        : el("div", "t-muted", "no calls recorded")])]);
+    };
+
+    tabBodies.rules = function (body, s) {
+      put(body, [tdList("Rules", ["name", "description", "always applies", "source"], s.rules, function (r) {
+        return [r.name, tdLong(r.description), r.alwaysApply ? "yes" : "no", tdLong(r.source)];
+      })]);
+    };
+
+    tabBodies.hooks = function (body, s) {
+      var heads = ["name", "event", "file or url", "guards", "enabled", "lane", "fired", "refused", "timed out",
+        "last outcome", "last run", "took", "reason"];
+      put(body, [tdList("Hooks", heads, s.hooks, function (h) {
+        var last = h.last;
+        return [h.name, h.event, tdLong(h.file), tdLong(h.guards),
+          h.enabled === undefined ? null : h.enabled ? "yes" : "no", tdVal(h.laneId),
+          tdNum(h.fired), tdNum(h.refused), tdNum(h.timedOut),
+          last ? last.outcome : null, last ? agoCell(last.atMs) : null, last ? fmtDur(last.elapsedMs) : null,
+          last ? tdLong(last.reason) : null];
+      })]);
+    };
+
+    tabBodies.providers = function (body, s) {
+      var heads = ["provider", "model", "api", "base url", "credential", "account", "home", "routing"];
+      put(body, [tdList("Providers", heads, s.providers, function (p) {
+        var c = p.credential;
+        var cred = c.kind === "failing" && c.exitCode !== undefined ? "failing " + c.exitCode : c.kind;
+        return [p.provider, p.id, p.api, tdLong(p.baseUrl), cred, tdAccount(p.account), p.home ? "home" : "",
+          p.off ? "off" : "on"];
+      })]);
+    };
+
+  DESIGNS.board = (function () {
+    var COLUMNS = [["running", "Running"], ["review", "Waiting on review"], ["ready", "READY"], ["landing", "Landing"], ["failed", "Failed"]];
+    // Unit lane ids of the cards the user opened.
+    var expanded = {};
+    var dom = null;
+
+    function titled(tag, cls, title) {
+      var box = el(tag, cls);
+      box.appendChild(el("h2", "", title));
+      var body = el("div");
+      box.appendChild(body);
+      return { box: box, body: body };
+    }
+
+    function toggle(target) {
+      var card = target.closest("[data-unit]");
+      if (!card) return;
+      var id = card.getAttribute("data-unit");
+      if (expanded[id]) delete expanded[id];
+      else expanded[id] = true;
+      requestRender();
+    }
+
+    function mount(root) {
+      var page = el("div", "d-board");
+      var machines = el("div", "machines");
+      var strip = el("div", "strip");
+      var boxes = ["Landings, 24 h", "Gate steps (p50)", "Landed", "Schedules"].map(function (title) {
+        var t = titled("section", "box", title);
+        strip.appendChild(t.box);
+        return t;
+      });
+      var cols = el("div", "cols");
+      var columns = COLUMNS.map(function (c) {
+        var box = el("section", "col");
+        var head = el("h2");
+        var body = el("div", "body");
+        box.appendChild(head);
+        box.appendChild(body);
+        cols.appendChild(box);
+        return { phase: c[0], title: c[1], head: head, body: body };
+      });
+      var settledBox = el("section");
+      var settledHead = el("h2");
+      var settled = el("div", "settled");
+      settledBox.appendChild(settledHead);
+      settledBox.appendChild(settled);
+      page.appendChild(machines);
+      page.appendChild(strip);
+      page.appendChild(cols);
+      page.appendChild(settledBox);
+      page.addEventListener("click", function (ev) { toggle(ev.target); });
+      page.addEventListener("keydown", function (ev) {
+        if (ev.key !== "Enter" || !ev.target.hasAttribute("data-unit")) return;
+        ev.preventDefault();
+        toggle(ev.target);
+      });
+      root.appendChild(page);
+      dom = { page: page, machines: machines, boxes: boxes, columns: columns, settledHead: settledHead, settled: settled };
+    }
+
+    function gateStack(fleet) {
+      var steps = (fleet.gateSteps || []).filter(function (g) { return g.p50Secs > 0; });
+      var box = el("div");
+      if (!steps.length) {
+        box.appendChild(el("div", "none", DASH));
+        return box;
+      }
+      var total = steps.reduce(function (sum, g) { return sum + g.p50Secs; }, 0);
+      var stack = el("div", "stack");
+      steps.forEach(function (g, i) {
+        var seg = el("i", "g" + (i % 5));
+        seg.style.width = (g.p50Secs / total * 100).toFixed(2) + "%";
+        seg.title = g.step + " " + fmtNum(g.p50Secs) + " s";
+        stack.appendChild(seg);
+      });
+      box.appendChild(stack);
+      steps.slice(0, 4).forEach(function (g, i) {
+        var row = el("div", "step");
+        row.title = g.step + " " + fmtNum(g.p50Secs) + " s";
+        row.appendChild(el("b", "g" + i));
+        row.appendChild(el("span", "", g.step));
+        row.appendChild(el("em", "", fmtNum(g.p50Secs) + " s"));
+        box.appendChild(row);
+      });
+      var gate = fleet.gateP50Secs;
+      box.appendChild(el("div", "none", "gate p50 " + (gate === undefined || gate === null ? DASH : fmtNum(gate) + " s")));
+      return box;
+    }
+
+    function lineBox(l) {
+      var box = el("div", "line");
+      box.appendChild(lineCell(l));
+      return box;
+    }
+
+    function chip(l) {
+      var node = el("span", "kid");
+      node.setAttribute("data-lane", l.id);
+      node.title = (l.seat || DASH) + " \u00b7 " + (activityText(l) || DASH);
+      node.appendChild(el("i", "dot " + l.state));
+      node.appendChild(el("span", "", l.displayName || l.label || l.id));
+      var host = el("b", "host", l.host ? l.host.charAt(0).toUpperCase() : DASH);
+      host.title = l.host || DASH;
+      node.appendChild(host);
+      return node;
+    }
+
+    function facts(cells) {
+      var row = el("div", "facts");
+      cells.forEach(function (c) { row.appendChild(c); });
+      return row;
+    }
+
+    function card(u, asks, compact) {
+      var l = u.lane;
+      var node = el("article", "unit");
+      node.setAttribute("data-lane", l.id);
+      node.setAttribute("data-unit", l.id);
+      node.tabIndex = 0;
+      node.setAttribute("aria-expanded", expanded[l.id] ? "true" : "false");
+      var name = el("div", "name");
+      name.appendChild(nameCell(l));
+      node.appendChild(name);
+      if (compact) {
+        node.appendChild(facts([stateCell(l), timeCell(l), costCell(l)]));
+      } else {
+        node.appendChild(facts([el("span", "", l.seat || DASH), stateCell(l), timeCell(l), tokensCell(l), costCell(l), headCell(l)]));
+        node.appendChild(lineBox(l));
+      }
+      if (u.kids.length) {
+        var tray = el("div", "tray");
+        u.kids.forEach(function (k) { tray.appendChild(chip(k.lane)); });
+        node.appendChild(tray);
+      }
+      if (expanded[l.id]) {
+        var detail = el("div", "detail");
+        [l].concat(u.kids.map(function (k) { return k.lane; })).forEach(function (lane) {
+          var row = el("div");
+          row.setAttribute("data-detail", lane.id);
+          row.appendChild(el("div", "line who", lane.displayName || lane.label || lane.id));
+          row.appendChild(lineBox(lane));
+          detail.appendChild(row);
+        });
+        node.appendChild(detail);
+      }
+      u.all.forEach(function (lane) {
+        (asks[lane.id] || []).forEach(function (ask) {
+          node.appendChild(el("div", "ask" + (ask.urgent ? " urgent" : ""), "Ask: " + ask.title));
+        });
+      });
+      return node;
+    }
+
+    // Replaces the children of a box without losing its scroll position.
+    function fill(node, kids) {
+      var top = node.scrollTop;
+      put(node, kids);
+      node.scrollTop = top;
+    }
+
+    function render(root, s) {
+      var active = document.activeElement;
+      var focused = active && dom.page.contains(active) ? active.getAttribute("data-unit") : null;
+      var fleet = s ? s.fleet || {} : null;
+      var scrolls = dom.boxes.map(function (b) { return b.box.scrollTop; });
+      fill(dom.machines, s ? machineCards(s, true) : []);
+      var strip = fleet ? [landingBars(fleet, 24), gateStack(fleet), landedList(fleet, 5), scheduleList(fleet, 3)] : [];
+      dom.boxes.forEach(function (b, i) {
+        put(b.body, [strip[i] || el("div", "none", DASH)]);
+        b.box.scrollTop = scrolls[i];
+      });
+
+      var asks = {};
+      ((s && s.inbox && s.inbox.items) || []).forEach(function (item) {
+        if (item.fromKind !== "lane" || !item.fromId) return;
+        (asks[item.fromId] || (asks[item.fromId] = [])).push(item);
+      });
+
+      var byPhase = {};
+      (s ? units(s) : []).forEach(function (u) {
+        var phase = unitPhase(u, s);
+        (byPhase[phase] || (byPhase[phase] = [])).push(u);
+      });
+      dom.columns.forEach(function (c) {
+        var list = (byPhase[c.phase] || []).sort(function (a, b) { return (b.lane.startedMs || 0) - (a.lane.startedMs || 0); });
+        c.head.textContent = c.title + " " + (s ? list.length : DASH);
+        fill(c.body, list.length ? list.map(function (u) { return card(u, asks, false); })
+          : [el("div", "none", s ? "no units" : DASH)]);
+      });
+      var done = (byPhase.settled || []).sort(function (a, b) {
+        return (b.lane.settledMs || b.lane.startedMs || 0) - (a.lane.settledMs || a.lane.startedMs || 0);
+      });
+      dom.settledHead.textContent = "Settled " + (s ? done.length : DASH);
+      fill(dom.settled, done.length ? done.map(function (u) { return card(u, asks, true); })
+        : [el("div", "none", s ? "no units" : DASH)]);
+
+      if (focused !== null) {
+        var cards = dom.page.querySelectorAll("[data-unit]");
+        for (var i = 0; i < cards.length; i++) {
+          if (cards[i].getAttribute("data-unit") === focused) {
+            cards[i].focus({ preventScroll: true });
+            break;
+          }
+        }
+      }
+    }
+
+    return { label: "Board", mount: mount, render: render };
+  })();
+  startSettings();
+  setText("feed", BASE ? "feed " + BASE : "feed this server");
+  connect();
+})();
+</script>
+</body>
+</html>

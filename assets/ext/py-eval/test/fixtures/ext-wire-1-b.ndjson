@@ -1,0 +1,22 @@
+# ext-wire-1 fixture B, the bundled python kernel
+H> {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"experimental":{"frank":{"protocol":1,"hooks":["SessionStart","UserPromptSubmit","PreToolUse","PostToolUse","Stop"],"events":["agent_start","agent_end","turn_start","turn_end","retry_scheduled","retry_finished","message_start","message_update","message_end","call","tool_execution_start","tool_execution_update","tool_execution_end"],"hostTools":true}}},"clientInfo":{"name":"frank","version":"0.1.0"}}}
+E> {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{},"experimental":{"frank":{"protocol":1}}},"serverInfo":{"name":"python","version":"1"}}}
+H> {"jsonrpc":"2.0","method":"notifications/initialized"}
+H> {"jsonrpc":"2.0","id":2,"method":"tools/list"}
+E> {"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"python","description":"Runs Python in the session kernel","inputSchema":{"type":"object","properties":{"code":{"type":"string","description":"Python source to run in the session kernel"},"timeoutSecs":{"type":"number","exclusiveMinimum":0,"description":"Seconds before the cell is interrupted"},"reset":{"type":"boolean","description":"Clear the kernel namespace before running"}},"required":["code"],"additionalProperties":false}}]}}
+H> {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"python","arguments":{"code":"x = 41\nprint(x + 1)"},"_meta":{"progressToken":3,"frank/sessionId":"sess-1","frank/toolCallId":"call_1"}}}
+E> {"jsonrpc":"2.0","method":"frank/output","params":{"callId":3,"text":"42\n"}}
+E> {"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"42\n"}],"isError":false}}
+H> {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"python","arguments":{"code":"import frank\nprint(frank.tool(\"read\", path=\"README.md\", limit=1))"},"_meta":{"progressToken":4,"frank/sessionId":"sess-1","frank/toolCallId":"call_2"}}}
+E> {"jsonrpc":"2.0","id":"e1","method":"frank/tools/call","params":{"sessionId":"sess-1","name":"read","arguments":{"path":"README.md","limit":1},"parentToolCallId":"call_2"}}
+H> {"jsonrpc":"2.0","id":"e1","result":{"content":[{"type":"text","text":"# Frank"}],"isError":false}}
+E> {"jsonrpc":"2.0","method":"frank/output","params":{"callId":4,"text":"# Frank\n"}}
+E> {"jsonrpc":"2.0","id":4,"result":{"content":[{"type":"text","text":"# Frank\n"}],"isError":false}}
+H> {"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"python","arguments":{"code":"import time\ntime.sleep(60)"},"_meta":{"progressToken":5,"frank/sessionId":"sess-1","frank/toolCallId":"call_3"}}}
+H> {"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":5,"reason":"Cancelled"}}
+E> {"jsonrpc":"2.0","id":5,"result":{"content":[{"type":"text","text":"cell cancelled"}],"isError":true}}
+H> {"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"python","arguments":{"code":"print(x)"},"_meta":{"progressToken":6,"frank/sessionId":"sess-1","frank/toolCallId":"call_4"}}}
+E> {"jsonrpc":"2.0","method":"frank/output","params":{"callId":6,"text":"41\n"}}
+E> {"jsonrpc":"2.0","id":6,"result":{"content":[{"type":"text","text":"41\n"}],"isError":false}}
+H! close-stdin
+E! exit 0

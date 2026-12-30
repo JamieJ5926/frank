@@ -1,0 +1,8 @@
+Messages agents in this run; the root is `root`. Mail waits in the inbox until `wait` or `inbox` reads it (a parent also gets it in `task` results). `urgent: true` goes to `root`, which interrupts its running turn, or from a lane to its own parent, where it ends the parent's `task` `wait` and a working parent gets it as ordinary mail; root's urgent send to a running lane steers it. See `docs://docs/tools.md#hub`.
+`send`: `message` to `to` (id or `all`) or `group`; `replyTo`: id answered.
+`wait`: until mail or a child or job settles, at most `timeoutMs` (0: `msg.waitTimeoutMs`); consumes mail; settled child output shows its first 45 lines plus a `read agent://<id>` pointer when longer.
+`inbox`: consumes unless `peek`; `cursor` reads after it, consuming nothing; `from`: sender. Root may peek `to`'s.
+`list`: agents running now, one line each (name, lane, seat, parent, state), your parent, children and root first; set `name` to part of a name to include finished ones, and the closing line counts them. `list_agents`: your running children, one line each, with finished ones counted; set `name` to part of an id, seat or lane to find a finished one with its transcript. `write agent://<id>` revives a finished one.
+`subscribe`, `unsubscribe`, `members`, `list_channels`: channels (no `room`: default).
+`remove_session`: leave (`session_id`: yours). `describe`: you, your `parent` and the `root`.
+Questions go to the job that started you (`describe` names it in `parent`), with `urgent: true` if that is not `root`. Blocked: ask it, then `wait`. Report completion as your role says, not via the hub.

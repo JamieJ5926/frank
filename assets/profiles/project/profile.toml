@@ -1,0 +1,8 @@
+# The profile of a standing project chat (docs/project-chat.md). The chat saves work itself, the way
+# its project's notes say, so the daemon lands nothing for it. `system.md` beside this file is its
+# role text: the project's `.frank/roles/root/system.md` links to it.
+extends = "default"
+
+[settings.task]
+autoLand = false
+carGated = false

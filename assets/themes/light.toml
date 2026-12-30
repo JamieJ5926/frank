@@ -1,0 +1,176 @@
+# Light chat theme. The default theme sets every look value and this file recolours the ones a
+# light terminal would lose: the near-white text, the greys that vanish on white, and the bright
+# accents. It is picked by `theme = "auto"` on a terminal that reports a light background, or by
+# `theme = "light"`. Every other key, including every glyph and text key, keeps the default value.
+
+userLabel = 25
+assistantLabel = 130
+agentLabel = 97
+agentMail = 130
+headingColour = 90
+thinking = 243
+body = 235
+inlineCode = 25
+linkColour = 25
+inlineCodeBg = 254
+selectionBg = 153
+selectionFg = 16
+timestamp = 243
+quoteColour = 240
+toolKind = 97
+toolArg = 240
+toolBody = 238
+toolMore = 240
+toolOk = 28
+toolFail = 160
+toolPending = 243
+toolCancelled = 240
+diffAdd = 28
+diffRemove = 160
+diffContext = 243
+diffAddBg = 194
+diffRemoveBg = 224
+todoPendingColour = 238
+todoInProgressColour = 238
+todoDoneColour = 238
+todoAbandonedColour = 238
+todoBlockedColour = 238
+todoReminderColour = 130
+inputBorder = 25
+# The focused pane's border on a light background. Set to the light inputBorder so a focused
+# composer keeps its look; the default's cyan 6 reads poorly on white.
+focusAccent = 25
+# The frame's colour while vim mode holds the draft in Normal mode, in Visual mode, and the
+# approval row's colours and queued rows on a light background.
+inputBorderNormal = 166
+inputBorderVisualColour = 91
+approvalTitleColour = 130
+approvalKeyColour = 28
+pendingSteeringColour = 130
+pendingFollowUpColour = 24
+inputTitleColour = 236
+notice = 239
+ruleColour = 243
+interruptedColour = 166
+errorColour = 160
+selectSelected = 25
+selectDescription = 243
+selectMatch = 130
+panelBorder = 242
+panelTitle = 27
+panelTabSelected = 27
+panelTabDim = 242
+# The overflow marks keep the tab titles' dim shade on white, against 240 on the dark themes.
+panelTabOverflowColour = 242
+# The Agents tab's row colours on a light background, darker than the default's.
+rolePot = 166
+rolePlanner = 97
+roleExplorer = 25
+roleImplementer = 28
+roleReviewer = 160
+panelBody = 238
+panelLabel = 242
+panelValue = 238
+panelTodoCardBorder = 242
+gitBranch = 26
+gitStaged = 28
+gitUnstaged = 130
+gitUntracked = 242
+treeAccent = [106, 90, 165]
+treeSuccess = [40, 120, 75]
+treeMuted = [110, 115, 120]
+treeDim = [130, 138, 145]
+treeWarning = [150, 110, 20]
+treeError = [185, 55, 60]
+treeCustomMessageLabel = [106, 90, 165]
+treeBorderAccent = [90, 72, 150]
+treeSelectedBg = [222, 230, 242]
+busyColour = 243
+busySpinnerColour = 33
+scrollbarThumbColour = 243
+scrollbarTrackColour = 243
+jumpToLatestColour = 166
+# The wash a chat opens with blends towards this, so a light screen needs a light value.
+fxSplash = 252
+# The tool-running and panel-close washes, and the machine meter's good and warm levels, were
+# dark or pale values that vanish on white.
+fxToolRunning = 243
+fxPanelClose = 243
+panelMeterOk = 28
+panelMeterWarm = 136
+
+# Panel colours for a light background, as hex (`#rrggbb`), so each reads on white.
+modelPot = "#d75f00"
+modelPlanner = "#875faf"
+modelExplorer = "#005faf"
+modelImplementer = "#008700"
+modelReviewer = "#d70000"
+usageInput = "#005faf"
+usageKin = "#005faf"
+usageKout = "#d75f00"
+usageKcr = "#8700af"
+usageKcw = "#d70087"
+statusRun = "#af8700"
+statusGate = "#875faf"
+statusWait = "#005faf"
+statusStall = "#d75f00"
+statusDone = "#008700"
+statusFail = "#d70000"
+meterOk = "#008700"
+meterWarm = "#af8700"
+meterHot = "#d70000"
+meterCool = "#0087ff"
+meterRemainder = "#d0d0d0"
+boxBorder = "#a8a8a8"
+boxDivider = "#6c6c6c"
+popupSurface = "#eeeeee"
+
+[footer]
+spinnerColour = 243
+elapsedColour = 243
+contextColour = 243
+costColour = 243
+ttftColour = 243
+prefillRateColour = 243
+decodeRateColour = 243
+totalRateColour = 243
+separatorColour = 243
+modelColour = 235
+contextWarnColour = 166
+contextFullColour = 160
+planColour = 130
+loopColour = 97
+goalColour = 25
+activityUpdateColour = 168
+activityGateColour = 130
+activityBuildColour = 25
+activityJobsColour = 64
+daemonColour = 95
+profileColour = 126
+delegationColour = 23
+orchestrateColour = 28
+childColour = 31
+prefillFloorMs = 200
+decodeFloorMs = 200
+activityIntervalMs = 250
+
+# The top bar's pills, darker for a light terminal.
+[topbar]
+modelColour = 236
+sessionColour = 240
+contextColour = 243
+contextWarnColour = 130
+contextFullColour = 160
+usageColour = 97
+lanesColour = 97
+landingColour = 130
+buildColour = 25
+clockColour = 243
+pillBgColour = 253
+tabColour = 238
+tabCurrentColour = 232
+stripBgColour = 255
+barFilledColour = 243
+barEmptyColour = 250
+capLeft = "\uE0B6"
+capRight = "\uE0B4"

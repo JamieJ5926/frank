@@ -1,0 +1,135 @@
+# Built-in defaults for the settings keys (frank-settings), the lowest layer. Embedded at
+# build time, so rebuild after editing. Keys are named as pi names them. A key with no default
+# (defaultModel, defaultProvider, sessionDir, shellPath, chain, authDir, devices.lockDir) is absent here and unset until a settings file sets it.
+# defaultModel falls back to the defaultModel in assets/config/app.toml.
+# defaultTools names the thirteen tools a new run starts with: read, grep, find, ls, edit, write, bash,
+# todo, task, wait, jobs, ask and webfetch. Every other built-in tool is switched on by adding its
+# name to defaultTools; a name left out of this list is not offered.
+# `[tools] lazy` (its default is in crates/frank-settings/src/tools.rs) keeps the schemas of the
+# tools it names out of each request. None of the default tools is lazy.
+# The runtime builds exactly this list, as pi builds settingsManager.getDefaultTools() ??
+# DEFAULT_TOOL_NAMES (sdk.ts:282). A print run the daemon carries (the default) offers ask; one that
+# stays in process drops it.
+# A seat that starts with a short list selects the shipped `lean` profile (assets/profiles/lean), whose `[settings] defaultTools` replaces this one.
+
+# Milliseconds a settings value's `!command` may run. A project layer never runs one.
+shellCommandTimeoutMs = 10000
+
+defaultProjectTrust = "ask"
+offline = false
+defaultThinkingLevel = "medium"
+# Catalog rows the model picker offers, as glob patterns over `provider/id` or `id`. Empty offers every row.
+enabledModels = []
+# Provider ids switched off with `frank provider off <id>`. A listed provider is never routed to.
+disabledProviders = []
+# Shipped provider ids switched on with `frank provider on <id>`. A shipped remote provider (auth not `none`) is off unless listed here and not in `disabledProviders`. While no settings layer or profile sets this key, a provider named by an account row stays on, a shipped provider whose catalog credential env var (for anthropic, `ANTHROPIC_API_KEY`) is set and non-empty also stays on, and a provider whose own-login model row's `credentialCommand` resolves to a usable credential also stays on. An expired or unreadable own-login credential does not keep its provider on.
+enabledProviders = []
+# Agent types switched on by name, `*` for all. A type whose agent.md header says `offer: on-request` or `offer: factory` is off until it is listed; `frank role on <name>` adds it. Your own types are always on.
+enabledAgents = []
+defaultTools = ["read", "grep", "find", "ls", "edit", "write", "bash", "todo", "task", "wait", "jobs", "ask", "webfetch"]
+# Extension tools the main agent gets: `*` (every extension tool the registry offers). `eval` is switched on by adding "eval" to this list.
+defaultExtensionTools = ["*"]
+# The two toggles default on because a guard that a child agent can step around guards nothing.
+# A user who wants them off sets `false`.
+defaultExtensionHooks = true
+defaultExtensionHostTools = true
+skills = []
+# Longest description the prompt prints for one skill, in characters. The skills index is one
+# `<name>: <description>` line per skill, and the file is read by name, so a long description is
+# cut rather than paid for on every request.
+skillDescriptionChars = 100
+# What a skill invocation sends in place of the skill. `reference` sends the name, path and
+# description, and the model reads the file with `read skill://<name>`; `inline` sends the whole
+# SKILL.md body in the message.
+skillInvocation = "reference"
+prompts = []
+# Extra playbook paths, loaded before the default playbook folders so they win a name clash.
+playbooks = []
+# Docs pages the prompt indexes: one line per page with a summary and the `docs://` address that
+# reads it. The page text stays in the binary. An empty list drops the docs block.
+promptDocs = ["README.md", "docs/index.md", "docs/how-frank-works.md"]
+contextMaxBytes = 65536
+contextImportMaxDepth = 5
+toolResultContextPermille = 100
+cacheMessageWindow = 2
+httpIdleTimeoutMs = 300000
+httpIdlePingMaxMultiplier = 3
+firstTokenTimeoutMs = 0
+httpStreamEventMaxBytes = 16777216
+steeringMode = "one-at-a-time"
+followUpMode = "one-at-a-time"
+# The profile a launch starts from: profiles/<name>/ under the agent directory.
+activeProfile = "default"
+# The profile a text print run (`frank -p`, a bare message) takes when --profile and FRANK_PROFILE name none. Empty keeps activeProfile.
+printProfile = "print"
+# The named chat theme: a built-in from assets/themes/, or a file in the agent directory's themes/.
+theme = "auto"
+
+# The directory name a role folder tree lives under, in the agent directory and in a project.
+rolesDir = "roles"
+# Binary refresh: `reloadBinary` swaps the chat to a rewritten installed `frank` when it is idle.
+# The running daemon always execs a rewritten installed build, handing its lanes and turns over;
+# `reloadBinaryPollSeconds` also paces that daemon reload. With `reloadBinary` on, that daemon reload
+# takes a ready newer build at once; off, it waits `daemon.reloadMinIntervalSecs`.
+# Values from old Frank crates/frank_chat/src/self_reload.rs:29-61 and CmpSelfDev section 9 U2.
+reloadBinary = false
+reloadBinaryPollSeconds = 2
+
+# Model roles for seats: a seat's `model` entry `@x` takes the `x` row of the modelRoles table.
+# A row is a catalog id or `provider/id`, and a role with no row is skipped.
+[modelRoles]
+
+# Flag list aliases: `frank --alias <name>` expands the list under that name into flags. Each
+# value is a list of flag strings. Read from this file only, never a project layer, so an alias
+# means the same thing in every directory.
+[aliases]
+
+[advisor]
+enabled = false
+
+# The five priority levels a brief's `priority:` line picks. Each `[priority.<level>]` table sets how a unit
+# at that level is built, landed and launched. Validated by crates/frank-settings/src/priority.rs.
+[priority.urgent]
+width = "max"
+build = "skip"
+land = "now"
+launch = "above-cap"
+pace = "fast"
+panel = "on"
+reviewRounds = 2
+
+[priority.high]
+width = "med"
+build = "high"
+land = "next"
+launch = "queued"
+pace = "fast"
+panel = "on"
+reviewRounds = 2
+
+[priority.normal]
+width = "med"
+build = "normal"
+land = "normal"
+launch = "queued"
+pace = "fast"
+panel = "on"
+reviewRounds = 2
+
+[priority.low]
+width = "small"
+build = "normal"
+land = "normal"
+launch = "queued"
+pace = "fast"
+panel = "on"
+reviewRounds = 1
+
+[priority.background]
+width = "small"
+build = "normal"
+land = "normal"
+launch = "queued"
+pace = "lean"
+panel = "on"
+reviewRounds = 1

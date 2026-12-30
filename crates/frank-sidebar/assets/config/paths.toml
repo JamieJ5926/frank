@@ -1,0 +1,20 @@
+# Paths and host names Frank reads at runtime. A leading ~/ expands to $HOME.
+# The shipped copy is empty — a fresh install declares no path or host; the
+# real table lives in the user override `~/.frank/paths.toml` (or project
+# `.frank/paths.toml`), same shape, which wins whole. An empty file or a file
+# with no keys is valid: every key is then absent, and a getter that needs one
+# errors naming the key and file, which the calling tab shows.
+#
+# Keys the table has carried, all user-declared now:
+#   omp_agent_dir, omp_agent_mcp_json, frank_remote_receipts_script,
+#   gate_host, preferred_host, publication_host, producer_host,
+#   llama_cpp_endpoint, ollama_endpoint, reviews_root, omp_scripts_dir,
+#   frank_gate_script, proxy_aliases_script, jev_judge_script,
+#   rust_worktree_root, worktree_root, rolling_base, land_lock_root,
+#   land_cache_root, land_pending_root, land_lock_reap_script,
+#   land_cleanup_script, frank_target_reap_script, frank_bin_dir,
+#   poteto_playbooks_dir, frank_orch_review_store, land_pause_file,
+#   landing_inbox_store.
+# The machine-identity keys `local_device_name`, `gate_hosts` and
+# `exclusive_host` are answered from the one device table
+# (`~/.frank/devices.toml`), never from here, so no host name is stored twice.

@@ -1,0 +1,36 @@
+[package]
+name = "frank-extensions"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+frank-agent = { path = "../frank-agent" }
+frank-browser = { path = "../frank-browser" }
+frank-config = { path = "../frank-config" }
+frank-ext-wire = { path = "../frank-ext-wire" }
+frank-fmt = { path = "../frank-fmt" }
+frank-fs = { path = "../frank-fs" }
+frank-loader = { path = "../frank-loader" }
+frank-mcp = { path = "../frank-mcp" }
+frank-panel-wire = { path = "../frank-panel-wire" }
+frank-proc = { path = "../frank-proc" }
+frank-settings = { path = "../frank-settings" }
+frank-tool-api = { path = "../frank-tool-api" }
+frank-tool-trait = { path = "../frank-tool-trait" }
+frank-types = { path = "../frank-types" }
+futures-util.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "process", "rt", "sync", "time"] }
+tokio-util.workspace = true

@@ -1,0 +1,5 @@
+# Explorer takes the prompt-ladder winner explorer-v2 (bakeoff record <vault>/Orchestrate/bakeoff/results-ladder.tsv, where <vault> is the vault path your configuration sets, a project file not shipped here: if absent, cite it as unverified; 27/27 pass, 5,011 prompt bytes; the old seat passed 27/45 at 9,036). No rules, no AGENTS.md context, no docs block.
+context = []
+rules = []
+always_rules = false
+prompt_docs = []

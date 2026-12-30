@@ -1,0 +1,5 @@
+# The always-apply rules reach every seat; this list adds advisory rules.
+# Per-playbook principles only (design/research).
+rules = ["principle-exhaust-the-design-space", "principle-experience-first", "principle-prove-it-works"]
+always_rules = false
+prompt_docs = []

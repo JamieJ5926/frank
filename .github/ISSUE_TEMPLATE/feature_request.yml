@@ -1,0 +1,19 @@
+name: Feature request
+description: Something Frank should be able to do
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: For a change larger than a small fix, describe the need first so the approach can be agreed before anyone writes code.
+  - type: textarea
+    id: need
+    attributes:
+      label: What you need
+      description: The job you are trying to do, and what happens today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+      description: What you would like Frank to do. Optional.

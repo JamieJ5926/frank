@@ -1,0 +1,6 @@
+# nextest settings for tools/master-tests.sh, which runs `cargo nextest run --profile master`.
+# The timeout numbers are the CI profile's: the nextest settings the earlier repository ran in CI.
+# A test that runs longer than period x terminate-after (60 s x 4 = 240 s) is killed and fails, so one hung test cannot hold the
+# master pass. The profile inherits the default profile for everything else.
+[profile.master]
+slow-timeout = { period = "60s", terminate-after = 4 }

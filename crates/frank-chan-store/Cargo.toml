@@ -1,0 +1,22 @@
+[package]
+name = "frank-chan-store"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+anyhow.workspace = true
+frank-chan-types = { path = "../frank-chan-types" }
+frank-fs = { path = "../frank-fs" }
+frank-proc = { path = "../frank-proc" }
+libc = "0.2"
+serde.workspace = true
+serde_json.workspace = true

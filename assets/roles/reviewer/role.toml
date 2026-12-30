@@ -1,0 +1,9 @@
+# Decision-making seats read the repo AGENTS.md (layers, rules, "Steps for a unit pot").
+# Lanes drop it by default since ed76973ba (runtime/setup.rs context_files_for).
+context = ["AGENTS.md"]
+context_sections = ["No unverified state claims", "Git", "Files and machine", "Runaways", "Keys"]
+# A seat on a predefined playbook gets the principles its playbook names, read on demand.
+# Per-playbook principles only (review.md), not the whole set.
+rules = ["principle-fix-root-causes", "principle-prove-it-works", "principle-evidence-before-claims", "principle-test-behavior-not-implementation", "principle-boundary-discipline", "principle-type-system-discipline", "principle-model-the-domain", "principle-minimize-reader-load", "principle-never-block-on-the-human", "principle-guard-the-context-window"]
+always_rules = false
+prompt_docs = []

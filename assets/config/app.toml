@@ -1,0 +1,269 @@
+# App settings for frank-config::app. Embedded at build time, so rebuild after editing.
+# Setting FRANK_APP_CONFIG to a file of the same schema replaces these settings at run time, without a rebuild.
+# defaultModel is the row a run takes when it names no `--model` and the settings name none. It ships the Haiku 5.5 row on the Claude subscription (acceptance runs on it). It is used only while its provider is on: a fresh install has `anthropic` off unless a credential resolves, such as a valid Claude keychain login whose token has not expired, or `frank provider on anthropic` switches it on; the row then reads the keychain login of the Claude subscription. Empty means no default: a run with no `--model` and no settings default takes the `defaultModel` of the first shipped provider, in catalog order, whose credential resolves, and fails with a `no credential` line listing every provider whose auth is not `none` when none does, unless `--safe` takes a login's default model. A non-empty defaultModel must name one row in models.toml.
+
+defaultModel = "anthropic/claude-haiku-5-5"
+# Agent directory name, its env override, and the project config directory name (pi: getAgentDir,
+# ENV_AGENT_DIR, CONFIG_DIR_NAME in packages/coding-agent/src/config.ts).
+agentDirName = ".frank/agent"
+agentDirEnv = "FRANK_CODING_AGENT_DIR"
+# `frank vault open`: the index file name, the Obsidian settings folder, its app file, and the app file's body.
+agentVaultIndex = "00 Index.md"
+obsidianDirName = ".obsidian"
+obsidianAppFile = "app.json"
+obsidianAppBody = "{}\n"
+projectConfigDir = ".frank"
+# Seat directory name under the agent directory and the project config directory (pi: agents.ts:128-147
+# joins "agents" onto both).
+agentsDirName = "agents"
+
+playbooksDirName = "playbooks"
+# Session directory env override and sessions directory name (pi: ENV_AGENT_DIR-style env name
+# in packages/coding-agent/src/config.ts; getSessionsDir joins the agent dir with "sessions").
+sessionDirEnv = "FRANK_CODING_AGENT_SESSION_DIR"
+sessionsDirName = "sessions"
+# Profile env override: the variable `--profile` falls back to (a reference harness's ephemeral env overrides;
+# old Frank: FRANK_PROFILE in frank_chat/src/profile.rs).
+profileEnv = "FRANK_PROFILE"
+# Context file names, one per directory: the first one present wins (pi: CANDIDATES in
+# packages/coding-agent/src/core/resource-loader.ts).
+contextFileNames = ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"]
+# Skip context-file discovery (pi: --no-context-files, resource-loader.ts noContextFiles).
+noContextFiles = false
+# Default file name for `frank --export` without an output path (pi: exportFromFile in
+# packages/coding-agent/src/core/export-html/index.ts). `{name}` becomes the session file's
+# name without a trailing `.jsonl`.
+exportHtmlName = "frank-session-{name}.html"
+# Default file name for `/dump` in the working directory (frank-chat). The file holds the
+# rendered system prompt and then the tools the run offers.
+promptDumpName = "system-prompt-dump.md"
+
+# Asset lookup and seeding (frank-settings::assets). A bundled file is read nearest root first:
+# `<cwd>/<projectConfigDir>`, the agent directory, then the defaults directory under the agent
+# directory. `frank config seed` writes the shipped config files into the defaults directory.
+[assets]
+defaultsDirName = "defaults"
+# Path prefixes under `assets/` that hold seat instructions. They are read from the checkout or an
+# installed tree and never written from the binary, so a deleted or edited seat file stays deleted.
+seatPrefixes = ["prompts/", "agents/", "roles/", "orders/", "guards/"]
+
+[tools]
+maxLines = 2000
+maxBytes = 51200
+# A result over maxBytes keeps its full text in a spill file that the notice names, so the cut part stays readable.
+spillResults = true
+grepMaxLineLength = 500
+grepLimit = 100
+findLimit = 1000
+lsLimit = 500
+diffContextLines = 4
+limitHintMultiplier = 2
+grepDefaultContext = 0
+grepMaxContext = 100
+# Most bytes of line buffer a grep grows to for one file before it searches that file with no limit, one such file at a time in the process. The searchers shared across files stay at 64 KiB or less. The default is 64 KiB x 81, a size the buffer grows through, so a limited search behaves like an unlimited one until the error.
+grepHeapLimitBytes = 5308416
+# Empty puts the local address directory at `local/<root session id>/` under the agent scratch directory. Children of one root share it.
+localDir = ""
+
+# The chat screen's own preferences (the named look, the clock, the footer's contents and the list
+# heights) are settings keys: see docs/configuration.md (layered settings). The bindings the chat answers to are in
+# assets/config/keybindings.toml, overridden by <agent dir>/keybindings.toml. The look values
+# themselves live in the look files under assets/, and the footer's number formats are under
+# [chat.footer]. Its unit and model templates are in the [tui.footer] text table.
+[chat]
+scrollPageOverlapRows = 4
+inputHistoryLimit = 1000
+# Columns `frank lane show` wraps at when the terminal's width cannot be read.
+transcriptWidth = 100
+
+[chat.footer]
+# Number formats of the footer. Token counts print whole below tokensPlainBelow, as thousands with
+# tokensDecimalPlaces places below tokensKiloDecimalBelow, as whole thousands below
+# tokensKiloWholeBelow, as millions with tokensDecimalPlaces places below tokensMegaDecimalBelow,
+# and as whole millions from there up.
+contextPercentDecimals = 1
+tokensPlainBelow = 1000
+tokensKiloDecimalBelow = 10000
+tokensKiloWholeBelow = 1000000
+tokensMegaDecimalBelow = 10000000
+tokensDecimalPlaces = 1
+# A cost below costSmallBelowCents cents prints costSmallDecimals places, else costDecimals.
+costSmallBelowCents = 1
+costSmallDecimals = 4
+costDecimals = 2
+secondsDecimals = 1
+rateDecimals = 1
+
+[bash]
+# Empty finds bash the way pi does: /bin/bash, then bash on PATH, then sh. A set path must exist.
+shell = ""
+shellFlag = "-c"
+maxTimeoutSecs = 2147483.647
+# Empty puts spill files in the agent scratch directory.
+spillDir = ""
+spillFilePrefix = "frank-bash"
+spillFileExtension = ".log"
+# Empty puts a background job's capture in `jobs` under the agent scratch directory. The capture
+# holds the job's stdout and stderr together.
+jobCaptureDir = ""
+jobCaptureExtension = ".log"
+# A named service (`bash` with `name`) is ready when its `ready.log` regex matches its output and
+# its `ready.port` accepts a connection on serviceReadyHost. serviceReadyTimeoutSecs is how long
+# those conditions get when the call sets no `ready.timeout`.
+serviceReadyHost = "127.0.0.1"
+serviceReadyTimeoutSecs = 30.0
+exitGraceMs = 100
+tailRetentionMultiplier = 2
+# Spill caps, from old Frank: 16 MiB per spill file, 2 GiB across all spill files, kept 7 days,
+# and protected for 24 hours.
+spillMaxBytes = 16777216
+spillMaxTotalBytes = 2147483648
+spillRetainSecs = 604800
+spillProtectSecs = 86400
+# Seconds between sweeps of the spill directory. The daemon sweeps on its own timer, never on a spill write.
+spillSweepSecs = 60
+# Bytes kept from the start and the end of each command's output, stdout and stderr together: 3 MiB each.
+streamHeadBytes = 3145728
+streamTailBytes = 3145728
+
+# Auto-compaction limits (pi compaction.ts and utils.ts). The permille keys are thousandths of
+# compaction.reserveTokens.
+[compaction]
+# Chars per token in the chars/4 estimate of a message's size.
+charsPerToken = 4
+# Chars an image block counts as in that estimate.
+imageChars = 4800
+# Longest tool result kept in the summary transcript, in chars.
+toolResultMaxChars = 2000
+# Longest file content a write or edit call keeps in a summary request, in chars.
+toolArgsMaxChars = 500
+# 800 is 0.8 of compaction.reserveTokens. It sizes only the extractive summary, and the LLM
+# summary's cap is compaction.summaryTokens.
+summaryBudgetPermille = 800
+# 500 is 0.5 of compaction.reserveTokens for a split turn's prefix. It sizes only the extractive
+# summary, and the LLM summary's cap is compaction.summaryTokens.
+turnPrefixBudgetPermille = 500
+# Tokens kept free in the context window for the summary call's reply when its cap is clamped.
+contextReserveTokens = 4096
+# Bytes of prompt per token in that clamp. 2 is the conservative side. A measured session had
+# 672982 bytes for 289527 tokens, about 2.3 bytes a token, so 2 overestimates the prompt.
+promptBytesPerToken = 2
+
+# Supervised child settings (the MCP servers today): the stop order's grace periods and the restart
+# policy after a crash.
+[children]
+# Characters of a child's stderr kept as the tail shown in its error (pi packages/mcp stdio.ts, 746d995).
+stderrTailChars = 2000
+# Milliseconds a stdio child has to exit after its stdin closes, before SIGTERM (pi packages/mcp stdio.ts, 746d995).
+stdinCloseGraceMs = 500
+# Milliseconds a child has after SIGTERM, before SIGKILL (pi packages/mcp stdio.ts, 746d995, and a second reference harness).
+termGraceMs = 2000
+# Milliseconds any process left in a child's group gets after SIGTERM, once the child itself has
+# exited, before SIGKILL. A wrapper such as npx or uvx often leaves its children behind.
+groupKillGraceMs = 2000
+# Most restarts of one child inside restartWindowMs before it stays down. Frank's own limit: a reference
+# harness's broker caps no restart count (broker.ts:1045-1066).
+restartMax = 3
+# Length in milliseconds of the window restartMax counts restarts in. Frank's own limit.
+restartWindowMs = 60000
+# Milliseconds waited before each restart (a reference harness's broker uses a 1 s base). The
+# failure count is not reset by a long run: restartMax counts every restart inside restartWindowMs.
+restartBackoffMs = 1000
+
+# MCP client settings (pi runtime.ts and packages/mcp stdio.ts, 746d995). configFile is read from
+# the agent directory and from a trusted project's .frank directory. The stop and restart settings
+# moved to [children].
+[mcp]
+configFile = "mcp.json"
+# Seconds a `!command` credential value may run before the lookup fails.
+commandTimeoutSecs = 10
+# Milliseconds between polls of a running `!command` child.
+commandPollMs = 10
+# Shell that runs a `!command` credential value, and the flag before its text.
+commandShell = "sh"
+commandShellFlag = "-c"
+requestTimeoutSecs = 60
+protocolVersions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
+clientName = "frank"
+# Seconds the startup waits for each server to connect (pi's MCP docs, line 100: the first prompt waits
+# up to 10 s for servers with direct tools).
+startupWaitSecs = 10
+# Bytes of an MCP tool's text result kept; longer text is cut in the middle (pi truncate.ts).
+outputMaxBytes = 20480
+# Longest model-facing MCP tool name (pi extensions/mcp/tools.ts createMcpToolName).
+maxToolNameLength = 64
+# Delays in milliseconds before each retry of a connect to a `url` server that answers 408, 429
+# or 5xx (pi runtime.ts CONNECT_RETRY_DELAYS_MS, 746d995). Two entries give three attempts.
+httpRetryDelaysMs = [250, 1000]
+# Longest the closing DELETE to a `url` server may take, in milliseconds (pi close(), 1 s).
+httpCloseTimeoutMs = 1000
+# Most bytes one SSE event from a `url` server may hold (pi DEFAULT_MAX_MESSAGE_BYTES, 16 MiB).
+httpMaxSseEventBytes = 16777216
+# Localhost port `frank mcp login` listens on for the browser redirect. The redirect URI is
+# `http://127.0.0.1:<port>/callback`, which is the value the server registers the client with.
+oauthCallbackPort = 3345
+# Seconds `frank mcp login` waits for the browser after it shows the authorize URL.
+oauthLoginTimeoutSecs = 300
+# Seconds before expiry a stored MCP access token is refreshed (a reference harness's oauth-flow.ts refresh skew).
+oauthRefreshSkewSecs = 60
+
+# The MCP config files `frank mcp import` copies servers from, keyed by the tool name `--from`
+# accepts. Each entry is read in order and the first definition of a name wins. `{home}` is the
+# home directory and `{cwd}` the working directory; a tool's own file shape decides how its
+# servers are read (a reference harness's discovery/claude.ts, cursor.ts and vscode.ts).
+[mcp.import]
+claude-code = ["{home}/.claude.json", "{home}/.claude/mcp.json", "{cwd}/.claude/.mcp.json", "{cwd}/.claude/mcp.json"]
+cursor = ["{home}/.cursor/mcp.json", "{cwd}/.cursor/mcp.json"]
+vscode = ["{cwd}/.vscode/mcp.json"]
+
+# `/share` and `frank share` (frank-session::share). A session page is sealed under a fresh random
+# key and uploaded; the link carries the key as its fragment, which no request sends.
+[share]
+# The store a sealed page goes to: "gist" through gistCommand, or "server" through serverUrl.
+store = "gist"
+# The viewer a link opens. `{id}` becomes the store's id and the key follows as the fragment. Empty
+# prints the store's own address instead, so the link still carries the key.
+viewerUrl = ""
+# The endpoint store = "server" posts the sealed page to, and the fallback a refused gist uses.
+# Empty turns both off.
+serverUrl = ""
+# The command a gist store runs: `<command> gist create`.
+gistCommand = "gh"
+gistFileName = "session.frank-share.txt"
+gistDescription = "Frank session, encrypted"
+# The largest sealed page a store accepts, in bytes (a gist's raw download stops at 10 MB).
+maxBytes = 5242880
+# Seconds a `server` store's upload or fetch waits for the endpoint's answer before it is cancelled.
+# The `gist` store runs `gh gist create` and `gh gist view` with no timeout.
+timeoutSecs = 30
+# `frank share open` writes the decrypted page under the temporary directory at this name, `{id}`
+# being the store's id, and runs openCommand on it. `--print` writes the page and skips the command;
+# on a host without `open`, set openCommand = "xdg-open".
+openName = "frank-share-{id}.html"
+openCommand = "open"
+
+# Skill discovery (pi skills.ts: the `skills` directory under the agent and project config
+# directories, loadSkills at :426-459). Names and descriptions longer than these are warned about
+# and still loaded (pi MAX_NAME_LENGTH and MAX_DESCRIPTION_LENGTH, skills.ts:11 and :14).
+[skills]
+dirName = "skills"
+maxNameLength = 64
+maxDescriptionLength = 1024
+# A skill file larger than this is reported and not loaded (1 MiB).
+maxFileBytes = 1048576
+
+# Context-file imports (frank-loader::context). Total bytes of imported text inlined into context files in one load; past it, expansion stops with one diagnostic and the remaining `@path` lines stay as written.
+[context]
+maxExpandedBytes = 1048576
+
+# Prompt template discovery (pi prompt-templates.ts: the `prompts` directories, :235-236). The
+# first line of a template's description is cut to descriptionMaxChars, with "..." appended when
+# it was longer (pi prompt-templates.ts:137-138, the literal 60).
+[promptTemplates]
+dirName = "prompts"
+descriptionMaxChars = 60
+
+# The strings Frank prints: the embedded files under assets/text/ when empty. A path here replaces that table whole,
+# with no per-key merge, and a missing key fails the load.
+[text]
+file = ""

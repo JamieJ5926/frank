@@ -1,0 +1,24 @@
+[package]
+name = "frank-panel"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+toml.workspace = true
+tokio = { workspace = true, features = ["net", "rt", "time", "io-util", "sync", "signal"] }
+frank-machine = { path = "../frank-machine" }
+frank-panel-tabs = { path = "../frank-panel-tabs" }
+frank-rpc = { path = "../frank-rpc" }
+
+[lints]
+workspace = true

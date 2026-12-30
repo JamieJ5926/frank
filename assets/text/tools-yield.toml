@@ -1,0 +1,10 @@
+# The yield tool's BLOCKED guidance (master plan item D4). The refusal texts live in
+# crates/frank-tools-lanes/src/tools/yield_tool/blocked.rs; this table is the
+# shipped yield text and carries the rule they state.
+#
+# `take_named_default`: a unit that would stop BLOCKED on a reversible choice (a design
+# choice, a scope question, a default it can name) takes its named default, records it
+# under a `Decisions:` line in its report, and finishes its unit. Only a real user-only
+# choice (money, a missing credential, deleting data, force-push, a message outside the
+# run) keeps BLOCKED, sent to the root as a hub queue item.
+[tools.yield]

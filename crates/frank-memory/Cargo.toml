@@ -1,0 +1,30 @@
+[package]
+name = "frank-memory"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+chrono = { workspace = true, features = ["clock"] }
+frank-archive = { path = "../frank-archive" }
+frank-fs = { path = "../frank-fs" }
+frank-session = { path = "../frank-session" }
+frank-settings = { path = "../frank-settings" }
+frank-tool-api = { path = "../frank-tool-api" }
+frank-tool-trait = { path = "../frank-tool-trait" }
+frank-types = { path = "../frank-types" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["rt"] }
+tokio-util.workspace = true
+uuid.workspace = true

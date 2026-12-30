@@ -1,0 +1,39 @@
+name: Bug report
+description: Something Frank does wrong
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Do not report a security problem here. Use the private report link on the issue chooser (SECURITY.md).
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected and what Frank did instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Command and output
+      description: The exact command you ran and what it printed. Paste the output, not a summary.
+      render: shell
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Frank version or commit
+      description: The output of `frank --version`, or the commit you built.
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - macOS
+        - Linux
+        - Other
+    validations:
+      required: true

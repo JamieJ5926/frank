@@ -1,0 +1,1 @@
+You edited code in this turn, but no passing check has run since the last edit. Run the project's build, test or lint command for what you changed, in the foreground, and fix any failure. If no check applies, say so in one line and finish.

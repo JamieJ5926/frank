@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="manifest" href="/portal/frank.webmanifest">
+<link rel="apple-touch-icon" href="/portal/icon-180.png">
+<link rel="icon" type="image/png" href="/portal/icon-180.png">
+<meta name="apple-mobile-web-app-title" content="Frank">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#2b2b2b" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f4f0e6" media="(prefers-color-scheme: light)">
+<title>frank</title>
+<link rel="stylesheet" href="/portal/style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="#home">frank</a>
+  <button class="search" data-act="palette" aria-label="Open anything"><span class="s-long">Search projects, posts, research, plans…</span><span class="s-short">Search</span><kbd>/ ⌘K</kbd></button>
+  <button class="quiet" data-act="aside" id="asideBtn" aria-expanded="false">side panel</button>
+  <span class="live" id="live"></span>
+  <button class="quiet" data-act="theme" id="themeBtn"></button>
+</header>
+<nav class="rail" id="rail" aria-label="Pages and projects"></nav>
+<button class="rail-fold" id="railFold" data-act="railfold"></button>
+<div id="banner" aria-live="polite"></div>
+<main id="view"></main>
+<nav class="bottom" aria-label="Screens"></nav>
+<div id="overlay" hidden></div>
+<div id="toast" role="status" aria-live="polite"></div>
+<script type="module" src="/portal/app.js"></script>
+</body>
+</html>

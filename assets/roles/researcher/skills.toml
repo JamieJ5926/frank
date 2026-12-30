@@ -1,0 +1,3 @@
+# Launched as a child lane, which opens with skill://playbooks/worker.md. Autoloads nothing (listed = empty, no prompt cost); the catalog only lets it resolve that file.
+autoload = []
+catalog = ["playbooks", "swarm"]

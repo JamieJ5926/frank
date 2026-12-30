@@ -1,0 +1,3 @@
+header: Parallel: {done}/{total} done, {running} running...
+child: {agent}[ {name}]: {status} · {tools} tools[ · {usage}][ · {last_tool}]
+usage: [↑{input}][ ↓{output}][ ${cost}]

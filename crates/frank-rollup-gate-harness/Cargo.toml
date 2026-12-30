@@ -1,0 +1,22 @@
+[package]
+name = "frank-rollup-gate-harness"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "frank-rollup-gate-harness"
+path = "src/main.rs"
+test = false
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+frank-archive = { path = "../frank-archive" }
+frank-session = { path = "../frank-session" }
+frank-types = { path = "../frank-types" }
+rusqlite = { version = "0.40", features = ["bundled"] }

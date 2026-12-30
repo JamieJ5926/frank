@@ -1,0 +1,191 @@
+# Built-in deny and ask patterns. Compiled into the binary and loaded before the user's safety.denyFile.
+#
+# Matching runs on the command text with each run of whitespace collapsed to one space (a run that
+# holds a newline collapses to a newline, so a power command on its own line stays anchored).
+#   deny, ask       literal words. A bash command is split into simple commands first, quotes removed
+#                   and redirections dropped, so `grep -r mkfs .` is not a `mkfs` command. A literal
+#                   matches a simple command whose program word is its first word, or ends in `.` and
+#                   the program name (`mkfs` matches `mkfs.ext4`), and whose later words start with its
+#                   later words. Behind a wrapper (see `wrappers`) the program may be any later word. A
+#                   command that does not parse, or runs a shell or `eval`, is matched as text.
+#   denyRegex,      regular expressions in Rust `regex` syntax, matched on the command text. No
+#   askRegex        lookaround, no backreferences. On a bash command that parses and names no shell or
+#                   `eval`, the quoted strings and heredoc bodies are blanked first, so a pattern sees
+#                   what the command runs and not the words an argument carries. A command
+#                   substitution inside one runs, so it is not blanked. The value of a leading
+#                   `NAME=value` word is also read as command text, so a command in it is checked as one.
+#
+# A user's safety.denyFile entries append to these lists. A pattern here can be repeated in the
+# user's file, but the file never removes one of these.
+#
+# A recursive force delete is a rule of its own, because the text of a command cannot say whether a
+# delete is real or where it points. The policy reads each `rm` call out of the command as a shell
+# would (quotes, a backslash, `$'...'`, `$VAR`, `~`, command substitutions and heredocs, and the
+# separators `; && || | & ( )` and a newline), and if that call has both a recursive and a force flag,
+# every path it names must resolve inside one of deleteRoots, or the call is refused. A session
+# directory at or above a home folder grants less (see deleteRoots). Inside a root or
+# not, it is also refused for the home directory and for protectedPaths (below). A word whose
+# value the scanner cannot know (an unset variable, `$1`, the output of a substitution, a `for` loop's
+# variable over a glob) is refused as a target, because the shell may name anything there. A command the
+# scanner cannot place falls to deleteRegex, which is matched on the command text as written: a shell
+# behind `sh -c` or `eval`, and a program word the scanner cannot name whose flags are not a recursive
+# force delete. `git rm --force` and `docker rm --force` are not deletes: `rm` counts only at the program
+# word, or behind a wrapper such as `sudo` or `find -exec`.
+
+deny = [
+  'mkfs',
+  'dd if=',
+]
+
+denyRegex = [
+  # A write to a disk device. A redirect is not a word, so this is a regex over the text.
+  '>\s*/dev/(?:sd|nvme)',
+  # Fork bomb: a function that pipes into a background copy of a name, such as `:(){ :|:& };:`.
+  # The name is any run of characters that are not space or shell syntax, so emoji and `,` and `@`
+  # names count. `${x}` in the body is allowed. `&&` and `&>` are not the background `&`.
+  '(?:function\s+[^\s(){}|&;<>$\x27"]+\s*(?:\(\s*\))?|[^\s(){}|&;<>$\x27"]+\s*\(\s*\))\s*\{(?:\$\{[^}]*\}|[^}])*[^\s(){}|&;<>$\x27"]+\s*\|\s*[^\s(){}|&;<>$\x27"]+\s*&(?:[^&>]|$)',
+  # Spawn loop: `while true; do bash & done`.
+  '\bwhile\s+(?:true|:|1)\s*;?\s*do\b[^;]*&\s*done',
+  '\bfork\s+while\b',
+  # Recursive chmod or chown on a root path, with or without a mode or owner argument.
+  '\bch(?:mod|own)\s+-R\s+(?:\S+\s+)?/(?:\s|$)',
+  # Power commands at the start of a line or command, after a separator, or after sudo and its
+  # flags. Only an absolute path prefix (`/sbin/reboot`) is allowed, so `bin/reboot` stays allowed.
+  '(?:^|[;&|(\n]|\bsudo +(?:-[^\s;&|]+ +(?:[^-\s;&|][^\s;&|]* +)??){0,4}?)\s*(?:/\S*/)?(?:shutdown|reboot|poweroff|halt)(?:\s|$)',
+]
+
+# Programs that run another program named in their arguments. A literal in deny or ask also matches
+# the program behind one of these.
+wrappers = [
+  'sudo', 'doas', 'env', 'nice', 'nohup', 'time', 'timeout', 'stdbuf', 'ionice', 'xargs', 'exec',
+  'find', 'watch', 'chroot', 'setsid', 'flock', 'nsenter', 'command', 'builtin', 'function', 'eval', 'coproc',
+]
+
+# Path prefixes that name a device. A command that writes to one writes no file, so `project` mode asks nothing
+# for it and a protected path never matches it. Built-in only, as `wrappers` is.
+devicePaths = ['/dev/null', '/dev/std', '/dev/tty', '/dev/fd/']
+
+# Where a recursive force delete may run. A path named by the delete must resolve strictly inside
+# one of these, so the root itself cannot be deleted. `{cwd}` is the session working directory,
+# `{tempDir}` the temp directory the process would use, `{agentDir}/<path>` a path under the agent
+# directory, and `{env:NAME}` the value of an environment variable, which is skipped when it is not
+# set. A relative entry is taken against `{cwd}`. `{lanesDir}` is the configured lanes root (`lanes.workspaceDir`,
+# or `{agentDir}/lanes` when that is empty). It adds an allowance: a `lane-<digits>` folder inside it is deletable, and it never removes what the other roots grant, so `{agentDir}/lanes` still grants everything under it as before.
+# `{laneFolder}` is the lane's own folder (workspace root plus lane id), skipped outside a lane.
+# It lets a lane delete only what is inside its own folder, not the folder itself.
+# When the session directory is a home folder or a folder above one, `{cwd}` is not a project root: it
+# grants no recursive delete of anything directly in it or directly in a home folder. Deeper paths,
+# projects under home and the other roots are unchanged.
+deleteRoots = [
+  '{cwd}',
+  '{tempDir}',
+  '/tmp',
+  '{env:CARGO_TARGET_DIR}',
+  '{agentDir}/lanes',
+  '{lanesDir}',
+  '{laneFolder}',
+]
+
+# What a recursive force delete never takes, whatever deleteRoots says: the home directory, a folder
+# above it, each path here, a folder above one and anything inside one. An entry is `~`, `~/<path>` or
+# an absolute path. `~` and the home rule cover both the HOME of the frank process (not of the call's
+# `env`) and the login user's home from the account record (getpwuid), because the installed launcher
+# sets HOME to a Frank-owned folder; a failed lookup leaves HOME only. A command's own `~` expands
+# from HOME. A user's safety.denyFile may add entries with its own protectedPaths, and never removes one.
+protectedPaths = [
+  '~/.ssh',
+  '~/.aws',
+  '~/.gnupg',
+  '~/.kube',
+  '~/.azure',
+  '~/.docker',
+  '~/.config/gcloud',
+  '~/.config/gh',
+  '~/Library/Keychains',
+]
+
+# A recursive force delete the scanner could not read, so its paths could not be checked.
+deleteRegex = [
+  # Both flags in one token (`-Rf`, `-fR`), or as separate tokens in either order, or as long
+  # options. Tokens do not cross `;`, `&`, `|` or a bare newline, only a space or a
+  # backslash-newline line continuation.
+  '\brm(?: |\\\n)+(?:[^\s;&|]+(?: |\\\n)+)*?-[a-zA-Z]*(?:[rR][a-zA-Z]*[fF]|[fF][a-zA-Z]*[rR])',
+  '\brm(?: |\\\n)+(?:[^\s;&|]+(?: |\\\n)+)*?(?:-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)(?: |\\\n)+(?:[^\s;&|]+(?: |\\\n)+)*?(?:-[a-zA-Z]*[fF][a-zA-Z]*|--force)',
+  '\brm(?: |\\\n)+(?:[^\s;&|]+(?: |\\\n)+)*?(?:-[a-zA-Z]*[fF][a-zA-Z]*|--force)(?: |\\\n)+(?:[^\s;&|]+(?: |\\\n)+)*?(?:-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)',
+  # An unreadable `rm` whose long options are unique prefixes (`--recurs --forc`, which GNU rm reads as
+  # `--recursive --force`). Only `--r...` and `--f...` are options of rm that matter here. The `rm` must
+  # be a program word: after a separator, a quote, `!`, `{`, `$(`, a keyword (`do`, `then`), a shell
+  # (`sh -c`, `eval`) or a wrapper, so `git rm --force` is not a delete.
+  '(?:^|[;&|(){}\n`\x27"!]|\$\(|\b(?:do|then|else|elif|if|while|until|sudo|doas|env|xargs|exec|nohup|time|nice|timeout|find|watch|command|builtin|eval|sh|bash|zsh|dash|ksh)\b[^;&|\n]*?)\s*(?:\S*/)?rm(?: |\\\n)+(?:[^\s;&|]+(?: |\\\n)+)*?--[rf]',
+]
+
+ask = []
+
+askRegex = []
+
+# The `project` approval mode asks before a call in these lists, unless the box stops it and the call
+# runs without it. Each entry is the leading words of a command, as `deny` reads them: after a wrapper
+# (see `wrappers`), past `git -C <dir>` style global options, and `python -m pip` is read as `pip`. A
+# user's safety.denyFile may append to either list.
+#   publishes   the command publishes, sends or reaches another machine's service.
+#   usesNetwork the command fetches, installs or opens a network connection.
+# `rsync` is not listed: a copy to a host (`host:path`) publishes, and the gate reads that operand itself.
+publishes = [
+  'git push',
+  'npm publish',
+  'pnpm publish',
+  'yarn publish',
+  'bun publish',
+  'cargo publish',
+  'gh',
+  'twine upload',
+  'gem push',
+  'docker push',
+  'mail',
+  'sendmail',
+  'ssh',
+  'scp',
+  'sftp',
+  'aws',
+  'gcloud',
+  'az',
+]
+
+usesNetwork = [
+  'curl',
+  'wget',
+  'git fetch',
+  'git pull',
+  'git clone',
+  'git ls-remote',
+  'npm install',
+  'npm ci',
+  'npm add',
+  'pnpm install',
+  'pnpm add',
+  'pnpm ci',
+  'yarn install',
+  'yarn add',
+  'bun install',
+  'bun add',
+  'pip install',
+  'pip3 install',
+  'uv pip install',
+  'uv add',
+  'cargo install',
+  'cargo fetch',
+  'cargo update',
+  'brew',
+  'apt',
+  'apt-get',
+  'nc',
+  'netcat',
+  'telnet',
+  'ftp',
+]
+
+# The host names, beside the loopback IP addresses, that a `curl` or `wget` in `usesNetwork` may name and still run
+# with no question in `project` mode (any case). Only the built-in defaults read it: a deny file cannot set it.
+loopbackHosts = [
+  'localhost',
+]

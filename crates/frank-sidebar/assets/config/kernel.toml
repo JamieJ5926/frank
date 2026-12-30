@@ -1,0 +1,23 @@
+# Shipped per-role kernel tier defaults for the eval tool.
+# Read through panel_assets; never compiled in.
+#
+# A role folder's `role.toml` `kernel` key is the override and wins over every
+# value here. These values only answer what a role falls back to when its own
+# folder names no tier, so a lane keeps a tier before anyone writes one into
+# its folder.
+#
+# Values: `rust` (in-process Rust kernel), `ipython` (IPython kernel, on demand
+# only), `shell` (shell out to python3, no kernel).
+#
+# From FRANK-EVAL-KERNEL-SPIKE-1018 section 6: the Rust tier for pots and
+# leaves, IPython on demand for the root. Both live here as data, so changing a
+# default is an edit to this file and never a code change.
+
+[defaults]
+# Tier for any role with no row in [roles]. Lanes are the bulk of the fleet.
+lane = "rust"
+
+[roles]
+# Per-role pin, checked before `defaults.lane`. The root keeps full Python and
+# JS kernels as an external adapter off the pots' path.
+root = "ipython"

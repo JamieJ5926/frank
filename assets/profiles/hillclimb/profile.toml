@@ -1,0 +1,7 @@
+# The hillclimb loop: one change, one measurement, keep or revert. This profile carries the
+# generic hillclimb playbook and no model rows: the loop runs on whatever models the settings
+# resolve. No GPU or host specifics; point the settings at the machine under test.
+
+[models]
+
+[playbooks]

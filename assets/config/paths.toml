@@ -1,0 +1,13 @@
+# Machine-local paths Frank falls back to (frank-settings::paths). Read nearest asset root
+# first, so `<agent dir>/config/paths.toml` or a trusted project's `.frank/config/paths.toml`
+# overrides this copy. A value of `~` or starting with `~/` expands against the home directory, an
+# absolute value is used as written, and any other value is under the agent directory, so
+# `FRANK_CODING_AGENT_DIR` moves it. `frank config paths` prints every key here, resolved.
+
+# Where a full tool result and a background job's captured output spill.
+scratchDir = "scratch"
+# Fallback session directory when `sessionDir` is unset. The variable named by `sessionDirEnv` in
+# `app.toml` replaces it in `frank config paths`, as it does for a run.
+sessionDir = "sessions"
+# Fallback metrics index file when `metrics.dbPath` is unset.
+metricsDb = "metrics.sqlite"

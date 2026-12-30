@@ -1,0 +1,42 @@
+---
+name: swarm
+description: "Fan out N parallel workers, drain them, and return one report. Use for /skill:swarm, 'swarm this', or parallel coverage, races, gauntlets, and exploration."
+---
+
+# Swarm
+
+## Start
+
+Open a todolist with one entry per phase before launching anything.
+
+1. Frame
+2. Fan out
+3. Aggregate
+4. Report
+
+## Phase A: Frame
+
+1. State the done predicate and the artifact or report the swarm must return.
+2. Choose the shape. Partition into slices, race N workers on identical briefs, or mix both. For a race or mixed shape, declare `first pass`, `rank all`, or `best-of` before spawning.
+4. Pick the worker seat by what the worker does. A worker that reads, searches, maps code or runs read-only command lookups is `agent: "explorer"`. A worker that runs read-only timing commands or writes its own research file is `agent: "researcher"` (a `researcher` builds nothing, so build checks stay with the parent or writing pot). Only a worker that edits files gets a seat with `edit` or `write`, such as `implementer`. A seat with `edit` or `write`, the default `task` seat included, gets its own git worktree and its own cargo target clone. A read-only seat runs in the checkout with neither, so a reading swarm never uses a writing seat. The seat's role sets the model. Root chat may set `effort` or `model` per worker for the job; a lane caller (inside a pot, lead or any `task` child) must omit `model`, `effort`, `preset`, `profile` and `reviewers` on `task` items because Frank refuses them from lanes. If a `task` call to `researcher`, `implementer` or `planner` is refused as switched off, use `explorer` for read-only workers and do the edits yourself, or switch the seat on first with `frank role on <name>`.
+5. Give each worker its own writable output when it writes. When workers verify or measure commits, each brief names the exact SHAs. A measurement brief also names the method (sample count, what one sample is, order). The worker records both in its result.
+
+## Phase B: Fan out
+
+Spawn all N workers in one `task` call, each item with the step 4 seat in `agent`. Root spawns explorers itself; a `researcher` fanning out inside its own assigned brief also spawns `explorer` workers itself in one flat batch. An `explorer` has no `task` tool, so the swarm stays one level deep, and read-only workers get no worktree. A `researcher` caller never spawns other `researcher` workers for its swarm slices, never nests swarms, and synthesises the replies itself (no synthesizer child). When slices need a planning lead, the lead is `agent: "planner"`, which can spawn explorers and cannot edit. Lane callers omit `model` and `effort` on every item; never name unrelayed model ids on `reviewers:` or `panel for` lines in briefs passed down from a lane.
+
+### Research breadth from a researcher
+
+When a `researcher` brief spans three or more independent sources, repositories or queries inside its one assigned question (or explicitly asks for a swarm or wide breadth), the `researcher` runs this flat fan-out itself with `agent: "explorer"` workers (3-8 slices normally, up to 12 only for an explicit wide ask; disjoint sub-slices inside its own scope; respect the brief's `Sources:` line and any effective `Research: off`). Caller-level fan-out across sub-questions still belongs to the pot, track lead or root. `explorer` lacks `web_search` and `webfetch`, so the `researcher` runs those calls itself in parallel batches. A narrow 1-2 lookup brief does not swarm.
+
+Every brief stands alone. Include the goal, scope, exact slice or race arm, how to verify, and what to report. Reports use `PASS`, `ISSUES`, or `BLOCKED` with evidence. A worker that can prove a defect reports `ISSUES` and lists every issue it can prove, not only the first.
+
+If a worker drops out, proceed with N-1 and note it.
+
+## Phase C: Aggregate
+
+Read the terminal results. Drop a result that does not record the SHAs and method its brief names, and respawn that worker once. After a second miss, record a gap. A gap does not count as a pass. For coverage, every required slice needs a result. For a race, apply the selection rule declared up front. Use first pass, rank all, or best-of. Do not paste raw worker dumps.
+
+## Phase D: Report
+
+Return one consolidated in-chat report with the table, issue one-liners, gaps or dropouts, and the race rule when used.

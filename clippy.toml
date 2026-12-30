@@ -1,0 +1,3 @@
+# clippy::large_futures (deny in Cargo.toml [workspace.lints.clippy]) reads this size in bytes.
+# A future awaited by value sits in its caller's stack frame, and the main thread has 8 MB: 64 KB is the most one may hold.
+future-size-threshold = 65536

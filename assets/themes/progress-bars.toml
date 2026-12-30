@@ -1,0 +1,37 @@
+# Progress-bars chat theme: a profile of the default theme that draws the Agents tab rows with a
+# bar per agent. It sets only the key below and every other key keeps the default theme's value.
+# The bar's width comes from panelProgressBarWidth of the default theme; its shading comes from the pot's state.
+
+panelAgentsProgress = "bars"
+
+# Panel colours. Each is a 256-colour palette index: the panel design's colour nearest to it.
+# Per-model fixed colours.
+modelPot = 208
+modelPlanner = 183
+modelExplorer = 81
+modelImplementer = 78
+modelReviewer = 203
+# Usage graph segments: input, cache-read input, output, cache read, cache write.
+usageInput = 44
+usageKin = 75
+usageKout = 214
+usageKcr = 141
+usageKcw = 211
+# Status colours: run, gate, wait, stall, done, fail.
+statusRun = 220
+statusGate = 177
+statusWait = 75
+statusStall = 208
+statusDone = 77
+statusFail = 203
+# Meter colours: ok, warm, hot, cool, and the empty part of a meter.
+meterOk = 114
+meterWarm = 221
+meterHot = 203
+meterCool = 75
+meterRemainder = 237
+# Panel box borders and dividers.
+boxBorder = 240
+boxDivider = 244
+# The popup surface.
+popupSurface = 235

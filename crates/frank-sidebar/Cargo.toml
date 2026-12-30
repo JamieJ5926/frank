@@ -1,0 +1,33 @@
+[package]
+name = "frank-sidebar"
+version = "0.0.0"
+edition = "2024"
+
+# Old Frank's side panel, copied verbatim (the user, 2026-10-30, AGENTS.md rule 17). No workspace lints.
+[lib]
+path = "lib.rs"
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+crossterm = "0.29"
+libc = "0.2"
+ratatui = "0.30"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2.workspace = true
+toml = "0.8"
+unicode-width = "0.2"
+tui-piechart = "=1.0.2"
+frank-commands = { path = "../frank-commands" }
+frank-fmt = { path = "../frank-fmt" }
+frank-lanes = { path = "../frank-lanes" }
+frank-loader = { path = "../frank-loader" }
+frank-types = { path = "../frank-types" }
+
+# The crate is linted under the same three denies as the root [workspace.lints.rust] (not its unused_crate_dependencies warn); its verbatim root modules opt out in lib.rs (an earlier issue).
+[lints.rust]
+dead_code = "deny"
+unused_imports = "deny"
+unused_variables = "deny"

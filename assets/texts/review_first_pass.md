@@ -1,0 +1,1 @@
+- Review, then verify, in separate calls: never put a verifier in the same task list as a reviewer. Start the verifier in its own task call only after every reviewer on that head has returned PASS. Docs helpers may run beside reviewers, not beside the verifier on a later head.

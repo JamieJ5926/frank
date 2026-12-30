@@ -1,0 +1,1 @@
+Show the user a looping preview of an fx preset over a sample widget. The user approves or rejects it from the card. The tool result is `approved` or `rejected`. A reply the user typed instead is returned as typed and is not an approval by itself.

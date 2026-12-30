@@ -1,0 +1,6 @@
+# Implementer takes the ladder variant v2 shape (results-ladder.tsv: same pass rate as v1 and v3 at 292k tokens a run against 652k and 558k).
+context = ["AGENTS.md"]
+# Per-playbook principles only (bug-fix.md), not the whole set.
+rules = ["principle-fix-root-causes", "principle-prove-it-works", "principle-evidence-before-claims", "principle-boundary-discipline", "principle-type-system-discipline", "principle-sequence-verifiable-units", "principle-make-operations-idempotent", "principle-outcome-oriented-execution"]
+prompt_docs = []
+always_rules = false

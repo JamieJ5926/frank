@@ -1,0 +1,3 @@
+# The always-apply rules reach every seat; this list adds advisory rules.
+rules = []
+prompt_docs = []

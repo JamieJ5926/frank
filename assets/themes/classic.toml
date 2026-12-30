@@ -1,0 +1,86 @@
+# Classic chat theme: old Frank's palette mapped to 256-colour indices. Classic is a profile of the
+# default theme, not a second full theme: it sets only the keys below and every other key keeps
+# the default theme's value, so a change to the default's code, diff, panel or footer colours
+# reaches classic too. userLabel 75 (Palette.info, 95,175,255), assistantLabel 141 (Palette.misc,
+# 175,135,255), inputBorder 205 (old Frank's input accent, 255,95,175), inputBorderNormal 220,
+# headingColour 183 and linkColour 75 (a pale purple and the info blue, so neither matches the
+# label or the code).
+# Source: earlier Frank release 362917b0 crates/frank_chat/src/ui/theme.rs:75-98 and
+# crates/frank_chat/src/ui/chat/input_bar.rs:285.
+
+userLabel = 75
+assistantLabel = 141
+headingColour = 183
+linkColour = 75
+inputBorder = 205
+# The frame's colour while vim mode holds the draft in Normal mode, in Visual mode, and the
+# approval row's title.
+inputBorderNormal = 220
+inputBorderVisualColour = 141
+approvalTitleColour = 220
+inputTitleColour = 15
+inputTitleBold = true
+# The Agents tab's row colours, old Frank's sidebar values where it had one: rolePot 215 (its
+# highlight), rolePlanner 141 (its misc, 175,135,255), roleExplorer 75 (its info, 95,175,255); the
+# implementer and reviewer keep the default's 78 and 203. All five are distinct on the dark background.
+rolePot = 215
+rolePlanner = 141
+roleExplorer = 75
+roleImplementer = 78
+roleReviewer = 203
+
+# Panel colours. Each is the panel design's colour as hex (`#rrggbb`); a palette index also reads.
+# Per-model fixed colours.
+modelPot = "#ffaf5f"
+modelPlanner = "#af87ff"
+modelExplorer = "#5fafff"
+modelImplementer = "#5fd787"
+modelReviewer = "#ff5f5f"
+# Usage graph segments: input, cache-read input, output, cache read, cache write.
+usageInput = "#ff5faf"
+usageKin = "#5fafff"
+usageKout = "#ffaf00"
+usageKcr = "#af87ff"
+usageKcw = "#ff87af"
+# Status colours: run, gate, wait, stall, done, fail.
+statusRun = "#ffd700"
+statusGate = "#d787ff"
+statusWait = "#5fafff"
+statusStall = "#ff8700"
+statusDone = "#5fd75f"
+statusFail = "#ff5f5f"
+# Meter colours: ok, warm, hot, cool, and the empty part of a meter.
+meterOk = "#87d787"
+meterWarm = "#ffd75f"
+meterHot = "#ff5f5f"
+meterCool = "#5fafff"
+meterRemainder = "#3c3c40"
+# Panel box borders and dividers.
+boxBorder = "#585858"
+boxDivider = "#808080"
+# The popup surface.
+popupSurface = "#262626"
+
+[footer]
+prefillFloorMs = 200
+decodeFloorMs = 200
+activityIntervalMs = 250
+
+# The top bar's pills, as in the default theme.
+[topbar]
+modelColour = 255
+sessionColour = 250
+contextColour = 245
+contextWarnColour = 214
+contextFullColour = 203
+usageColour = 180
+lanesColour = 141
+landingColour = 214
+buildColour = 117
+clockColour = 245
+pillBgColour = 236
+stripBgColour = 234
+barFilledColour = 245
+barEmptyColour = 238
+capLeft = "\uE0B6"
+capRight = "\uE0B4"

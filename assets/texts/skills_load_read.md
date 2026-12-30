@@ -1,0 +1,1 @@
+When a task matches a skill's description, you MUST read `skill://name` before acting. Reuse a skill already supplied or read for this task unless its content changes. Apply it at the relevant step, not on every message.

@@ -1,0 +1,46 @@
+[package]
+name = "frank-daemon"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+anyhow.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+frank-lanes = { path = "../frank-lanes" }
+frank-fmt = { path = "../frank-fmt" }
+frank-fs = { path = "../frank-fs" }
+frank-loadbalance = { path = "../frank-loadbalance" }
+frank-machine = { path = "../frank-machine" }
+frank-panel-wire = { path = "../frank-panel-wire" }
+frank-proc = { path = "../frank-proc" }
+frank-rpc = { path = "../frank-rpc" }
+frank-settings = { path = "../frank-settings" }
+frank-tools = { path = "../frank-tools" }
+frank-agent = { path = "../frank-agent" }
+frank-archive = { path = "../frank-archive" }
+frank-config = { path = "../frank-config" }
+frank-daemon-control = { path = "../frank-daemon-control" }
+frank-extensions = { path = "../frank-extensions" }
+frank-loader = { path = "../frank-loader" }
+frank-orch = { path = "../frank-orch" }
+frank-runtime = { path = "../frank-runtime" }
+frank-session = { path = "../frank-session" }
+frank-theme = { path = "../frank-theme" }
+frank-tool-api = { path = "../frank-tool-api" }
+frank-tools-lanes = { path = "../frank-tools-lanes" }
+frank-types = { path = "../frank-types" }
+frank-update = { path = "../frank-update" }
+libc = "0.2"
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["net", "rt", "signal", "sync", "time", "io-util"] }
+tokio-util.workspace = true

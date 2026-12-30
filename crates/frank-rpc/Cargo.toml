@@ -1,0 +1,27 @@
+[package]
+name = "frank-rpc"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+anyhow.workspace = true
+frank-types = { path = "../frank-types" }
+frank-panel-wire = { path = "../frank-panel-wire" }
+frank-ext-wire = { path = "../frank-ext-wire" }
+frank-fmt = { path = "../frank-fmt" }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["net", "io-util", "process", "rt", "sync", "time"] }
+libc = "0.2"
+tokio-util.workspace = true
+frank-fs = { path = "../frank-fs" }
+frank-lanes = { path = "../frank-lanes" }
+
+[lints]
+workspace = true

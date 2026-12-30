@@ -1,0 +1,880 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "frank.panel/1",
+  "description": "The snapshot document Frank serves at GET /panel.json. Readers ignore members they do not name.",
+  "type": "object",
+  "required": ["schema", "harness", "session", "model"],
+  "properties": {
+    "schema": {
+      "description": "The schema version. A major change means a different meaning.",
+      "const": "frank.panel/1"
+    },
+    "harness": { "$ref": "#/$defs/harness" },
+    "session": { "$ref": "#/$defs/session" },
+    "model": { "$ref": "#/$defs/model" },
+    "tokens": { "$ref": "#/$defs/tokens" },
+    "speed": { "$ref": "#/$defs/speed" },
+    "context": { "$ref": "#/$defs/context" },
+    "machine": { "$ref": "#/$defs/machine" },
+    "todos": { "$ref": "#/$defs/todos" },
+    "jobs": { "$ref": "#/$defs/jobs" },
+    "settings": { "$ref": "#/$defs/settings" },
+    "subagents": { "$ref": "#/$defs/subagents" },
+    "hooks": { "$ref": "#/$defs/hooks" },
+    "sessions": { "$ref": "#/$defs/sessions" },
+    "queue": { "$ref": "#/$defs/queue" },
+    "extensions": { "$ref": "#/$defs/extensions" },
+    "usage": { "$ref": "#/$defs/usage" },
+    "tokenUsage": { "$ref": "#/$defs/tokenUsage" },
+    "detail": { "$ref": "#/$defs/detail" },
+    "models": { "$ref": "#/$defs/models" },
+    "providers": { "$ref": "#/$defs/providers" },
+    "lanes": { "$ref": "#/$defs/lanes" },
+    "devices": { "$ref": "#/$defs/devices" },
+    "agents": { "$ref": "#/$defs/agents" }
+  },
+  "$defs": {
+    "harness": {
+      "description": "The harness that serves the panel.",
+      "type": "object",
+      "required": ["name", "version", "protocol"],
+      "properties": {
+        "name": { "type": "string" },
+        "version": { "type": "string" },
+        "protocol": {
+          "description": "The protocol version, as frank-rpc/<version>.",
+          "type": "string"
+        }
+      }
+    },
+    "session": {
+      "description": "The current turn and its queue.",
+      "type": "object",
+      "required": ["state", "turn", "queued"],
+      "properties": {
+        "id": { "type": "string" },
+        "state": {
+          "description": "generating while a turn streams, reading before its first content, awaiting_approval while a tool call waits on an approval, waiting_on_ask while an ask question waits for an answer, error when the last turn failed, cut_off when the last reply hit the output limit, queued when a message waits with no turn running, otherwise idle.",
+          "enum": ["idle", "reading", "generating", "queued", "awaiting_approval", "waiting_on_ask", "error", "cut_off"]
+        },
+        "turn": { "type": "integer", "minimum": 0 },
+        "queued": {
+          "description": "Steering and follow-up messages waiting for a turn.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "startedAtMs": { "type": "integer", "minimum": 0 },
+        "lastEventMs": { "type": "integer", "minimum": 0 },
+        "retry": {
+          "description": "The retry this turn scheduled. Stays until the next user message, so the newest document still shows it after the wait ends.",
+          "type": "object",
+          "required": ["attempt", "maxAttempts", "delayMs", "errorMessage"],
+          "properties": {
+            "attempt": { "type": "integer", "minimum": 1 },
+            "maxAttempts": { "type": "integer", "minimum": 1 },
+            "delayMs": { "type": "integer", "minimum": 0 },
+            "errorMessage": { "type": "string" }
+          }
+        },
+        "compaction": {
+          "description": "The last compaction that landed. Left out until one does.",
+          "type": "object",
+          "required": ["tokensBefore", "timestamp"],
+          "properties": {
+            "tokensBefore": { "type": "integer", "minimum": 0 },
+            "tokensAfter": { "type": "integer", "minimum": 0 },
+            "timestamp": { "type": "string" }
+          }
+        }
+      }
+    },
+    "model": {
+      "description": "The model that answers the session.",
+      "type": "object",
+      "required": ["id"],
+      "properties": {
+        "id": { "type": "string" },
+        "provider": { "type": "string" },
+        "thinkingLevel": { "type": "string" },
+        "windowTokens": {
+          "description": "The model's context window.",
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "tokens": {
+      "description": "Token counts for the last finished reply.",
+      "type": "object",
+      "properties": {
+        "input": { "type": "integer", "minimum": 0 },
+        "output": { "type": "integer", "minimum": 0 },
+        "cacheRead": { "type": "integer", "minimum": 0 },
+        "cacheWrite": { "type": "integer", "minimum": 0 },
+        "total": { "type": "integer", "minimum": 0 },
+        "cost": { "$ref": "#/$defs/cost" }
+      }
+    },
+    "cost": {
+      "description": "The price of the last finished reply.",
+      "type": "object",
+      "required": ["nanoUsd", "source"],
+      "properties": {
+        "nanoUsd": {
+          "description": "The price in billionths of a US dollar.",
+          "type": "integer"
+        },
+        "source": {
+          "description": "Where the price came from, such as catalog.",
+          "type": "string"
+        }
+      }
+    },
+    "speed": {
+      "description": "Generation speed for the current or last reply.",
+      "type": "object",
+      "properties": {
+        "decodeTps": {
+          "description": "Decode tokens per second.",
+          "type": "number"
+        },
+        "prefillTps": {
+          "description": "Prefill tokens per second.",
+          "type": "number"
+        },
+        "ttftMs": {
+          "description": "Milliseconds from request to first token.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "windowMs": {
+          "description": "The span in milliseconds that decodeTps was measured over.",
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "context": {
+      "description": "How full the context window is.",
+      "type": "object",
+      "properties": {
+        "usedTokens": { "type": "integer", "minimum": 0 },
+        "limitTokens": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "machine": {
+      "description": "Host load: CPU, memory, disks and GPUs.",
+      "type": "object",
+      "properties": {
+        "cpuPercent": { "type": "number" },
+        "cpuCores": { "type": "integer", "minimum": 0 },
+        "cpuThreads": { "type": "integer", "minimum": 0 },
+        "ramUsedBytes": { "type": "integer", "minimum": 0 },
+        "ramTotalBytes": { "type": "integer", "minimum": 0 },
+        "disks": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/disk" }
+        },
+        "gpus": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/gpu" }
+        }
+      }
+    },
+    "disk": {
+      "description": "I/O rates for one mounted disk.",
+      "type": "object",
+      "required": ["mount"],
+      "properties": {
+        "mount": { "type": "string" },
+        "readBytesPerSec": { "type": "number" },
+        "writeBytesPerSec": { "type": "number" }
+      }
+    },
+    "gpu": {
+      "description": "Load and state for one GPU.",
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string" },
+        "utilPercent": { "type": "integer", "minimum": 0 },
+        "memUsedBytes": { "type": "integer", "minimum": 0 },
+        "memTotalBytes": { "type": "integer", "minimum": 0 },
+        "tempC": { "type": "integer", "minimum": 0 },
+        "powerW": { "type": "number" },
+        "powerLimitW": { "type": "number" },
+        "pcieGen": { "type": "integer", "minimum": 0 },
+        "pcieWidth": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "sessions": {
+      "description": "The Sessions tab's rows: one per session the daemon holds, newest activity first. Absent when none are held.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/sessionRow" }
+    },
+    "sessionRow": {
+      "description": "One session the Sessions tab lists. name is absent when the session has none. firstMessage and messageCount are absent on daemon rows. tokens and costNanoUsd come from loaded chats only. children counts its running lanes.",
+      "type": "object",
+      "required": ["id", "state", "lastEventMs", "project"],
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "firstMessage": {
+          "description": "The session's first user message, flattened to one line.",
+          "type": "string"
+        },
+        "state": { "enum": ["idle", "reading", "generating", "running", "queued", "unloaded", "awaiting_approval", "waiting_on_ask", "error", "cut_off"] },
+        "lastEventMs": { "type": "integer", "minimum": 0 },
+        "messageCount": { "type": "integer", "minimum": 0 },
+        "project": { "type": "string" },
+        "model": { "type": "string" },
+        "tokens": { "type": "integer", "minimum": 0 },
+        "costNanoUsd": { "type": "integer" },
+        "children": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "queue": {
+      "description": "What waits, in order: steering and follow-up messages, daemon turns waiting for a running slot, lanes waiting on admission, then builds waiting for a build slot. Absent when nothing waits.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/queueItem" }
+    },
+    "queueItem": {
+      "description": "One waiting item. kind is steering, follow_up, daemon_turn, lane or build_slot. text is the whole display line.",
+      "type": "object",
+      "required": ["kind", "text"],
+      "properties": {
+        "kind": { "enum": ["steering", "follow_up", "daemon_turn", "lane", "build_slot"] },
+        "text": { "type": "string" }
+      }
+    },
+    "todos": {
+      "description": "Todo phases from the session's todo roster; absent when the session has none.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/todoPhase" }
+    },
+    "todoPhase": {
+      "description": "One named phase of the todo list, with its items in order.",
+      "type": "object",
+      "required": ["phase", "items"],
+      "properties": {
+        "phase": { "type": "string" },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/todoItem" }
+        }
+      }
+    },
+    "todoItem": {
+      "description": "One todo item and its state. blocker is set only when the item is blocked.",
+      "type": "object",
+      "required": ["text", "status"],
+      "properties": {
+        "text": { "type": "string" },
+        "status": {
+          "enum": ["pending", "in_progress", "completed", "abandoned", "blocked"]
+        },
+        "blocker": { "type": "string" }
+      }
+    },
+    "jobs": {
+      "description": "Background jobs; absent when there is nothing to show, never zero-length.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/job" }
+    },
+    "job": {
+      "description": "One background job. runtimeMs and exitCode are absent until known.",
+      "type": "object",
+      "required": ["id", "command", "state"],
+      "properties": {
+        "id": { "type": "string" },
+        "command": { "type": "string" },
+        "state": {
+          "enum": ["running", "exited", "timed_out", "cancelled"]
+        },
+        "runtimeMs": { "type": "integer", "minimum": 0 },
+        "exitCode": { "type": "integer" }
+      }
+    },
+    "subagents": {
+      "description": "Running and finished task children; absent when there is nothing to show.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/subagent" }
+    },
+    "subagent": {
+      "description": "One task child. model is absent when the child reported none; durationMs is the time the child has run so far, and is absent before its first refresh.",
+      "type": "object",
+      "required": ["id", "seat", "state"],
+      "properties": {
+        "id": { "type": "string" },
+        "seat": { "type": "string" },
+        "model": { "type": "string" },
+        "state": {
+          "enum": ["running", "completed", "failed", "cancelled"]
+        },
+        "durationMs": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "settings": {
+      "description": "Settings keys with the value each resolves to and the layer that set it; absent until the Settings tab asks.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/setting" }
+    },
+    "setting": {
+      "description": "One settings key: the value it resolves to, its registry default and the layer that set it.",
+      "type": "object",
+      "required": ["id", "table", "value", "default", "source", "credential"],
+      "properties": {
+        "id": { "type": "string" },
+        "table": {
+          "description": "The key's table, the first segment of its dotted id; general for a bare key.",
+          "type": "string"
+        },
+        "value": {
+          "description": "The value it resolves to, or set or unset when the key holds a credential.",
+          "type": "string"
+        },
+        "default": { "type": "string" },
+        "source": { "enum": ["builtin", "app", "global", "project"] },
+        "credential": { "type": "boolean" }
+      }
+    },
+    "hooks": {
+      "description": "Every configured hook, fired or not; absent when no extension declares one.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/hook" }
+    },
+    "hook": {
+      "description": "One hook an extension declared for one event: where it is configured, what it guards, how often it ran, and its last run.",
+      "type": "object",
+      "required": ["name", "event", "file", "http", "guards", "fired", "refused"],
+      "properties": {
+        "name": {
+          "description": "The extension's row name.",
+          "type": "string"
+        },
+        "event": {
+          "description": "The hook event the row answers.",
+          "enum": ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest", "Stop"]
+        },
+        "file": {
+          "description": "The row's launch command, or its URL for an HTTP row.",
+          "type": "string"
+        },
+        "http": {
+          "description": "Whether file is an HTTP endpoint rather than a program.",
+          "type": "boolean"
+        },
+        "guards": {
+          "description": "The events the extension declares, which is what this hook stands in front of.",
+          "type": "string"
+        },
+        "fired": { "type": "integer", "minimum": 0 },
+        "refused": { "type": "integer", "minimum": 0 },
+        "last": { "$ref": "#/$defs/hookRun" }
+      }
+    },
+    "hookRun": {
+      "description": "What one hook run did, and when.",
+      "type": "object",
+      "required": ["outcome", "elapsedMs", "atMs"],
+      "properties": {
+        "outcome": {
+          "enum": ["allowed", "refused", "timed_out", "failed"]
+        },
+        "reason": {
+          "description": "The refusal text, set only for a refusal.",
+          "type": "string"
+        },
+        "elapsedMs": {
+          "description": "The time the run took.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "atMs": {
+          "description": "Milliseconds since the Unix epoch, when the run finished.",
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "extensions": {
+      "description": "The loaded extensions, their published tabs and the skills on offer. Absent when the harness has none of the three to show.",
+      "type": "object",
+      "required": ["loaded", "skills", "tabs"],
+      "properties": {
+        "loaded": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/loadedExtension" }
+        },
+        "skills": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/skill" }
+        },
+        "tabs": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/extensionTab" }
+        }
+      }
+    },
+    "loadedExtension": {
+      "description": "One connected extension.",
+      "type": "object",
+      "required": ["harness", "name", "provides", "state"],
+      "properties": {
+        "harness": {
+          "description": "The harness that supplied it: frank, mcp, ts, python, js, browser.",
+          "type": "string"
+        },
+        "name": { "type": "string" },
+        "provides": {
+          "description": "What it declared: 2 tools, 1 hook, 1 command, comma-joined.",
+          "type": "string"
+        },
+        "state": {
+          "description": "running, or failed: <reason>.",
+          "type": "string"
+        }
+      }
+    },
+    "skill": {
+      "description": "One skill on offer.",
+      "type": "object",
+      "required": ["name", "source", "description", "path"],
+      "properties": {
+        "name": { "type": "string" },
+        "source": {
+          "description": "frank for a skill the run loaded, else the harness name.",
+          "type": "string"
+        },
+        "description": { "type": "string" },
+        "path": {
+          "description": "The SKILL.md's path, ~/-shortened when under the home directory.",
+          "type": "string"
+        }
+      }
+    },
+    "extensionTab": {
+      "description": "One panel tab an extension published.",
+      "type": "object",
+      "required": ["id", "title", "body"],
+      "properties": {
+        "id": {
+          "description": "ext.<extension>.<declared id>, the registry id.",
+          "type": "string"
+        },
+        "title": { "type": "string" },
+        "body": {
+          "description": "The rows the extension published, one per line.",
+          "type": "string"
+        }
+      }
+    },
+    "tokenUsage": {
+      "description": "Token usage over the window, read from the metrics index. Absent unless panel.usageTokens is on.",
+      "type": "object",
+      "properties": {
+        "windowDays": { "type": "integer", "minimum": 0 },
+        "bucketMs": { "type": "integer", "minimum": 0 },
+        "totals": { "$ref": "#/$defs/tokenTally" },
+        "series": { "type": "array", "items": { "$ref": "#/$defs/tokenBucket" } },
+        "byModel": { "type": "array", "items": { "$ref": "#/$defs/tokenTally" } },
+        "bySeat": { "type": "array", "items": { "$ref": "#/$defs/tokenTally" } },
+        "byLane": { "type": "array", "items": { "$ref": "#/$defs/tokenTally" } },
+        "rowCap": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "tokenTally": {
+      "type": "object",
+      "properties": {
+        "key": { "type": "string" },
+        "calls": { "type": "integer", "minimum": 0 },
+        "input": { "type": "integer", "minimum": 0 },
+        "output": { "type": "integer", "minimum": 0 },
+        "cacheRead": { "type": "integer", "minimum": 0 },
+        "cacheWrite": { "type": "integer", "minimum": 0 },
+        "reasoning": { "type": "integer", "minimum": 0 },
+        "costNanoUsd": { "type": ["integer", "null"] }
+      }
+    },
+    "tokenBucket": {
+      "type": "object",
+      "properties": {
+        "atMs": { "type": "integer", "minimum": 0 },
+        "calls": { "type": "integer", "minimum": 0 },
+        "input": { "type": "integer", "minimum": 0 },
+        "output": { "type": "integer", "minimum": 0 },
+        "cacheRead": { "type": "integer", "minimum": 0 },
+        "cacheWrite": { "type": "integer", "minimum": 0 },
+        "reasoning": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "usage": {
+      "description": "Spending over the panel.usageWindowDays window; absent when the window holds no request.",
+      "type": "object",
+      "required": ["windowDays", "requests", "byProvider", "byModel", "byAccount", "totals"],
+      "properties": {
+        "windowDays": { "type": "integer", "minimum": 0 },
+        "requests": {
+          "description": "The attempts in the window, oldest first.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/usageRequest" }
+        },
+        "byProvider": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/usageTally" }
+        },
+        "byModel": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/usageTally" }
+        },
+        "byAccount": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/usageTally" }
+        },
+        "totals": { "$ref": "#/$defs/usageTally" }
+      }
+    },
+    "usageRequest": {
+      "description": "One HTTP attempt. costNanoUsd is absent when the attempt could not be priced, never zero.",
+      "type": "object",
+      "required": ["atMs", "provider", "model", "ok"],
+      "properties": {
+        "atMs": { "type": "integer", "minimum": 0 },
+        "provider": { "type": "string" },
+        "model": { "type": "string" },
+        "account": {
+          "description": "The account label the attempt drew its key from, unmasked.",
+          "type": "string"
+        },
+        "input": { "type": "integer", "minimum": 0 },
+        "output": { "type": "integer", "minimum": 0 },
+        "totalTokens": { "type": "integer", "minimum": 0 },
+        "costNanoUsd": { "type": "integer" },
+        "ok": { "type": "boolean" },
+        "reason": { "type": "string" }
+      }
+    },
+    "usageTally": {
+      "description": "A group of attempts with their own sums. An unknown count leaves its total absent.",
+      "type": "object",
+      "required": ["key", "requests"],
+      "properties": {
+        "key": { "type": "string" },
+        "requests": { "type": "integer", "minimum": 0 },
+        "totalTokens": { "type": "integer", "minimum": 0 },
+        "costNanoUsd": { "type": "integer" }
+      }
+    },
+    "detail": {
+      "description": "Journal counts for the detail section, which the removed Detail tab used to draw; absent when the session has no journal entry.",
+      "type": "object",
+      "required": ["kinds", "turns"],
+      "properties": {
+        "kinds": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/recordKind" }
+        },
+        "turns": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/turnCount" }
+        }
+      }
+    },
+    "recordKind": {
+      "description": "One journal entry kind and how many the session holds.",
+      "type": "object",
+      "required": ["kind", "count"],
+      "properties": {
+        "kind": {
+          "enum": ["user", "assistant", "tool_result", "call", "bash", "compaction", "model_change", "session_info", "other"]
+        },
+        "count": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "turnCount": {
+      "description": "One answered turn: the messages it took and what it cost.",
+      "type": "object",
+      "required": ["turn", "messages", "toolCalls", "ok"],
+      "properties": {
+        "turn": { "type": "integer", "minimum": 1 },
+        "messages": { "type": "integer", "minimum": 0 },
+        "toolCalls": { "type": "integer", "minimum": 0 },
+        "tokensIn": { "type": "integer", "minimum": 0 },
+        "tokensOut": { "type": "integer", "minimum": 0 },
+        "costNanoUsd": { "type": "integer" },
+        "ok": { "type": "boolean", "description": "Whether the turn's call succeeded; a turn with no call record is ok." }
+      }
+    },
+    "providers": {
+      "description": "The Providers tab's rows, one per model catalog entry; absent when none were read.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/provider" }
+    },
+    "provider": {
+      "description": "One model catalog entry: the wire it speaks, the url it calls and where its key comes from. No key, token or credential text appears here.",
+      "type": "object",
+      "required": ["provider", "id", "api", "baseUrl", "credential", "home"],
+      "properties": {
+        "provider": { "type": "string" },
+        "id": { "type": "string" },
+        "api": { "type": "string" },
+        "baseUrl": {
+          "description": "The row's baseUrl with any userinfo, query and fragment removed.",
+          "type": "string"
+        },
+        "credential": { "$ref": "#/$defs/credential" },
+        "home": {
+          "description": "True on the row whose model the session uses.",
+          "type": "boolean"
+        }
+      }
+    },
+    "credential": {
+      "description": "Where a row's key comes from, and whether reading it worked. The credential itself is never carried.",
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": {
+          "enum": ["command", "env", "login", "unset", "failing"]
+        },
+        "exitCode": {
+          "description": "The exit code of a failing credential command. Absent when a signal ended it.",
+          "type": "integer"
+        }
+      }
+    },
+    "models": {
+      "description": "The model catalog and the modelRoles rows, plus one row per role folder and one per playbook; absent when all three are empty. showUsage is the panel.modelsShowUsage setting. A window or token total the harness does not know is absent, never zero.",
+      "type": "object",
+      "required": ["showUsage", "models"],
+      "properties": {
+        "showUsage": { "type": "boolean" },
+        "models": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/modelRow" }
+        },
+        "roles": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/modelRole" }
+        },
+        "files": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/fileRow" }
+        }
+      }
+    },
+    "fileRow": {
+      "description": "One role folder or playbook. Every model carries the file that owns it, so an edit writes the file the value came from.",
+      "type": "object",
+      "required": ["kind", "name"],
+      "properties": {
+        "kind": { "$ref": "#/$defs/fileRowKind" },
+        "name": { "type": "string" },
+        "model": { "$ref": "#/$defs/cell" },
+        "fallbacks": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "thinking": { "type": "string" },
+        "width": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "fileRowKind": {
+      "enum": ["role", "playbook"]
+    },
+    "cell": {
+      "description": "One value and the file that owns it.",
+      "type": "object",
+      "required": ["value", "owner"],
+      "properties": {
+        "value": { "type": "string" },
+        "owner": { "$ref": "#/$defs/cellOwner" }
+      }
+    },
+    "cellOwner": {
+      "enum": ["roleToml", "profileToml", "playbook"]
+    },
+    "modelRow": {
+      "description": "One catalog row. home marks the model a new session starts on.",
+      "type": "object",
+      "required": ["id", "provider", "home"],
+      "properties": {
+        "id": { "type": "string" },
+        "provider": { "type": "string" },
+        "name": { "type": "string" },
+        "home": { "type": "boolean" },
+        "windowTokens": { "type": "integer", "minimum": 0 },
+        "usageTokens": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "modelRole": {
+      "description": "One modelRoles row. model is absent when the role has no row yet.",
+      "type": "object",
+      "required": ["role"],
+      "properties": {
+        "role": { "type": "string" },
+        "model": { "type": "string" }
+      }
+    },
+    "lanes": {
+      "description": "Agent lanes, one per lane in the producer's own order; absent when there is nothing to show. The chat lists its own lane first, then each child. The daemon lists its roster in admission order.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/lane" }
+    },
+    "lane": {
+      "description": "One agent lane. depth counts the parent chain above the lane, 0 for a lane with no parent; parent is absent when the lane has none; model and costMicros are absent when unknown; label is the name the spawn gave the lane, absent when none was given.",
+      "type": "object",
+      "required": ["id", "depth", "seat", "state", "action"],
+      "properties": {
+        "id": { "type": "string" },
+        "label": { "type": "string" },
+        "parent": { "type": "string" },
+        "depth": { "type": "integer", "minimum": 0 },
+        "seat": { "type": "string" },
+        "model": { "type": "string" },
+        "state": {
+          "enum": ["running", "completed", "failed", "cancelled", "budget", "unknown"]
+        },
+        "costMicros": { "type": "integer", "minimum": 0 },
+        "action": { "type": "string" }
+      }
+    },
+    "devices": {
+      "description": "Machines the Devices tab draws, this machine first; absent when the feed carries none.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/device" }
+    },
+    "device": {
+      "description": "One machine. error, lastSuccessMs and latencyMs are absent when unknown; host is absent until the machine has answered.",
+      "type": "object",
+      "required": ["id", "name", "transport", "reachable"],
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "transport": { "$ref": "#/$defs/deviceTransport" },
+        "reachable": { "type": "boolean" },
+        "error": { "type": "string" },
+        "lastSuccessMs": { "type": "integer", "minimum": 0 },
+        "latencyMs": { "type": "integer", "minimum": 0 },
+        "host": { "$ref": "#/$defs/host" }
+      }
+    },
+    "deviceTransport": {
+      "description": "local for this machine, ssh for a remote one.",
+      "enum": ["local", "ssh"]
+    },
+    "host": {
+      "description": "One machine's meters. Every number is absent when the machine does not report it.",
+      "type": "object",
+      "properties": {
+        "cpuPercent": { "type": "number" },
+        "cpuPressure": { "type": "number" },
+        "cores": { "type": "integer", "minimum": 0 },
+        "loadOne": { "type": "number" },
+        "loadFive": { "type": "number" },
+        "loadFifteen": { "type": "number" },
+        "ramUsedBytes": { "type": "integer", "minimum": 0 },
+        "ramTotalBytes": { "type": "integer", "minimum": 0 },
+        "swapUsedBytes": { "type": "integer", "minimum": 0 },
+        "swapTotalBytes": { "type": "integer", "minimum": 0 },
+        "cacheBytes": { "type": "integer", "minimum": 0 },
+        "diskMount": { "type": "string" },
+        "diskUsedBytes": { "type": "integer", "minimum": 0 },
+        "diskTotalBytes": { "type": "integer", "minimum": 0 },
+        "diskFreeBytes": { "type": "integer", "minimum": 0 },
+        "netRxBytesPerSec": { "type": "number" },
+        "netTxBytesPerSec": { "type": "number" },
+        "gpus": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/gpu" }
+        },
+        "top": { "$ref": "#/$defs/process" },
+        "processes": { "type": "integer", "minimum": 0 },
+        "localModels": { "type": "integer", "minimum": 0 },
+        "agents": { "type": "integer", "minimum": 0 },
+        "gateSlotsUsed": { "type": "integer", "minimum": 0 },
+        "gateSlotsTotal": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "process": {
+      "description": "The process a machine's top meter names.",
+      "type": "object",
+      "required": ["pid", "name"],
+      "properties": {
+        "pid": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string" },
+        "cpuPercent": { "type": "number" },
+        "memBytes": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "agents": {
+      "description": "Every daemon agent: each session's task children and the daemon's lanes. Kept after they settle; absent when there are none.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/agent" }
+    },
+    "agent": {
+      "description": "One agent in the daemon's tree. model is absent when the child reported none; parent is absent when unknown; label is the name the spawn gave the agent, absent when none was given; durationMs is the time the child has run so far, and is absent before its first refresh.",
+      "type": "object",
+      "required": ["id", "role", "state"],
+      "properties": {
+        "id": { "type": "string" },
+        "label": { "type": "string" },
+        "role": { "type": "string" },
+        "state": {
+          "enum": ["running", "completed", "failed", "cancelled"]
+        },
+        "model": { "type": "string" },
+        "parent": { "type": "string" },
+        "lane": { "type": "string" },
+        "origin": { "enum": ["task", "lane"] },
+        "lastEvent": { "type": "string" },
+        "durationMs": { "type": "integer", "minimum": 0 },
+        "loaded": { "$ref": "#/$defs/loaded" }
+      }
+    },
+    "loaded": {
+      "description": "What the agent's role loaded. diagnostics replace parts when the role failed to load.",
+      "type": "object",
+      "required": ["kernel", "parts", "totals"],
+      "properties": {
+        "kernel": { "type": "string" },
+        "parts": { "type": "array", "items": { "$ref": "#/$defs/loadedPart" } },
+        "totals": {
+          "type": "object",
+          "required": ["bytes"],
+          "properties": {
+            "bytes": { "type": "integer", "minimum": 0 },
+            "tokens": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "diagnostics": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "loadedPart": {
+      "description": "One part a role loaded. tokens is absent when it was not counted.",
+      "type": "object",
+      "required": ["name", "source", "bytes", "mode"],
+      "properties": {
+        "name": { "type": "string" },
+        "source": { "type": "string" },
+        "bytes": { "type": "integer", "minimum": 0 },
+        "mode": { "enum": ["required", "optional"] },
+        "tokens": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}

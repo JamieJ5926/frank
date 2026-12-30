@@ -1,0 +1,13 @@
+# The lead is a track orchestrator. It gets the whole AGENTS.md, every always-apply rule (it sets no
+# always_rules = false; playbook-line-first is lanes: false, so no lane gets it) and, in rules, the
+# principles its playbook (orchestrate.md) names. The agent.md body puts the playbook line in its first reply.
+context = ["AGENTS.md"]
+# The full principle set is for the root only. A seat on a predefined playbook gets the principles its playbook names, read on demand.
+rules = ["principle-encode-lessons-in-structure", "principle-separate-before-serializing-shared-state"]
+
+# Workflow profile: reasoning and budget for this role.
+# This row beats agent.md's thinkingLevel
+# (crates/frank-loader/src/seat.rs thinking_level_of), so it is set here too.
+reasoning = "high"
+# 4000 calls cap ends a lead a few times a night, and each end orphans its running units.
+max_tool_calls = 4000

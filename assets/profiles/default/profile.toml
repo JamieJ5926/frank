@@ -1,0 +1,7 @@
+# Models this profile launches roles and playbooks on. A row is a catalog id, a `provider/id`, or
+# an `@alias` that the `modelRoles` setting resolves. An empty table means the profile overrides
+# nothing, so every role launches on its own default.
+
+[models]
+
+[playbooks]

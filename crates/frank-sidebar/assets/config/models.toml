@@ -1,0 +1,173 @@
+# Shipped Frank model defaults. Read through panel_assets; never compiled in.
+# Edit the copy at ~/.frank/models.toml (or a project .frank/config/models.toml)
+# to change the default model for a fresh chat and a fresh daemon.
+
+[defaults]
+# Model a fresh chat uses when no flag, env, or prefs choose one.
+global = "codex.gpt-6-luna"
+# Model a fresh daemon uses for seats with no explicit model.
+daemon = "codex.gpt-6-luna.fast"
+
+[providers.cli_proxy]
+# Canonical base. Code appends the route (for example /chat/completions).
+base_url = "http://127.0.0.1:8317/v1"
+key_env = "CLI_PROXY_KEY"
+# Env var the provider adapter reads its key from (historical PI_TRACK_API_KEY). Chat uses key_env.
+adapter_key_env = "PI_TRACK_API_KEY"
+keychain_service = "dev.omp.provider.cli-proxy"
+
+[providers.openrouter]
+base_url = "https://openrouter.ai/api/v1"
+key_env = "OPENROUTER_API_KEY"
+default_endpoint = "https://openrouter.ai/api/v1/chat/completions"
+default_model = "anthropic/claude-opus-4-6"
+
+[providers.openai]
+base_url = "https://api.openai.com/v1"
+key_env = "OPENAI_API_KEY"
+default_endpoint = "https://api.openai.com/v1/chat/completions"
+default_model = "gpt-4o"
+
+[providers.deepseek]
+base_url = "https://api.deepseek.com"
+key_env = "DEEPSEEK_API_KEY"
+
+[providers.anthropic]
+base_url = "https://api.anthropic.com/v1"
+key_env = "ANTHROPIC_API_KEY"
+default_endpoint = "https://api.anthropic.com/v1/messages"
+default_model = "claude-opus-4-6"
+version = "2023-06-01"
+oauth_beta = "claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,thinking-token-count-2026-05-13,context-management-2025-06-27,prompt-caching-scope-2026-01-05,mid-conversation-system-2026-04-07,fallback-credit-2026-06-01"
+oauth_user_agent = "claude-cli/2.1.280 (external, cli)"
+oauth_identity = "You are Claude Code, Anthropic's official CLI for Claude."
+
+[providers.gemini]
+base_url = "https://generativelanguage.googleapis.com"
+
+[web_search]
+gemini_model = "gemini.gemini-3.8-flash-high.search"
+
+# Exact model ids per routing tier, matched case-insensitively. Family heuristics stay in code.
+[tiers]
+worker = [
+  "gemini-3.8-flash",
+  "gemini-3.8-flash-high",
+  "gemini-3.7-flash",
+  "gemini-flash",
+  "gemini-flash-latest",
+  "google/gemini-flash-latest",
+  "google-sub/gemini.gemini-3.8-flash-high",
+  "google-sub/gemini.gemini-3.7-flash-high",
+  "google-antigravity/gemini-3.8-flash-low",
+  "deepseek-v4-flash",
+  "deepseek-v4.1-flash",
+  "deepseek/deepseek-v4-flash",
+  "deepseek/deepseek-flash",
+  "openrouter.deepseek-v4.1-flash",
+  "glm-5.3-flash",
+  "glm-flash",
+  "qwen3.8-flash",
+  "qwen/qwen3.8-flash",
+  "muse-spark",
+  "openrouter.muse-spark-1.3-contributor",
+]
+judgment = [
+  "grok-4.6",
+  "grok-4.6-fast-xhigh",
+  "xai.grok-4.6",
+  "xai/grok-4.6",
+  "codex.gpt-5.6-luna",
+  "codex.gpt-5.6-luna.owner",
+  "codex.gpt-5.6-luna.implementer",
+  "codex.gpt-5.6-luna.mechanical",
+  "codex.gpt-5.6-luna.explorer",
+  "codex.gpt-5.6-luna.watcher",
+  "codex.gpt-6-astra",
+  "codex.gpt-5.6-terra",
+  "claude-opus-5",
+  "claude.claude-opus-5",
+  "opus-5",
+]
+[[quirks]]
+model_substring = "muse-spark-1.3-contributor"
+supports_forced_tool_choice = false
+reasoning_delta_field = "reasoning_content"
+
+[[quirks]]
+model_substring = "opus"
+supports_forced_tool_choice = false
+extra_body = { include_reasoning = true }
+
+[[quirks]]
+model_substring = "claude"
+extra_body = { include_reasoning = true }
+
+[[quirks]]
+model_substring = "anthropic"
+extra_body = { include_reasoning = true }
+
+[[quirks]]
+model_substring = "deepseek"
+endpoint_substring = "127.0.0.1:8317"
+supports_forced_tool_choice = false
+reasoning_delta_field = "reasoning_content"
+tool_choice_default = "auto"
+strict_schemas = true
+temperature = 1.0
+top_p = 0.95
+
+[[quirks]]
+model_substring = "deepseek"
+endpoint_substring = "api.deepseek.com"
+supports_forced_tool_choice = true
+reasoning_delta_field = "reasoning_content"
+tool_choice_default = "auto"
+strict_schemas = false
+temperature = 1.0
+top_p = 0.95
+
+[[quirks]]
+model_substring = "gpt-6"
+tool_choice_default = "auto"
+strict_schemas = true
+default_effort = "medium"
+
+[[quirks]]
+model_substring = "openrouter"
+# Shipped context windows so a fresh install does not use the unknown-window compaction trip.
+[models."openrouter.deepseek-v4.1-flash.deepinfra"]
+context_window = 1048576
+max_tokens = 131072
+
+[models."vercel.deepseek-v4.1-flash"]
+context_window = 1000000
+max_tokens = 200000
+
+[models."xai.grok-4.7"]
+context_window = 500000
+max_tokens = 131072
+
+[models."openrouter.muse-spark-1.3-contributor"]
+context_window = 1000000
+max_tokens = 200000
+
+[models."codex.gpt-6-luna.fast"]
+context_window = 272000
+max_tokens = 128000
+
+[models."codex.gpt-6.1-sol"]
+context_window = 272000
+max_tokens = 128000
+
+[models."codex.gpt-6.1-sol.fast"]
+context_window = 272000
+max_tokens = 128000
+
+[models."gemini.gemini-3.8-flash-high"]
+context_window = 1000000
+max_tokens = 66000
+
+[models."vercel.glm-5.3-flash"]
+context_window = 1000000
+max_tokens = 128000

@@ -1,0 +1,7 @@
+# The profile `frank --safe` runs. It is compiled into the binary and read from no file, so a
+# broken settings file or profile folder cannot stop it. It overrides nothing: every role launches
+# on its own default, and it carries no instruction text.
+
+[models]
+
+[playbooks]

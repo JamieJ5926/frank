@@ -1,0 +1,22 @@
+# The one device table. Every host, slot count, slot ceiling, disk floor,
+# load ceiling and gate timeout Frank knows about lives here and nowhere else.
+# The shipped copy is empty — a fresh install declares no devices; the real
+# table lives in the user override `~/.frank/devices.toml` (or project
+# `.frank/devices.toml`), same shape, which wins whole. An empty file or a
+# file with no rows is valid and means no devices.
+#
+# `slots` is ONE total cap per device, covering crate and workspace gates
+# together. `max_slots` is the ceiling a manual `frank gate devices slots`
+# may raise to; `slots` never exceeds it.
+# `slots_env` names the env var that overrides live capacity (never the
+# ceiling). `roles` says what the device may do: "gate", "landing", "local".
+# `disk_floor_gib` is the free space a slot needs before it may start; each
+# slot keeps its own incremental target. `max_load_per_core` is the load
+# ceiling above which the scheduler treats the device as BUSY.
+# `remote_root` is the gate work root on that device, `ssh_alias` its ssh
+# host (absent for the local machine).
+#
+# `priority` is the device's place in the order Frank tries hosts, ascending:
+# 1 is tried first. It is declared here per device and nowhere else; row order
+# carries no meaning and duplicate priorities are refused at load.
+

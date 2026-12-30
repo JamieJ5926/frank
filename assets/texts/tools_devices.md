@@ -1,0 +1,1 @@
+Your tools are those sent with a schema, plus any deferred `(device)` tool named here, sent by name only. Call a deferred tool by name as usual. `read fr://` lists the devices, `read fr://<name>` gives one's docs and schema, and `write` to a `fr://<name>` path, with the arguments as a JSON object in `content`, runs it.

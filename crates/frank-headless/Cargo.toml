@@ -1,0 +1,29 @@
+[package]
+name = "frank-headless"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt", "signal", "sync", "time"] }
+tokio-util.workspace = true
+frank-fs = { path = "../frank-fs" }
+frank-lanes = { path = "../frank-lanes" }
+frank-proc = { path = "../frank-proc" }
+frank-rpc = { path = "../frank-rpc" }
+frank-runtime = { path = "../frank-runtime" }
+frank-session = { path = "../frank-session" }
+frank-settings = { path = "../frank-settings" }
+frank-theme = { path = "../frank-theme" }
+frank-types = { path = "../frank-types" }

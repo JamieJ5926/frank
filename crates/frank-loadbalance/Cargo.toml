@@ -1,0 +1,15 @@
+[package]
+name = "frank-loadbalance"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+frank-proc = { path = "../frank-proc" }
+libc = "0.2"
+serde.workspace = true

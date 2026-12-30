@@ -1,0 +1,3 @@
+# aarch64-apple-darwin: rustc's default async unwind tables keep most functions out of compact unwind, so __eh_frame was 10.6 MB in the installed binary. This flag keeps panic unwinding and drops the tables (docs/bench.md, "Dist builds on darwin").
+[target.aarch64-apple-darwin]
+rustflags = ["-Cforce-unwind-tables=no"]

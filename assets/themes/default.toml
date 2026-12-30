@@ -1,0 +1,975 @@
+# Default chat theme. This file is the source of the default look: it is embedded and sets every
+# look value, so `theme = "default"` reproduces the built-in look. A theme file holds look keys
+# only. The key bindings are in assets/config/keybindings.toml, the chat's own preferences (theme
+# aside) are settings keys, and the picker heights are the `chat.selectMaxVisible` and
+# `chat.pickerMaxVisible` settings keys.
+
+userLabel = 81
+assistantLabel = 215
+# Colour of a settled child result card's rail and header.
+agentLabel = 141
+# Colour of a hub mail card's rail and body, so mail does not read as frank output (`body`, 255) or as a result (`agentLabel`).
+agentMail = 179
+thinking = 240
+body = 255
+# The fill behind a user message's rows; "default" is the terminal's own background.
+userBg = "default"
+inlineCode = 116
+inlineCodeBg = 236
+codeBg = 235
+headingColour = 215
+linkColour = 81
+timestamp = 240
+toolKind = 141
+toolArg = 245
+toolBody = 252
+toolMore = 245
+toolOk = 78
+toolFail = 203
+toolPending = 240
+diffAdd = 78
+diffRemove = 203
+diffContext = 240
+todoPendingColour = 252
+todoInProgressColour = 220
+todoDoneColour = 78
+todoAbandonedColour = 245
+todoBlockedColour = 203
+todoReminderColour = 220
+todoReminderGlyph = "!"
+todoReminderTitle = "Todo reminder"
+inputBorder = 6
+# The frame's colour while vim mode holds the draft in Normal or Visual mode.
+inputBorderNormal = 214
+# The border of the focused pane when panel.focusMark is on; the unfocused pane draws panelBorder.
+focusAccent = 6
+inputTitleColour = 15
+inputTitleBold = true
+# A magic keyword a prompt stands on, painted where it is typed.
+inputKeyword = 13
+# The input box prompt's colour. "default" is the terminal's own foreground.
+inputPromptColour = "default"
+
+rail = "▍"
+streamCursor = "▌"
+okGlyph = "✓"
+failGlyph = "✗"
+pendingGlyph = "⋯"
+bullet = "•"
+ruleGlyph = "─"
+turnGlyph = "▣"
+# Blank rows between two transcript blocks. 0 turns the spacing off.
+transcriptGap = 1
+codeTopEdge = "╭─ "
+codeGutter = "│ "
+# The transcript scrollbar, drawn in the last column while the transcript is taller than its pane.
+scrollbarThumb = "█"
+scrollbarTrack = "│"
+selectionBg = 24
+selectionFg = 255
+codeBottomEdge = "╰─"
+# Replaces the code gutter on the rows a wrapped code line continues onto.
+codeContinuation = "↪ "
+tableColumnSeparator = " │ "
+thinkingToggle = "▸"
+thinkingGlyph = "◇"
+spinnerFrames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+spinnerIntervalMs = 80
+# A busy phase may set its own spinnerFrames, spinnerIntervalMs and spinnerColour under its name: thinking, replying, tool, retry, compacting or reattaching, as in `compactingSpinnerFrames` and `reattachingSpinnerFrames`. Unset ones use the shared keys above. A frames key takes a list or a built-in set name (`braille`, `slide`).
+# compactingSpinnerFrames = "slide"
+# reattachingSpinnerFrames = "slide"
+inputPrompt = "> "
+inputTitle = "input"
+# The title and bottom rule while a `/settings` value is edited inline. `{key}` is the setting's key;
+# `{confirm}` and `{cancel}` are the keys that save and cancel the edit.
+inputEditTitle = "edit {key}"
+inputEditBottom = "Edit value and press {confirm} to save, or {cancel} to cancel"
+# The dim text an empty draft shows after the prompt. It vanishes on the first typed character.
+inputPlaceholder = "message frank · / commands · @ file · ! shell"
+# The hint drawn right-aligned in the input box's bottom border. {newline} is the newline key.
+inputNewlineHint = "{newline} newline"
+userName = "you"
+assistantName = "frank"
+thinkingName = "thinking"
+thinkingCollapsedLabel = "Show thinking ({key}: Expand)"
+busyLabel = "thinking"
+interruptedNotice = "[interrupted]"
+modelStatus = "Model: {model}"
+modelDefaultSaved = "Model {model} saved as the default for {role}"
+thinkingDefaultSaved = "Thinking level {level} saved as the default for {role} ({model})"
+modelThinkingSuffix = " (thinking: {level})"
+thinkingStatus = "Thinking level: {level}"
+thinkingUnknown = "Unknown thinking level \"{term}\". Available levels: {levels}."
+thinkingUnsupported = "Current model does not support thinking"
+modelCycleOneScoped = "Only one model in scope"
+modelCycleOneAvailable = "Only one model available"
+modelDefaultBadge = " · default"
+noMatchingModels = "No matching models"
+noMatchingLevels = "No matching levels"
+noMatchingThemes = "No matching themes"
+themeAutoDescription = "terminal background"
+themeDescriptions = ["default: the standard look", "classic: old Frank's palette", "light: for light terminals", "strip: the top bar as a strip with a second row", "bars: the top bar as bars that fill with context and usage"]
+modelCurrentBadge = " · current"
+modelWindowFormat = "{window} context"
+modelReasoningBadge = "reasoning"
+modelCostFormat = "{input}/{output} per M"
+pickHint = "Enter select · Esc cancel · type to filter"
+sessionRenameHint = "Rename: Enter saves · Esc cancels"
+sessionDeleteHint = "Delete {name}? Enter or ctrl+d deletes · Esc keeps"
+sessionDeleteCurrent = "This session is open in this chat and cannot be deleted"
+sessionCatchingUp = "Still indexing session files: results may be incomplete, so type again to refresh"
+sessionUnindexed = "{count} session files could not be indexed and are missing from these results"
+sessionPreviewRow = "{role}: {text}"
+sessionPreviewJoin = " · "
+sessionPreviewEmpty = "(no messages)"
+modelPickHint = "Model: Enter use · Esc · ctrl+p default · type to filter"
+themePickHint = "Theme: Enter save · Esc restore · preview on move"
+profilePickHint = "Profile: Enter select · Esc cancel · type to filter"
+settingsPickHint = "Tab / Shift+Tab group · Enter change · writes {layer} · Esc close · type to filter"
+settingsBasicHint = "Tab advanced · Enter change · Esc close · type to search every setting"
+settingsTabBasic = "Basic"
+settingsTabAdvanced = "Advanced"
+settingsTabAll = "All"
+settingsTabMarker = "▸"
+settingsTabSeparator = "  │  "
+settingsTabSelected = 81
+settingsTabIdle = 240
+settingsChooseHint = "{id}: Enter set · Esc back"
+settingsTableNotice = "edit {id} in settings.toml (list and table keys cannot be edited here)"
+settingsLayerGlobal = "global settings.toml"
+settingsLayerProject = "project settings.toml"
+settingsTopLevelHeader = "top level"
+noMatchingProfiles = "No matching profiles"
+profileActiveBadge = " · active"
+profileRolesFormat = "{roles} role rows"
+daemonStatusFormat = "daemon pid {pid}, build {build}, up {uptime}s, {sessions} sessions"
+daemonDriftSame = "installed build {build} matches the daemon"
+daemonDriftFormat = "installed build {installed} differs from the daemon's build {build}; /daemon restart runs the installed one"
+daemonDriftUnknown = "installed build not read: {reason}"
+daemonNotRunning = "daemon not running"
+daemonStartedFormat = "daemon started, pid {pid}"
+daemonAlreadyFormat = "daemon already running, pid {pid}"
+daemonStoppedFormat = "daemon stopped, pid {pid}"
+daemonUsage = "Usage: /daemon status, start, restart or stop"
+daemonNoControl = "this chat has no daemon of its own to control"
+daemonStopAskFormat = "other sessions on this daemon: {count}; stopping it ends their turns"
+daemonStopKeep = "Keep the daemon running"
+daemonStopConfirm = "Stop the daemon"
+daemonKept = "daemon left running"
+noMatchingDaemonChoices = "No matching choices"
+modelPickerNameMax = 60
+noMatchingSettings = "No matching settings"
+thinkingBlocksShown = "Thinking blocks: visible"
+thinkingBlocksHidden = "Thinking blocks: hidden"
+bashBusyNotice = "A command cannot start while a reply runs"
+bashNoOutputText = "(no output)"
+bashExitCodeNotice = "exit code {code}"
+bashCancelledNotice = "(cancelled)"
+infoBusyNotice = "A report is already running. Wait for it to finish."
+panelUrlNotice = "panel: {url}"
+panelUsageNotice = "/panel takes dock, pop, min, off or design, not {rest}"
+copyTaskFailedReason = "the copy task failed: {error}"
+waitsForReplyNotice = "{command} runs when this reply finishes. Esc stops the reply."
+stopsReplyNotice = "Stopped the reply to run {command}."
+commandNeedsIdleNotice = "/{command} runs once the chat is idle."
+savedModelNotice = "Model {model} saved. It applies from the next request."
+savedProfileNotice = "Profile {profile} saved. It applies before the next message."
+savedLevelNotice = "Thinking level {level} saved. It applies from the next request."
+savedFastOnNotice = "Fast mode on saved. It applies when this reply finishes."
+savedFastOffNotice = "Fast mode off saved. It applies when this reply finishes."
+savedPlanOnNotice = "Plan mode on saved. It applies before the next message."
+savedPlanOffNotice = "Plan mode off saved. It applies before the next message."
+savedVibeOnNotice = "Vibe mode on saved. It applies before the next message."
+savedVibeOffNotice = "Vibe mode off saved. It applies before the next message."
+savedSubagentsOnNotice = "Subagents on saved. It applies before the next message."
+savedSubagentsOffNotice = "Subagents off saved. It applies before the next message."
+fastOnNotice = "Fast mode on"
+fastOffNotice = "Fast mode off"
+reportTaskFailedReason = "the report task failed: {error}"
+dequeueNoneNotice = "No queued messages to restore"
+dequeueOneNotice = "Restored 1 queued message to editor"
+dequeueManyNotice = "Restored {count} queued messages to editor"
+pendingSteeringLabel = "Steering:"
+pendingFollowUpLabel = "Follow-up:"
+pendingDequeueHint = "↳ {key} to edit all queued messages"
+pendingPromoteHint = "↳ {key} to steer the newest follow-up"
+restartAskedSubject = "Restarting"
+restartBuildSubject = "New build {build}: restarting"
+restartWaitingOne = "{subject} when the background job finishes"
+restartWaitingMany = "{subject} when {count} background jobs finish"
+restartCancelled = "Restart cancelled"
+restartBuildChangedAgain = "The installed build changed again; watching it"
+restartCannotRun = "The new build cannot run: {reason}"
+restartReloadingStatus = "reloading…"
+restartStartingStatus = "starting…"
+resumedStatus = "Resumed after a refresh on frank {version} ({sha})"
+resumedKeptDraft = "draft kept"
+resumedKeptScroll = "scroll row {row} kept"
+resumedKeptQueuedOne = "1 queued message kept"
+resumedKeptQueuedMany = "{count} queued messages kept"
+costReportTemplate = "Cost\n  requests {requests}\n  input {input}\n  output {output}\n  cache read {cacheRead}\n  cache write {cacheWrite}\n  total {cost}{models}"
+costModelRowTemplate = "\n  {model}: {cost}"
+costUnknownText = "?"
+costPartialTemplate = "{cost} plus {count} call(s) of unknown cost"
+copyDoneNotice = "Copied the last reply to the clipboard"
+copySelectionDoneNotice = "Copied the selection to the clipboard"
+copyEmptyNotice = "No assistant reply to copy yet"
+copyFailedNotice = "Copy failed: {error}"
+sessionUnnamedText = "unnamed"
+sessionNameCurrent = "Session name: {name}"
+sessionNameSet = "Session name set: {name}"
+sessionNameUsage = "Usage: /name <name>"
+sessionInMemoryText = "in memory"
+sessionReportTemplate = "Session\n  file        {file}\n  id          {id}\n  name        {name}\n  model       {model}\n  messages    {messages}\n  requests    {requests}\n  input       {input}\n  output      {output}\n  cache read  {cacheRead}\n  cache write {cacheWrite}\n  cost        {cost}"
+retryStatus = "Retrying ({attempt}/{maxAttempts}) in {seconds}s... ({key} to cancel)"
+retryStatusTwice = "Retrying ({attempt}/{maxAttempts}) in {seconds}s... ({key} twice to cancel)"
+retryFailedStatus = "Retry failed after {attempt} attempts: {reason}"
+retryCancelledReason = "Retry cancelled"
+moreLines = "… {count} more lines ({key}: Expand)"
+errorRepeat = " ×{count}"
+todoHeadingPrefix = "▾ "
+todoBlockedSuffix = " (blocked: {reason})"
+todoPendingMarker = "○"
+todoInProgressMarker = "◐"
+todoDoneMarker = "✓"
+todoAbandonedMarker = "×"
+todoBlockedMarker = "!"
+askCursor = "→ "
+askHelp = "↑↓ navigate • {send} to select • {interrupt} to cancel"
+askHelpTwice = "↑↓ navigate • {send} to select • {interrupt} twice to cancel"
+# Drawn before askHelp on an ask with a preview card; {key} is the approve or the deny key.
+askApproveHelp = "{key} to approve • "
+askDenyHelp = "{key} to reject • "
+askEditorHelp = "{send} to submit • {interrupt} to go back"
+askEditorLabel = "Your answer:"
+askChecked = "☑"
+askUnchecked = "☐"
+askProgress = "({index}/{total})"
+askDone = "Done selecting"
+askRecommended = " (Recommended)"
+askSelected = "({count} selected) "
+
+collapsedBodyLines = 6
+collapsedBashLines = 20
+collapsedDefaultLines = 4
+collapsedErrorLines = 1
+
+notice = 240
+selectSelected = 81
+selectDescription = 240
+selectPrimaryMin = 12
+selectPrimaryMax = 32
+selectGap = 2
+selectDescriptionMinWidth = 10
+selectDescriptionThreshold = 40
+selectMarker = "→ "
+selectScrollFormat = "  ({selected}/{total})"
+sessionPickerCursor = "› "
+sessionEmptyText = "  No sessions in current folder."
+sessionSearchingText = "  Searching sessions..."
+sessionEmptyAllText = "No sessions in any project."
+sessionOnlyCurrentText = "The only session in this folder is the current one."
+loginEmptyText = "No providers to sign in to"
+firstStartWelcome = "Welcome to Frank. Pick who answers you. You can change it later with /login and /model."
+firstStartListHint = "↑↓ move · Enter choose · Esc leave"
+firstStartKeyPage = "Get a key at {page}, then paste it here and press Enter. Esc goes back."
+firstStartKeyPrompt = "key: "
+firstStartAsking = "asking {title} for a first reply…"
+firstStartBrowser = "waiting for you to finish signing in… Esc goes back"
+firstStartReply = "{title}: {reply}"
+firstStartAsk = "What do you want?"
+historyEmptyText = "No matching prompts"
+sessionNewStarting = "Starting session…"
+sessionNewStatus = "✓ New session started"
+sessionResumedStatus = "Resumed session"
+sessionScopeCurrent = "Sessions: this project"
+sessionScopeAll = "Sessions: all projects"
+sessionSortModified = "Sort: last modified"
+sessionSortCreated = "Sort: created"
+sessionCloneEmpty = "Nothing to clone yet"
+sessionCloneBusy = "Copied beside the running reply"
+sessionCloneStatus = "Cloned to new session"
+sessionForkEmpty = "No messages to fork from"
+sessionForkStatus = "Forked to new session"
+sessionExportStatus = "Session exported to: {path}"
+sessionExportFailed = "Failed to export session: {error}"
+forkMessageMeta = "Message {n} of {total}"
+compactionNotice = "[compaction] Earlier conversation was summarised"
+handoffNotice = "[handoff] Earlier conversation was replaced by a handoff document"
+branchSummaryNotice = "[branch summary] The branch you left was summarised"
+compactionRow = "[compaction] {when}: context compacted from {before} to {after} tokens. /tree shows the summary."
+compactionAfterUnknown = "?"
+compactionWhenFormat = "%Y-%m-%d %H:%M:%S"
+compactionFailedStatus = "Compaction failed: {reason}"
+compactionAlreadyReason = "Already compacted"
+compactionNothingReason = "Nothing to compact (session too small)"
+compactionCancelledStatus = "Compaction cancelled"
+compactionBashRefused = "A command cannot start while a compaction runs"
+reattachBashRefused = "A command cannot start while the chat reattaches to the daemon"
+daemonRejoinedNotice = "daemon connection lost, reattached"
+daemonRestartedNotice = "daemon restarted, reattached"
+daemonStoppedNotice = "reply stopped on the daemon, after the reconnect"
+quitHint = "Press {key} again to quit"
+quitBusyHint = "{key} again to quit"
+replyKeptHint = "The reply is still running in the daemon. Reattach to see it."
+keyHints = ["{app.chat.scrollPageUp}/{app.chat.scrollPageDown} scroll", "{app.history.search} history", "{app.chat.panelToggle} panel", "{app.tools.expand} expand"]
+keyHintSeparator = " · "
+resumeHint = "To resume this session: frank -c, or frank --session {id}"
+skillNotice = "[skill] {name}"
+ageNow = "now"
+ageMinutes = "{n}m"
+ageHours = "{n}h"
+ageDays = "{n}d"
+ageWeeks = "{n}w"
+ageMonths = "{n}mo"
+ageYears = "{n}y"
+
+taskRunningWord = "running"
+taskCompletedWord = "completed"
+taskFailedWord = "failed"
+taskCancelledWord = "cancelled"
+taskBudgetWord = "budget"
+taskResultHeading = "{id} ({agent}) · {status} · {duration}s"
+taskLastToolChars = 60
+taskCostDecimals = 4
+taskTokensPlainBelow = 1000
+taskTokensDecimalBelow = 10000
+taskTokensWholeBelow = 1000000
+taskKiloSuffix = "k"
+taskMegaSuffix = "M"
+# The live task card: the line while the call's arguments stream, then one row per child.
+taskSpawning = "spawning {count}: {names}"
+taskSpawningUnknown = "spawning…"
+taskLaneSeparator = " · "
+taskElapsedSeconds = "{seconds}s"
+taskElapsedMinutes = "{minutes}m {seconds}s"
+taskLaneTokens = "{tokens} tok"
+# Drawn in place of a child's brief while the transcript is collapsed.
+taskBriefHint = "{lines} lines ({key}: Expand)"
+# The live transcript under a running child's row: one line per tool call, `{summary}` its name and main argument.
+taskTailTool = "⚙ {summary}"
+
+treeBranch = "├─ "
+treeLast = "└─ "
+treeVertical = "│  "
+treeBlank = "   "
+treeConnectorFill = "─"
+treeActiveMarker = "• "
+treeSelectedPrefix = "› "
+treeUnselectedPrefix = "  "
+treeFoldClosed = "⊞"
+treeFoldOpen = "⊟"
+foldOpen = "▾"
+treeFoldedRootGap = " "
+treeEmptyText = "No entries found"
+treeMaxVisibleRows = 15
+treeUserPrefix = "user: "
+treeAssistantPrefix = "assistant: "
+treeNoContentText = "(no content)"
+treeUnnamedTool = "tool"
+treeToolTemplate = "[{}]"
+treeToolReadTemplate = "[read: {}]"
+treeToolWriteTemplate = "[write: {}]"
+treeToolEditTemplate = "[edit: {}]"
+treeToolBashTemplate = "[bash: {}]"
+treeToolGrepTemplate = "[grep: /{}/ in {}]"
+treeToolFindTemplate = "[find: {} in {}]"
+treeToolLsTemplate = "[ls: {}]"
+treeToolCustomTemplate = "[{}: {}]"
+treeDefaultPath = "."
+treeReadStartSeparator = ":"
+treeReadEndSeparator = "-"
+treeHomeGlyph = "~"
+treeMoreMarker = "..."
+treeBashCommandLimit = 50
+treeCustomArgsLimit = 40
+treeContentLimit = 200
+treeErrorLimit = 80
+treeAbortedText = "(aborted)"
+treeCompactionTemplate = "[compaction: {}k tokens]"
+treeHandoffTemplate = "[handoff: {}k tokens]"
+treeBranchSummaryTemplate = "[branch summary]: "
+treeCustomMessageTemplate = "[{}]: "
+treeBashTemplate = "[bash]: {}"
+treeModelTemplate = "[model: {}]"
+treeThinkingTemplate = "[thinking: {}]"
+treeCustomTemplate = "[custom: {}]"
+treeContextOmitTemplate = "[context omit: {}]"
+treeContextReplaceTemplate = "[context replace: {}]"
+treeLabelEntryTemplate = "[label: {}]"
+treeClearedLabel = "(cleared)"
+treeTitleTemplate = "[title: {}]"
+treeEmptyTitle = "empty"
+treeEmptyTitleItalic = true
+treeOtherTemplate = "[{}]"
+treeLabelTemplate = "[{}] "
+treeCounterTemplate = "({}/{})"
+treeStatusDefault = ""
+treeStatusNoTools = " [no-tools]"
+treeStatusUser = " [user]"
+treeStatusLabeled = " [labeled]"
+treeStatusAll = " [all]"
+treeAccent = [167, 152, 215]
+treeSuccess = [104, 183, 141]
+treeMuted = [157, 165, 169]
+treeDim = [126, 136, 142]
+treeWarning = [205, 154, 34]
+treeError = [234, 127, 129]
+treeCustomMessageLabel = [167, 152, 215]
+treeBorderAccent = [160, 142, 213]
+treeSelectedBg = [33, 59, 73]
+treeSelectedBold = true
+treeAlreadyAtPoint = "Already at this point"
+treeNavigatedNotice = "Navigated to selected point"
+treeLabelHint = "Label for this entry: Enter writes it, a blank line clears it, Esc goes back"
+treeLabelSet = "Label: {label}"
+treeLabelCleared = "Label cleared"
+treeSummaryAsk = "Summarize branch?"
+treeSummaryNoMatch = "No matching choices"
+treeSummaryNo = "No summary"
+treeSummarize = "Summarize"
+treeSummarizeCustom = "Summarize with custom prompt"
+treeSummaryCustomHint = "Type the summary instructions, Enter to summarize, Esc to go back"
+treeSummaryCancelled = "Branch summary cancelled"
+treeSummarizing = "Summarizing the branch you are leaving"
+
+# The panel background, or "default" for the terminal's own.
+panelBg = "default"
+panelBorder = 244
+panelTitle = 39
+panelTabSelected = 45
+panelTabDim = 240
+# The `…N` marks the strip draws at each end that hides tabs.
+panelTabOverflowColour = 240
+# The Agents tab's row colours, one per role: pot, planner, explorer, implementer and reviewer.
+rolePot = 208
+rolePlanner = 183
+roleExplorer = 81
+roleImplementer = 78
+roleReviewer = 203
+roleDesigner = 213
+roleResearcher = 110
+roleWatcher = 245
+panelBody = 252
+panelLabel = 244
+panelValue = 252
+# Key hints and the edited-value marker.
+panelKey = "#e6b450"
+panelEdited = "#ff9e64"
+panelTabSeparator = " "
+panelTabOverflow = "…{count}"
+# The popup panel's frame title.
+panelTitleText = "Panel"
+# The transcript behind the popup: "dim" or "none".
+panelBackdropStyle = "dim"
+# Which progress look the Agents tab rows draw: "none", "bars" or "rail".
+panelAgentsProgress = "none"
+# Which progress look the HUD draws: "none" or "strip".
+panelHudProgress = "none"
+# The filled cells of a progress rail.
+panelProgressColour = 214
+# The empty cells of a progress rail.
+panelProgressEmptyColour = 242
+panelProgressFilledGlyph = "█"
+panelProgressEmptyGlyph = "░"
+# How many cells a progress bar is wide, before its percent.
+panelProgressBarWidth = 8
+# How many cells a progress rail is wide.
+panelProgressRailCells = 7
+# The HUD strip's text. `{pct}` is the mean percent over every agent row, collapsed or not; `{slowest}` is the slowest running pot's percent.
+panelHudStripFormat = "{pct}% overall"
+# The popup card's bottom title. `{close}` is the interrupt key.
+panelPopupHint = "{close} close"
+# The same title when the next press of the interrupt key goes back or moves focus and keeps the popup.
+panelPopupBackHint = "{close} back"
+panelTabNumberFormat = "{n}{title}"
+panelTabNumerals = ["¹", "²", "³", "⁴", "⁵", "⁶", "⁷", "⁸", "⁹", "¹⁰", "¹¹", "¹²", "¹³", "¹⁴", "¹⁵", "¹⁶", "¹⁷"]
+panelEmpty = "nothing yet"
+panelSettingsNoMatch = "No matching settings"
+panelTabTodos = "Todos"
+panelTabRules = "Rules"
+panelTabHooks = "Hooks"
+panelHooksPre = "Pre hooks"
+panelHooksPost = "Post hooks"
+panelHooksOther = "Other hooks"
+panelHooksSelected = "Selected"
+panelHooksCursor = "› "
+panelHooksBus = "extension bus"
+panelLabelBus = "bus"
+panelLabelFile = "command"
+panelLabelUrl = "url"
+panelLabelLastRefused = "last refused"
+panelHookAllowed = "allowed"
+panelHookRefused = "refused"
+panelHookTimedOut = "timed out {elapsed}ms"
+panelHookFailed = "failed"
+panelHookNone = "none"
+panelHookCounts = "{fired} fired, {refused} refused"
+panelTabSessions = "Sessions"
+panelTabQueue = "Queue"
+panelTabSettings = "Settings"
+panelTabExtensions = "Extensions"
+panelTabUsage = "Usage"
+panelTabProviders = "Providers"
+panelTabModels = "Models"
+panelColumnProvider = "PROVIDER"
+panelColumnModel = "MODEL"
+panelColumnWindow = "WINDOW"
+panelColumnUsage = "TOKENS"
+panelColumnRole = "ROLE"
+panelColumnFallbacks = "FALLBACKS"
+panelColumnThinking = "THINK"
+panelColumnWidth = "WIDTH"
+panelHomeMarker = "HOME"
+panelTabLanes = "Lanes"
+panelLaneMore = "+{count} more (panel.laneRows 0 shows all)"
+panelTabDevices = "Devices"
+panelTabAgents = "Agents"
+panelNoAgents = "No agents running."
+panelAgentsMore = "+{count} more agents"
+panelAgentDetail = "Detail"
+panelAgentObserver = "Observer"
+panelAgentLoaded = "Loaded"
+panelAgentOpenMark = "-"
+panelAgentClosedMark = "+"
+panelLabelRole = "role"
+panelLabelPerHour = "per hour (UTC)"
+panelLabelPerDay = "per day (UTC)"
+panelLabelLane = "by lane"
+panelLabelTotal = "total"
+panelLoadedValue = "{bytes}b {tokens}t {mode} {source}"
+panelLoadedTotal = "{bytes}b {tokens}t"
+panelLabelLastEvent = "last"
+panelLabelDuration = "elapsed"
+panelLabelParent = "parent"
+panelLabelCache = "cache"
+panelTodoHeading = "{phase} {done}/{total}"
+panelSessionActiveMark = "●"
+panelQueueSteering = "Steering:"
+panelQueueFollowUp = "Follow-up:"
+panelQueueCount = "{count} queued"
+panelSettingsFilterHint = "/ to filter · edit with /settings"
+panelSettingsFilterCaret = "▏"
+panelSettingsEmptyValue = "\"\""
+panelLabelEvent = "event"
+panelExtensionsSkills = "Skills"
+panelLabelApi = "api"
+panelProvidersUnread = "providers not read yet"
+panelProvidersNone = "no models in the catalog"
+panelProvidersHint = "ctrl+r reads again · keys: accounts.toml, models.toml"
+panelModelInherited = "inherit"
+panelRowFormat = "{label} {value}"
+panelLabelState = "state"
+panelLabelName = "name"
+panelLabelModel = "model"
+panelLabelProvider = "provider"
+panelLabelTokens = "tokens"
+panelLabelCost = "cost"
+panelLabelMemory = "memory"
+panelLabelDisk = "disk"
+panelLabelGpu = "gpu"
+panelLabelFilter = "filter"
+panelLabelValue = "value"
+panelLabelSource = "source"
+panelLabelDefault = "default"
+panelQueueEmpty = "nothing queued"
+panelEmptyTodos = "no todos; the todo tool adds them"
+panelEmptyLanes = "no lanes; a task starts one"
+panelEmptyHooks = "no hooks declared"
+panelStateIdle = "idle"
+panelStateReading = "reading"
+panelStateGenerating = "generating"
+panelStateQueued = "queued"
+panelStateError = "error"
+panelStateCutOff = "cut off"
+panelStateUnknown = "unknown"
+panelLaneGlyphRunning = "◐"
+panelLaneGlyphCompleted = "✓"
+panelLaneGlyphFailed = "×"
+panelLaneGlyphCancelled = "⊘"
+panelLaneGlyphUnknown = "?"
+panelLaneGlyphBudget = "◔"
+panelLaneBranch = "├─ "
+panelLaneLast = "└─ "
+panelLaneTrunk = "│  "
+panelLaneModeFlat = "flat"
+panelLaneModeTree = "tree"
+panelLabelRecent = "recent requests"
+panelLabelShare = "model share"
+panelRequestsMore = "+{count} earlier requests"
+panelUsageWindowHint = "panel.usageWindowDays sets the window"
+panelUsageRequestRows = 10
+panelHeadingCapitalised = true
+panelPieColours = [75, 114, 221, 203, 141, 215, 80, 176, 150, 180, 110, 168]
+panelLabelLast = "last"
+panelLabelRequests = "requests"
+panelLabelAccount = "account"
+panelLabelWindow = "window"
+panelLabelMessages = "messages"
+panelTodoCardTitle = "Todos"
+panelTodoCardBorder = 240
+panelTodoCardMaxRows = 8
+panelTodoCardMaxCols = 44
+# The Rules card in the chat: its title, its border colour, its fold row count and its width cap.
+panelRulesCardTitle = "Rules"
+panelRulesCardBorder = 240
+panelRulesCardMaxRows = 8
+panelRulesCardMaxCols = 72
+panelTodoPendingMarker = "○"
+panelTodoInProgressMarker = "◐"
+panelTodoDoneMarker = "✓"
+panelTodoBlockedMarker = "!"
+panelTodoAbandonedMarker = "×"
+# The `/issue` side question card: its title, border, size, and the row it shows while unanswered
+# and after the key that ends it.
+panelBtwCardTitle = "/issue"
+panelBtwCardBorder = 240
+panelBtwCardMaxRows = 10
+panelBtwCardMaxCols = 56
+panelBtwCardWaiting = "asking…"
+panelBtwCardCancel = "cancel"
+# The side question card's fold row past `panelBtwCardMaxRows`, and the word it draws after the key
+# that closes it.
+panelBtwCardMore = "…{count} more"
+panelBtwCardClose = "close"
+panelTodoCardMore = "…{count} more"
+panelWheelRows = 3
+
+# Text styles: each is a list of `bold`, `dim`, `italic`, `underline` or `reversed`. An empty list
+# draws the plain text. These are the text modifiers the default look draws with today.
+pendingStyle = ["dim"]
+askEditCursorStyle = ["reversed"]
+vimModeStyle = ["bold"]
+panelTabSelectedStyle = ["bold"]
+settingsIdStyle = ["bold"]
+columnHeaderStyle = ["bold"]
+selectedRowStyle = ["bold"]
+nameStyle = ["bold"]
+headingMarksStyle = ["dim"]
+tableHeaderStyle = ["bold"]
+linkStyle = ["underline"]
+linkUrlStyle = ["dim"]
+boldStyle = ["bold"]
+italicStyle = ["italic"]
+
+# The chat's animations, drawn only while `panel.motion` is on. Each `fx*` key is the colour its
+# surface draws towards: `fxFlash` a newly selected panel tab, `fxPulse` the input box border after
+# a message is sent, `fxSplash` the wash a chat opens with. `fxToolDone`, `fxToolFailed` and
+# `fxError` take the tool and error colours; the rest are palette indices. A key set to "default"
+# leaves the terminal's own colour, so that effect draws no colour.
+fxFlash = 226
+fxPulse = 214
+fxSplash = 238
+# `startupWordmark` is the accent of the FRANK wordmark drawn on an empty chat's top rows at start: the reference's salmon, #C96F63.
+startupWordmark = [201, 111, 99]
+fxToolDone = 78
+fxToolFailed = 203
+fxToolRunning = 240
+fxPanelOpen = 45
+fxPanelClose = 240
+fxPopupOpen = 39
+fxAskPicker = 214
+fxError = 203
+fxCompaction = 141
+fxChildFinished = 78
+fxFooterActivity = 212
+fxTopbarUsage = 212
+panelLabelVrm = "vram"
+panelLabelSwp = "swap"
+panelLabelCch = "cache"
+panelLabelTop = "top"
+panelLabelNet = "net"
+panelLabelGate = "gate"
+panelLabelLoad = "load"
+panelLabelCores = "cores"
+panelLabelProcesses = "processes"
+panelLabelLocalModels = "local models"
+panelLabelAgents = "agents"
+panelUnreachable = "unreachable"
+panelLastOk = "last ok {time}"
+panelNever = "never"
+panelUnknown = "—"
+panelMetaSeparator = " · "
+panelNetFormat = "↓{down} ↑{up}"
+panelMeterFull = "■"
+panelMeterEmpty = "□"
+panelDiskWarnPercent = 70
+panelMeterOk = 114
+panelMeterWarm = 221
+panelMeterHot = 203
+panelMeterCool = 75
+gitBranch = 45
+gitStaged = 42
+gitUnstaged = 214
+gitUntracked = 244
+gitStagedFormat = " +{count}"
+gitUnstagedFormat = " *{count}"
+gitUntrackedFormat = " ?{count}"
+panelLocalHeader = "local · {name}"
+# Block quote text. A quote used `timestamp` before; a quote is prose to read, not chrome.
+quoteColour = 250
+quoteBar = "│ "
+userQuoteBar = "┃"
+toolCancelled = 245
+diffAddBg = 22
+diffRemoveBg = 52
+# The frame's colour while vim mode holds the draft in Visual mode, so it reads apart from Normal.
+inputBorderVisualColour = 177
+# The approval row: the prompt above the input while a gated tool call waits for a verdict.
+approvalTitleColour = 214
+approvalKeyColour = 114
+# Rows of arguments shown before the row says how many it left out.
+approvalMaxRows = 12
+approvalTitle = "[{number}] {asker} wants to run {tool}{queued}"
+approvalQueued = " · {count} more waiting"
+approvalHint = "[{approve}] approve  [{deny}] deny  [{interrupt}] deny"
+approvalDraftHint = "draft: letters type; [{interrupt}] denies"
+approvalWriteSummary = "{path} ({bytes} bytes)"
+approvalMore = "… {count} more rows"
+# {reason} includes its separator when present and is empty when there is no reason.
+approvalApprovedNotice = "you approved [{number}] {tool}{reason}"
+approvalDeniedNotice = "you denied [{number}] {tool}{reason}"
+# The queued messages above the busy row: one colour and prefix per kind, and the hint row.
+pendingSteeringColour = 179
+pendingFollowUpColour = 109
+pendingSteeringPrefix = "› Steering: "
+pendingFollowUpPrefix = "» Follow-up: "
+pendingMoreLines = " (+{count} lines)"
+cancelledGlyph = "⊘"
+toolCancelledText = "cancelled"
+# List items: columns the top level sits right of the prose margin, columns per nesting level,
+# and the glyphs of a `- [ ]` and a `- [x]` item.
+listMargin = 0
+listIndent = 2
+listTaskOpen = "☐"
+listTaskDone = "☑"
+# A blank row after a heading or a block quote when the next block is not already blank.
+headingBlankAfter = true
+quoteBlankAfter = true
+# The lowest heading level that draws its `#` marks. 1 marks every level; 3 marks `###` and below.
+# 7 is above the deepest level (6), so no heading draws marks.
+headingMarksFrom = 7
+# The busy row, and the scrollbar's thumb and track, each with its own colour.
+busyColour = 245
+busySpinnerColour = 75
+scrollbarThumbColour = 245
+scrollbarTrackColour = 245
+# The cue on the last text row while the transcript is scrolled away from the end. A click on it jumps to the end.
+jumpToLatestLabel = "↓ Jump to latest message"
+jumpToLatestColour = 214
+# Percent of the way a selected cell's own background moves to `selectionBg`. 100 paints `selectionBg` flat.
+selectionBlend = 60
+# Percent of the way a selected cell's own text colour moves to `selectionFg`. 100 paints `selectionFg` flat.
+selectionFgBlend = 30
+busyReplyLabel = "replying"
+busyToolLabel = "running tool"
+busyRetryLabel = "retrying"
+busyCompactLabel = "compacting"
+busyReattachLabel = "reattaching to the daemon"
+busyHint = "({key} to cancel)"
+busyHintTwice = "({key} twice to cancel)"
+reserveStatusRow = false
+# What follows the rail on every message row, the label row included. Two spaces put message text
+# at column 3; one space gives back a cell on every row.
+gutterPad = "  "
+# The frame drawn before the first cell of every pipe table row.
+tableEdgeLeft = "│ "
+tableBorder = 240
+ruleColour = 240
+ruleMaxWidth = 80
+interruptedColour = 214
+errorColour = 203
+errorPrefix = "✗ error: "
+ellipsis = "…"
+thinkingHiddenLabel = "Thinking hidden"
+thinkingTimedLabel = "Thought for {seconds}s ({key}: Expand)"
+moreLineOne = "… 1 more line ({key}: Expand)"
+foldTools = "{count} tools"
+foldToolsOne = "{count} tool"
+collapseHint = "({key}: Collapse)"
+frameTopLeft = "╭"
+frameTopRight = "╮"
+frameBottomLeft = "╰"
+frameBottomRight = "╯"
+frameHorizontal = "─"
+frameVertical = "│"
+noticeLead = "· "
+hubCard = "mail from {from}"
+hubCardMore = "+{count} more lines ({key}: Expand)"
+hubCardMoreOne = "+1 more line ({key}: Expand)"
+hubCardReply = "answer with /reply <text>"
+hubSent = "sent to {to}"
+hubUndelivered = "{to} did not receive it"
+hubUndeliveredReason = "{to} did not receive it: {reason}"
+hubMsgUsage = "usage: /msg <agent> <text>"
+hubReplyUsage = "usage: /reply <text>"
+hubReplyNobody = "no agent has messaged this session yet"
+hubOff = "the hub is off: set msg.enabled to true"
+askEditorPrompt = "> "
+askInputStyle = ["dim"]
+collapsedSlackLines = 1
+collapsedTailTools = ["bash"]
+hubCardLines = 3
+# Glyph the agent message card's header leads with.
+agentGlyph = "✉"
+mediaGlyph = "▧"
+# The agent message card's rail; a heavy bar, so a card does not pass for an assistant reply, whose rail is "▍".
+agentRail = "┃"
+agentVerdicts = ["READY", "ROUTINE", "BLOCKED"]
+agentVerdictsFailed = ["BLOCKED"]
+selectMatch = 220
+selectDirectory = 111
+selectArgument = 246
+selectEllipsis = "…"
+selectHintCommand = "Tab complete · Enter run · Esc close"
+selectHintFile = "Tab complete · Esc close"
+selectEmptyCommand = "No matching commands"
+selectFdMissing = "@ needs fd: install fd or set chat.fdPath"
+# Percent of the rows under the header that the list window takes, and its shortest height. The
+# header is left out when the screen is too short for both.
+treeHeightPercent = 100
+treeMinVisibleRows = 5
+# The rows above the list. A key left empty leaves its row out. `{confirm}`, `{cancel}`, `{filter}`,
+# `{userOnly}` and `{label}` in the help row are the first key bound to those actions.
+treeHeaderTitle = "Session Tree"
+treeHelpTemplate = "{confirm} select  {cancel} close  {filter} filter  {label} label"
+treeSearchTemplate = "Type to search: {query}"
+treeRule = "─"
+# A multi-line entry shows its first non-blank line only; false joins its lines with a space.
+# Code fence lines never show.
+treeFirstLineOnly = true
+# One text style per heading level; levels 3 to 6 take heading3Style.
+heading1Style = ["bold", "underline"]
+heading2Style = ["bold"]
+heading3Style = ["bold", "dim"]
+strikeStyle = ["strikethrough"]
+
+# Panel colours. Each is the panel design's colour as hex (`#rrggbb`); a palette index also reads.
+# Per-model fixed colours.
+modelPot = "#ff8700"
+modelPlanner = "#d7afff"
+modelExplorer = "#5fd7ff"
+modelImplementer = "#5fd787"
+modelReviewer = "#ff5f5f"
+# Usage graph segments: input, kin, kout, cache read, cache write.
+usageInput = "#00cdcd"
+usageKin = "#5fafff"
+usageKout = "#ffaf00"
+usageKcr = "#af87ff"
+usageKcw = "#ff87af"
+# Status colours: run (request, stream, tool), gate, wait, stall, idle, queue, done, fail.
+statusRun = "#ffd700"
+statusRequest = "#e6b450"
+statusStream = "#8fd18a"
+statusTool = "#b79cf2"
+statusGate = "#d787ff"
+statusWait = "#5fafff"
+statusStall = "#ff8700"
+statusIdle = "#948f83"
+statusQueue = "#6e6a61"
+statusDone = "#5fd75f"
+statusFail = "#ff5f5f"
+# Meter colours: ok, warm, hot, cool, and the empty part of a meter.
+meterOk = "#87d787"
+meterWarm = "#ffd75f"
+meterHot = "#ff5f5f"
+meterCool = "#5fafff"
+meterRemainder = "#3c3c40"
+# Panel box borders and dividers.
+boxBorder = "#585858"
+boxDivider = "#808080"
+# The popup surface.
+popupSurface = "#262626"
+# Provider account colours: Claude, ChatGPT / OpenAI, OpenCode Go and OpenRouter.
+providerAnthropic = "#d7875f"
+providerOpenai = "#5fd7af"
+providerOpencode = "#5fafff"
+providerOpenrouter = "#af87ff"
+# Device colours: this Mac, the first peer and the second peer.
+deviceLocal = "#5fd7ff"
+devicePeer1 = "#5fd7af"
+devicePeer2 = "#af87ff"
+
+[footer]
+segmentSeparator = " · "
+spinnerFrames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+barWidthCells = 20
+barFilled = "━"
+barEmpty = "╌"
+modelBold = true
+spinnerColour = 245
+elapsedColour = 245
+contextColour = 245
+costColour = 245
+ttftFormat = "ttft {value}"
+ttftColour = 245
+prefillRateFormat = "prefill {value} tok/s"
+prefillRateColour = 245
+decodeRateFormat = "tok/s {value}"
+decodeRateColour = 245
+totalRateFormat = "total tok/s {value}"
+totalRateColour = 245
+separatorColour = 245
+modelColour = 255
+# The context figure turns to the warn colour at or past `contextWarnPercent` of the window and
+# to the full colour at or past `contextFullPercent`.
+contextWarnColour = 214
+contextFullColour = 203
+contextWarnPercent = 70
+contextFullPercent = 90
+# Plan, loop and goal state change what the chat does, so each has its own accent.
+planColour = 214
+loopColour = 141
+goalColour = 81
+# Each activity kind the footer's activity segment reports (an update install, a landing, build
+# slots, this chat's background jobs) draws in its own colour. The daemon and profile segments
+# draw in their own colour too.
+activityUpdateColour = 212
+activityGateColour = 214
+activityBuildColour = 117
+activityJobsColour = 150
+daemonColour = 180
+profileColour = 177
+childColour = 37
+delegationColour = 109
+orchestrateColour = 151
+# A prefill rate needs a time-to-first-token of at least `prefillFloorMs`; a decode rate needs a
+# decode window of at least `decodeFloorMs`. Shorter windows are timing noise, so the footer shows
+# the total rate in their place. `activityIntervalMs` is the activity segment's spinner step.
+prefillFloorMs = 200
+decodeFloorMs = 200
+activityIntervalMs = 250
+# The activity glyph may set its own activitySpinnerFrames and activitySpinnerColour. Unset, it takes the footer spinnerFrames and the kind's colour above.
+
+# The top bar's pills. The caps are Nerd Font glyphs; a terminal that cannot show them sets capLeft and
+# capRight to plain characters such as "[" and "]".
+[topbar]
+style = "pills"
+modelColour = 255
+sessionColour = 250
+contextColour = 245
+contextWarnColour = 214
+contextFullColour = 203
+usageColour = 180
+usageWindows = false
+planColour = 110
+lanesColour = 141
+landingColour = 214
+buildColour = 117
+poolColour = 183
+clockColour = 245
+pillBgColour = 236
+stripBgColour = 234
+barFilledColour = 245
+barEmptyColour = 238
+capLeft = "\uE0B6"
+capRight = "\uE0B4"
+# The session tabs: the tab in view, a tab with unread output and a tab that asks.
+tabColour = 250
+tabCurrentColour = 255
+tabUnreadColour = 214
+tabAskColour = 203
+tabRunningGlyph = "●"
+tabIdleGlyph = "○"
+tabAskGlyph = "◆"
+tabUnreadGlyph = "•"

@@ -1,0 +1,47 @@
+# Dusk chat theme, from the panel-mock "dusk" palette in the source commit 621b2b7209a
+# (crates/frank-sidebar/examples/panel_mock.rs, SEED_DUSK). It overrides only the listed keys
+# and keeps the default theme's value for every other key.
+
+panelBg = "default"
+panelBody = 251
+panelValue = 255
+panelLabel = 245
+panelTabDim = 242
+panelTitle = 179
+panelBorder = 238
+focusAccent = 179
+panelTabSelected = 255
+selectionBg = 236
+selectionFg = 222
+panelKey = "#e6b450"
+panelEdited = "#ff9e64"
+statusRequest = "#e6b450"
+statusStream = "#8fd18a"
+statusTool = "#b79cf2"
+statusWait = "#6fa8dc"
+statusIdle = "#948f83"
+statusQueue = "#6e6a61"
+statusGate = "#d787ff"
+statusDone = "#5f9e6a"
+statusFail = "#ff6b6b"
+statusStall = "#ff8700"
+rolePot = 208
+rolePlanner = 183
+roleImplementer = 78
+roleExplorer = 81
+roleReviewer = 203
+roleDesigner = 213
+roleResearcher = 110
+roleWatcher = 245
+meterOk = "#87d787"
+meterWarm = "#ffd75f"
+meterHot = "#ff5f5f"
+meterCool = "#5fafff"
+meterRemainder = "#3c3c40"
+providerAnthropic = "#d7875f"
+providerOpenai = "#5fd7af"
+providerOpencode = "#5fafff"
+providerOpenrouter = "#af87ff"
+deviceLocal = "#5fd7ff"
+devicePeer1 = "#5fd7af"
+devicePeer2 = "#af87ff"

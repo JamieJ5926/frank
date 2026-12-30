@@ -1,0 +1,92 @@
+[package]
+name = "frank-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+# The stamp script runs here for the two binaries only. No dependency on frank-build-stamp: the library would take it
+# as an extern and miss the compile cache on every commit.
+build = "../frank-build-stamp/build.rs"
+
+[[bin]]
+name = "frank"
+path = "src/main.rs"
+
+[[bin]]
+name = "frank-print"
+path = "src/bin/frank-print.rs"
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true
+
+[features]
+# On by default through frank-providers: installs the scripted provider so `frank -p` can run with
+# no network. Kept as a feature so a caller can still name it explicitly.
+scripted = ["frank-providers/scripted"]
+# Dev-only, off by default: counts every heap allocation and prints the totals to stderr when the
+# process ends (tools/hc-turn-overhead.py reads that line).
+alloc-count = []
+# Dev-only, off by default, needs alloc-count: also samples a backtrace per 16 KiB of allocation, so
+# the call sites of the counted bytes print at exit (tools/alloc-attrib.py reads them). It costs CPU
+# and memory, so the metric build is alloc-count alone.
+alloc-sample = ["alloc-count"]
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+serde.workspace = true
+toml.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+tokio-util.workspace = true
+frank-admin = { path = "../frank-admin" }
+frank-build = { path = "../frank-build" }
+frank-ai = { path = "../frank-ai" }
+frank-archive = { path = "../frank-archive" }
+frank-config = { path = "../frank-config" }
+frank-theme = { path = "../frank-theme" }
+frank-daemon-control = { path = "../frank-daemon-control" }
+frank-diagnostics = { path = "../frank-diagnostics" }
+frank-providers = { path = "../frank-providers" }
+frank-commands = { path = "../frank-commands" }
+frank-docs = { path = "../frank-docs" }
+frank-headless = { path = "../frank-headless" }
+frank-lane-commands = { path = "../frank-lane-commands" }
+frank-session = { path = "../frank-session" }
+frank-tui-chat = { path = "../frank-tui-chat" }
+frank-tool-api = { path = "../frank-tool-api" }
+frank-loadbalance = { path = "../frank-loadbalance" }
+frank-machine = { path = "../frank-machine" }
+frank-memory = { path = "../frank-memory" }
+frank-proc = { path = "../frank-proc" }
+frank-rpc = { path = "../frank-rpc" }
+frank-runtime = { path = "../frank-runtime" }
+frank-sessions = { path = "../frank-sessions" }
+frank-settings = { path = "../frank-settings" }
+frank-types = { path = "../frank-types" }
+frank-update = { path = "../frank-update" }
+frank-model-proxy = { path = "../frank-model-proxy" }
+frank-orch = { path = "../frank-orch" }
+frank-chan-store = { path = "../frank-chan-store" }
+frank-chan-types = { path = "../frank-chan-types" }
+frank-mcp-commands = { path = "../frank-mcp-commands" }
+frank-stdio = { path = "../frank-stdio" }
+frank-lanes = { path = "../frank-lanes" }
+frank-chat-state = { path = "../frank-chat-state" }
+frank-chat = { path = "../frank-chat" }
+frank-fs = { path = "../frank-fs" }
+frank-lsp = { path = "../frank-lsp" }
+frank-sidebar = { path = "../frank-sidebar" }
+frank-tools = { path = "../frank-tools" }
+frank-tools-lanes = { path = "../frank-tools-lanes" }
+frank-tools-web = { path = "../frank-tools-web" }
+frank-tui = { path = "../frank-tui" }
+frank-acp-client = { path = "../frank-acp-client" }
+ratatui.workspace = true
+chrono.workspace = true
+libc = "0.2"
+serde_json.workspace = true
+tempfile = "=3.27.0"

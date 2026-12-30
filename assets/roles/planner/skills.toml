@@ -1,0 +1,3 @@
+# Launches child lanes, which open with skill://playbooks/worker.md. Autoloads nothing (listed = empty, no prompt cost); the catalog lets it resolve that file and the /skill names multi-phase-plan.md, its playbook, names: technical-writing, unslop and no-comments.
+autoload = []
+catalog = ["playbooks", "no-comments", "technical-writing", "unslop"]

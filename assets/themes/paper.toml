@@ -1,0 +1,47 @@
+# Paper chat theme for a light terminal, from the panel-mock "paper" palette in the source commit
+# 621b2b7209a (crates/frank-sidebar/examples/panel_mock.rs, SEED_PAPER). It overrides only the
+# listed keys and keeps the default theme's value for every other key.
+
+panelBg = "#f4f0e6"
+panelBody = 237
+panelValue = 234
+panelLabel = 241
+panelTabDim = 102
+panelTitle = 94
+panelBorder = 251
+focusAccent = 94
+panelTabSelected = 234
+selectionBg = 188
+selectionFg = 88
+panelKey = "#8a4b12"
+panelEdited = "#b3471d"
+statusRequest = "#a86a00"
+statusStream = "#2e7d32"
+statusTool = "#6a3fb5"
+statusWait = "#1f5fa8"
+statusIdle = "#6b675e"
+statusQueue = "#8c877b"
+statusGate = "#9b2fae"
+statusDone = "#4e7d52"
+statusFail = "#c62828"
+statusStall = "#c25e00"
+rolePot = 130
+rolePlanner = 97
+roleImplementer = 239
+roleExplorer = 24
+roleReviewer = 124
+roleDesigner = 132
+roleResearcher = 61
+roleWatcher = 241
+meterOk = "#3f8f46"
+meterWarm = "#b58900"
+meterHot = "#c62828"
+meterCool = "#1f5fa8"
+meterRemainder = "#d9d2c0"
+providerAnthropic = "#b85c00"
+providerOpenai = "#0f7f5f"
+providerOpencode = "#1f5fa8"
+providerOpenrouter = "#6a3fb5"
+deviceLocal = "#0f6f8f"
+devicePeer1 = "#2e7d32"
+devicePeer2 = "#6a3fb5"

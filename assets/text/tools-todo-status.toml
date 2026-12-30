@@ -1,0 +1,13 @@
+# Strict-table keys added after the 5067e53c81 build. An older strict loader that does not list this
+# file in its AREAS ignores them; this build lists it in crates/frank-config/src/text.rs AREAS.
+[tools.ask]
+tooManyQuestions = "ask at most {max} questions in one call, not {count}. Keep the ones that block the work, pick the conservative default for the rest and state it."
+
+[tools.todo]
+leftOutByNewList = "left out by a new list"
+
+[tui.footer]
+poolFormatOne = "{running} · {waiting} wait{verdict}"
+
+[tui.goal]
+idleNotice = "goal stopped as idle: {rounds} rounds in a row called no tool. Last report: {summary}. /goal resume continues it."

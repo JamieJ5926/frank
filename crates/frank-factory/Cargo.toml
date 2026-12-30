@@ -1,0 +1,18 @@
+[package]
+name = "frank-factory"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "frank-factory"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+frank-build = { path = "../frank-build" }

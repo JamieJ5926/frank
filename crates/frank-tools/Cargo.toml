@@ -1,0 +1,50 @@
+[package]
+name = "frank-tools"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+chrono = { workspace = true, features = ["clock"] }
+flate2 = "=1.1.9"
+futures-util.workspace = true
+frank-fmt = { path = "../frank-fmt" }
+frank-fs = { path = "../frank-fs" }
+frank-machine = { path = "../frank-machine" }
+frank-panel-wire = { path = "../frank-panel-wire" }
+frank-proc = { path = "../frank-proc" }
+frank-sandbox = { path = "../frank-sandbox" }
+frank-session = { path = "../frank-session" }
+frank-settings = { path = "../frank-settings" }
+frank-tool-api = { path = "../frank-tool-api" }
+frank-tool-trait = { path = "../frank-tool-trait" }
+frank-types = { path = "../frank-types" }
+globset = "0.4"
+grep-regex = "0.1"
+grep-searcher = "0.1"
+icu_collator = "2"
+ignore = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+libc = "0.2"
+portable-pty = "0.9"
+regex = "1"
+rusqlite = { version = "0.40", features = ["bundled", "backup"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tar = { version = "0.4", default-features = false }
+tokio = { workspace = true, features = ["fs", "io-std", "io-util", "macros", "process", "rt", "signal", "sync", "time"] }
+tokio-util.workspace = true
+unicode-normalization = "0.1"
+url = "2"
+zip = { version = "2.6", default-features = false, features = ["deflate-flate2", "flate2"] }

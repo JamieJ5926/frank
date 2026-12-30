@@ -1,0 +1,8 @@
+metric	value	unit	direction	tolerance_pct	spread_pct	runs	build_sha	machine	tier	date	profile
+binary_size_mb	81.4	MB	lower	5	0	10	12b946d74a	dev-mac	t0	2026-12-04	release-scripted
+version_wall_s	0.01	s	lower	300	0.0	10	12b946d74a	dev-mac	t0	2026-12-04	release-scripted
+version_rss_mib	8.5	MiB	lower	5	0.0	10	872daf05f36	dev-mac	t0	2026-12-23	release-scripted
+print_wall_s	0.07	s	lower	559	279.2	5	e1459b242f5	dev-mac	t0	2026-12-23	release-scripted
+print_cpu_s	0.16	s	lower	75	37.5	10	12b946d74a	dev-mac	t0	2026-12-04	release-scripted
+print_peak_rss_mib	31.6	MiB	lower	5	1.9	10	12b946d74a	dev-mac	t0	2026-12-04	release-scripted
+first_request_tokens	5042	tokens	lower	5	0.5	3	5c271d34bc	dev-mac	t0	2026-12-04	release-scripted

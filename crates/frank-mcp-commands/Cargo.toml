@@ -1,0 +1,23 @@
+[package]
+name = "frank-mcp-commands"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+frank-config = { path = "../frank-config" }
+frank-extensions = { path = "../frank-extensions" }
+frank-mcp = { path = "../frank-mcp" }
+frank-settings = { path = "../frank-settings" }
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt"] }
+tokio-util.workspace = true

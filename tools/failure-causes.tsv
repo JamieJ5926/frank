@@ -1,0 +1,203 @@
+# Rule table for tools/lane-success.py --failures. Tab-separated: field, pattern, class, owner, action.
+# A `cause` row (at the end of the file) names a class's cause, the lane_runs.failure_cause value: machinery,
+# instructions, already-fixed, no-code, account-or-machine, stopped, model or needs the user's decision; a class with none
+# reads `unknown`.
+# field is one of error, outcome, state, ready_sha, landed, landed_sha, landed_record (lane_runs columns),
+# report (the yield report text), report_head (its first 15 lines) or last_sys (the last user message,
+# when the lane never yielded).
+# pattern is a Python regex searched in that field (re.search); the first matching row wins; no match is OTHER.
+# class is one of the failure classes the rows below name (docs/sessions.md#failure-classes); owner is where the fix lives; action is
+# what to do. A row with field `undecidable` names a class no rule can decide: its owner column says what the lane
+# must record at settle, and --score leaves that class out with the reason printed.
+# field settle_reason is the typed `settle_reason` column lane_facts.rs writes at settle (cancelled, budget,
+# restart_killed, bad_replies, ended_without_yield); its rows sit after the landed facts and before report wording.
+# Rules are tried in file order; the first match wins. The rows were checked on the 30-day local population
+# (python3 tools/lane-success.py --failures --days 30); no lane already classed moved. The harness rows below
+# are the deliberate exception: they move lanes that were classed PROVIDER, RESTART-KILLED, NO-CODE-UNIT,
+# STOPPED-NO-YIELD, WAITING-TO-LAND or OTHER onto a harness class, 159 lanes in the 7 days to 2026-12-08.
+field	pattern	class	owner	action
+# --- authoritative landed facts (before harness rows) ------------------------------------------
+# The archive landed/landed_sha facts outrank any report READY/HARNESS wording: a lane the archive
+# records as landed is LANDED-UNRECORDED even if its report repeats an early refusal or READY line.
+landed	^1$	LANDED-UNRECORDED	landing record (frank-factory land)	write landed=1 and landed_sha for the lane
+landed_sha	^[0-9a-f]{7,40}$	LANDED-UNRECORDED	landing record (frank-factory land)	write landed=1 and landed_sha for the lane
+# landed_record is "<landed>:<landed_sha>" only when landed_sha is present; empty (no sha) matches
+# nothing. Tension noted plainly: the contradiction patch said landed is authoritative over landed_sha
+# alone, the landed-and-ready patch has the sha-alone row above; their union (both rows, same class)
+# preserves every observed control, and no third class is invented.
+landed_record	^0:[0-9a-f]{7,40}$	LANDED-UNRECORDED	landing record (frank-factory land)	landed_sha recorded but landed=0: set landed=1 from landed_sha or correct landed_sha
+# --- settle facts (typed at settle, before harness and report wording) --------------------------
+# The settle's own typed cause outranks report prose: a revived lane's later attempt can overwrite its
+# error/report, but the first non-empty settle_reason is kept (lane_facts.rs) and lands here.
+settle_reason	^cancelled$	CANCELLED	operator stop (frank lane cancel, frank daemon pause)	none unless the cancel was not intended
+settle_reason	^budget$	BUDGET	lane tree USD cap (crates/frank-daemon/src/orch/tree_budget.rs), daily spend cap (spend.dailyMaxUsd) and wall clock (frank-coding budget)	tree cap or wall clock: go on in a new root lane with its own budget; daily cap: raise it or wait for the day to roll over
+settle_reason	^restart_killed$	RESTART-KILLED	daemon restart (frank lane revive)	run `frank lane revive --batch 'continue'`; the restart is the cause
+settle_reason	^bad_replies$	BAD-REPLIES	the model's replies, the role prompt and the tool schema (the seat and the model that answered without a valid tool call)	read the lane's replies for the missing tool call; fix the role prompt or tool schema the seat uses, or move the seat to another model
+settle_reason	^ended_without_yield$	STOPPED-NO-YIELD	seat prompt and yield (frank-children)	read the seat's last turns; a seat must end by calling yield
+# --- harness faults -----------------------------------------------------------------------------
+# A class whose id starts with HARNESS- is a harness fault: the lane's work was good and the harness
+# refused it. These rows come first, so the first match wins against the work-blaming rows below.
+#
+# HARNESS-GATE-REFUSED: a landing refused on a gate step or a trunk merge the lane cannot control.
+# Matched verbatim: a report carrying BOTH "fix-ledger: units=12 ... wired=3 problems=1" and a clean
+# "fix-ledger ... problems=0" run (tools/fix-use-check.py:896-898). Both are required because the
+# refusal only proves the harness when the checker passes alone: live lane-example's report quotes
+# "fix-ledger: units=3 ... problems=3" from its own missing trailers and never a clean run, so it is
+# the lane's own fault and this row must not claim it.
+# Matched verbatim: "MOVED crates-fix: origin/crates-fix is at 3f2a1b9c, not in the gated head 8c1d4e2f,
+# nothing pushed" (tools/land-branch.sh:1464; the Rust form at crates/frank-build/src/gate.rs:532-542
+# prints no MOVED, just "... which holds N commit(s) the gated head X does not have").
+# Matched verbatim: "CONFLICT origin/master: crates/a.rs (resolve, commit, rerun --gate)"
+# (tools/land-branch.sh:1410, 1428, 1504).
+# The MOVED alternative is case-sensitive on purpose: a lane writing "was moved to the branch ... nothing pushed"
+# in its own report is not a gate refusal (live lane-example), and the Rust form never prints the word MOVED.
+report	(?-i:MOVED \S+: origin/\S+ is at [0-9a-f]+, not in the gated head)|which holds \d+ commit\(s\) the gated head [0-9a-f]+ does not have|\bCONFLICT \S+:[^\n]{0,160}rerun --gate|(?i:fix-ledger[^\n]{0,80}problems=[1-9])(?=[\s\S]*fix-ledger[^\n]{0,80}problems=0)	HARNESS-GATE-REFUSED	gate step the lane cannot control (tests/gate/shell_checks.sh fix-ledger, the trunk merge)	re-run the refused gate step on the squash head; the lane's own run of the checker printed problems=0
+# HARNESS-PROVIDER: the provider or the tool schema we ship refused the request, not the lane's work.
+# Matched verbatim: "model 'claude-haiku-5-5' request failed (HTTP 400 Bad Request): tools.5.custom.input_schema:
+# input_schema does not support oneOf, allOf" (live lane-example, the error column).
+# Matched verbatim: "first_token_timeout model 'deepseek/deepseek-v4.1-flash-1017' showed no first token
+# in 45000 ms; raise firstTokenTimeoutMs, or set it to 0 to disable the deadline" (live lane-example).
+error	(?i)input_schema does not support|first_token_timeout|showed no first token|request failed \(HTTP [45]\d\d|rate ?limit	HARNESS-PROVIDER	provider request path and the tool schema we ship (frank-ai, frank-tool-api)	the provider refused a request the lane did not write: read the refused parameter or schema text and fix it, or move the seat off that model
+error	(?i)^provider error: the model failed to generate a response	HARNESS-PROVIDER	provider request path and the tool schema we ship (frank-ai, frank-tool-api)	the provider refused a request the lane did not write: read the refused parameter or schema text and fix it, or move the seat off that model
+error	^openai responses failed$	HARNESS-PROVIDER	provider request path and the tool schema we ship (frank-ai, frank-tool-api)	the provider refused a request the lane did not write: read the refused parameter or schema text and fix it, or move the seat off that model
+# HARNESS-RELAY: the key holder was unreachable or the connection broke before the reply's `done`.
+# Match the current and older messages in FailureCode::is_relay_cut (crates/frank-types/src/failure.rs).
+# Matched verbatim: "relay connection closed before done" (live lane-example, the error column).
+error	^The machine holding your accounts is out of reach; the chat will carry on when the link is back\.$|^relay connection closed before done$|^relay read failed: 	HARNESS-RELAY	relay to the key holder and its resend (crates/frank-ai/src/relay.rs, crates/frank-agent/src/agent_loop.rs)	revive the lane; its work was not at fault. If the cut outlasted the resends, read why the key holder's daemon went away
+# HARNESS-SANDBOX: a sandbox or read-only-seat policy refused a command the lane's brief ordered.
+# Matched verbatim: "lane workspace is read-only: git remote is refused: git remote get-url origin"
+# (crates/frank-daemon/src/lane_workspace/mod.rs:110, the copy the lane runtime calls).
+# Matched verbatim: "cargo is not run from a read-only seat (explorer): lanes.readOnlySeats names it;
+# run the build from a write lane" (same file:1268). "git stash is refused: git stash pop" (:101).
+report	(?i)lane workspace is read-only: git \w+ is refused|cargo is not run from a read-only seat|git stash is refused	HARNESS-SANDBOX	sandbox and read-only seat policy (lane_workspace shell_refusal, lanes.readOnlySeats)	the brief ordered a command this seat cannot run: run it from a write lane or widen the seat
+# HARNESS-RESTART: a daemon restart cut the lane. Matched verbatim: "the daemon restarted and the lane
+# was not resumed: the lane saved no session file, so there is nothing to continue" (live lane-example,
+# the error column), and "stopped by a daemon restart", the wording the RESTART-KILLED row below matches.
+error	(?i)daemon restarted and the lane was not resumed|stopped by a daemon restart	HARNESS-RESTART	daemon restart and resume (frank lane revive --batch 'continue')	run `frank lane revive --batch 'continue'`; the restart cut the lane and its work was not at fault
+error	(?i)stopped by a daemon restart	RESTART-KILLED	daemon restart (frank lane revive)	run `frank lane revive --batch 'continue'`; the restart is the cause
+outcome	^cancelled$	CANCELLED	operator stop (frank lane cancel, frank daemon pause)	none unless the cancel was not intended
+error	(?i)^the reply stopped at its length limit	STOPPED-NO-YIELD	seat prompt and yield (frank-children)	read the seat's last turns; a seat must end by calling yield
+error	(?i)ended without a yield	STOPPED-NO-YIELD	seat prompt and yield (frank-children)	read the seat's last turns; a seat must end by calling yield
+last_sys	(?i)You stopped without calling yield	STOPPED-NO-YIELD	seat prompt and yield (frank-children)	read the seat's last turns; a seat must end by calling yield
+error	(?i)consecutive_bad_replies|in a row had no valid tool call	BAD-REPLIES	the model's replies, the role prompt and the tool schema (the seat and the model that answered without a valid tool call)	read the lane's replies for the missing tool call; fix the role prompt or tool schema the seat uses, or move the seat to another model
+error	(?i)^(?:human|user)-decision:	NEEDS-USER	the user's decision (inbox)	answer the decision the lane asked for
+error	(?i)^(?:(?:(?:human|user)-decision)\s+)?(?:human|user)-own:	NEEDS-USER	the user's decision (inbox)	answer the decision the lane asked for
+error	(?i)^no task tool available at subagent depth	BRIEF-WRONG	brief (the unit's Target and Lane sections)	correct the brief and re-dispatch
+error	(?i)credit balance|out of credit|HTTP 402|\b429\b|at capacity|still unavailable|refreshing the login	PROVIDER	provider accounts, holds and adapter (frank-ai, lanes.providerHoldSecs)	check the provider; top up the account, read a refused parameter, or move the seat off that provider or model
+error	^provider \S+ is down: lane paused until it answers$	PROVIDER	provider accounts, holds and adapter (frank-ai, lanes.providerHoldSecs)	check the provider; top up the account, read a refused parameter, or move the seat off that provider or model
+error	^its revive after the provider outage did not run	PROVIDER	provider accounts, holds and adapter (frank-ai, lanes.providerHoldSecs)	read the daemon log for why the revive did not run, then revive the lane (frank lane revive)
+# Only the direct send: the same prefix before a `relay ...` error is a cut to the key holder, not the provider.
+error	^the provider stayed unreachable past retry\.outageWaitSecs \(\d+ s\): sending request for model 	PROVIDER	provider accounts, holds and adapter (frank-ai, lanes.providerHoldSecs)	check the provider and the network, then revive the lane (frank lane revive)
+error	(?i)request failed \(HTTP 400|model '[^']*' request failed \(HTTP [45]	PROVIDER	provider accounts, holds and adapter (frank-ai, lanes.providerHoldSecs)	check the provider; top up the account, read a refused parameter, or move the seat off that provider or model
+error	^Refusal \([^)]*\): This request was blocked	PROVIDER	provider accounts, holds and adapter (frank-ai, lanes.providerHoldSecs)	the provider refused the request: read the refusal text, or move the seat off that model
+error	(?i)\btree hit its \$\d+ cap\b	BUDGET	lane tree USD cap (crates/frank-daemon/src/orch/tree_budget.rs)	go on in a new root lane with its own budget
+error	(?i)credential command for model .* failed	ENV-BLOCKED	machine, credentials or peer fetch (tools/build-slot.sh, frank-config credential command, frank-isolation)	free the slot or disk, fix the credential command for that model, or push the named sha and make it reachable from the build host; the lane's error says which
+error	^unreachable: \S+ did not answer	ENV-BLOCKED	machine, credentials or peer fetch (frank host status)	bring the host back, or run the lane here
+error	(?i)fetching [0-9a-f]{40} from \S+ failed	ENV-BLOCKED	machine, credentials or peer fetch (tools/build-slot.sh, frank-config credential command, frank-isolation)	free the slot or disk, fix the credential command for that model, or push the named sha and make it reachable from the build host; the lane's error says which
+error	(?i)Daily spend cap reached|budget \(grace used\)|wall time ran out|ended on wall-time cap|spent its budget	BUDGET	lane tree USD cap (crates/frank-daemon/src/orch/tree_budget.rs), daily spend cap (spend.dailyMaxUsd) and wall clock (frank-coding budget)	tree cap or wall clock: go on in a new root lane with its own budget; daily cap: raise it or wait for the day to roll over
+# A structured claim refusal outranks report-only delivery wording. A fork or PR mention,
+# including the legacy pushed-elsewhere outcome derived from a report URL, is not delivery evidence.
+error	(?i)Refused Landing claim sha=[0-9a-f]+: sha is not an ancestor of named_ref	OTHER-REPO	target repo (frank-coding claim check)	pass the target repo in the brief or the cwd
+# --- reports that say there was nothing to fix (the first line of the report, or a report with no
+# BLOCKED/READY/FAIL line that says the issue does not reproduce); below the typed facts, above the
+# other report wording --------
+report_head	(?i)\A[\s#*>`]*BLOCKED:?\s+(?:stopped by order|parked)	CANCELLED	operator stop (frank lane cancel, frank daemon pause)	none unless the cancel was not intended
+report_head	(?i)\A[\s#*>`]*BLOCKED:?\s+(?:out of (?:run|time) budget|time budget \(\d+ s\) spent)	BUDGET	lane tree USD cap (crates/frank-daemon/src/orch/tree_budget.rs), daily spend cap (spend.dailyMaxUsd) and wall clock (frank-coding budget)	tree cap or wall clock: go on in a new root lane with its own budget; daily cap: raise it or wait for the day to roll over
+report_head	(?i)\A[\s#*>`]*BLOCKED:?\s+premise-refuted	BRIEF-WRONG	brief (the unit's Target and Lane sections)	correct the brief and re-dispatch
+report_head	(?i)\A[\s#*>`]*BLOCKED:?[^\n]{0,80}cannot spawn any writing seat	BRIEF-WRONG	brief (the unit's Target and Lane sections)	correct the brief and re-dispatch
+report_head	(?i)\A[\s#*>`]*BLOCKED:?\s+verifier FAIL	REVIEW-FAIL	review panel (task.panels.reviewer)	fix the confirmed findings and re-run the review
+report_head	(?i)\A[\s#*>`]*BLOCKED:?[^\n]{0,200}(?:db-unavailable|unavailable task tool|on-phone-proof-pending|no image-capable model|main-checkout-ff: refused)	ENV-BLOCKED	machine, credentials or peer fetch (tools/build-slot.sh, frank-config credential command, frank-isolation)	free the slot or disk, fix the credential command for that model, or push the named sha and make it reachable from the build host; the lane's error says which
+report_head	(?i)\A[\s#*>`]*BLOCKED:?[^\n]{0,200}main-checkout-ff: update\.repo is empty	ENV-BLOCKED	machine, credentials or peer fetch (tools/build-slot.sh, frank-config credential command, frank-isolation)	free the slot or disk, fix the credential command for that model, or push the named sha and make it reachable from the build host; the lane's error says which
+report_head	(?i)\A[\s#*>`]*BLOCKED:?\s+credential:	ENV-BLOCKED	machine, credentials or peer fetch (tools/build-slot.sh, frank-config credential command, frank-isolation)	free the slot or disk, fix the credential command for that model, or push the named sha and make it reachable from the build host; the lane's error says which
+error	the fallback failed too: account '[^']*': access token expired	ENV-BLOCKED	machine, credentials or peer fetch (tools/build-slot.sh, frank-config credential command, frank-isolation)	free the slot or disk, fix the credential command for that model, or push the named sha and make it reachable from the build host; the lane's error says which
+report_head	(?i)\A[\s#*>`]*ROUTINE\b[^\n]{0,40}\bbudget\b	BUDGET	lane tree USD cap and wall clock	go on in a new root lane with its own budget
+report_head	(?i)\A[\s#*>`]*(?:(?:ALREADY[- ]FIXED|NOREPRO|NOT[- ]REPRODUCED|(?-i:DROP) [0-9a-f]{7,40}: trunk)\b|ROUTINE\b[^\n]{0,200}\b(?:already (?:fixed|on|in|landed|merged|done|present|has|passes|works)|nothing to (?:fix|change)|no longer (?:fails|happens|reproduces)|superseded))	ALREADY-DONE	refill (tools/refill-bridge.py)	close the issue with the fix's sha
+report_head	(?im)\A(?![\s\S]*?^[\s#*>`]*(?:BLOCKED|READY|FAIL)\b)[\s\S]{0,600}?\b(?:does not reproduce|did not reproduce|cannot be reproduced|not reproducible|could not reproduce)\b	ALREADY-DONE	refill (tools/refill-bridge.py)	close the issue with the fix's sha
+report	(?mi)^READY\s+[0-9a-f]{7,40}\s*[—–(-]\s*LANDED|frank-factory land[^\n]{0,80}LANDED	LANDED-UNRECORDED	landing record (frank-factory land)	write landed=1 and landed_sha for the lane
+report_head	(?m)^READY\s+[0-9a-f]{7,40}\b	WAITING-TO-LAND	landing (tools/land-branch.sh origin/<branch>)	land the gated head
+report	(?i)(?:tools/land-branch\.sh|check\.sh)[^\n]{0,60}(?:does not exist|not in (?:this |the )?(?:repo|worktree|checkout)|absent|missing|cannot run|exit(?:ed)? 127)|no `?(?:tools/|tools/land-branch\.sh)`? (?:directory|in (?:this )?(?:repo|worktree|checkout))|(?:bad revision|couldn't find remote ref) '?origin/master'?|frank-factory gate[^\n]{0,40}not a subcommand	GATE-ABSENT	gate command and trunk ref (tools/land-branch.sh)	run the gate in a worktree of the trunk repo
+report_head	(?i)\b(?:out of budget|budget ran out|budget exhausted|budget nearly spent|budget spent|time budget spent|turn budget spent|BLOCKED:\s*budget|daily (?:model[- ])?spend cap reached)\b	BUDGET	lane tree USD cap (crates/frank-daemon/src/orch/tree_budget.rs), daily spend cap (spend.dailyMaxUsd) and wall clock (frank-coding budget)	tree cap or wall clock: go on in a new root lane with its own budget; daily cap: raise it or wait for the day to roll over
+report_head	(?i)(?:provider (?!(?:is )?not\b)[^\n]{0,30}(?:is )?(?:down|no credit|credit balance)|HTTP 402|insufficient_funds|\b429\b rateLimited|quota rejected|account has no credit)	PROVIDER	provider accounts, holds and adapter (frank-ai, lanes.providerHoldSecs)	check the provider; top up the account, read a refused parameter, or move the seat off that provider or model
+report_head	(?i)(?:review(?:er)?s?[^\n]{0,50}(?:VERDICT:?\s*(?:FAIL|FINDINGS)|returned FAIL|FAIL with)|VERDICT:\s*(?:FAIL|FINDINGS)|panel FAIL|round[- ]?[23] review[^\n]{0,40}FAIL|no PASS verdict)	REVIEW-FAIL	review panel (task.panels.reviewer)	fix the confirmed findings and re-run the review
+report_head	(?i)(?:12 of 12 busy|remote-low-memory|remote-disk-full|below (?:the )?15 ?Gi?B(?: floor)?|lanes\.scratchMaxGb|scratch[^\n]{0,30}over 8 ?GB|load(?:1| average)?[^\n]{0,25}(?:above|over) (?:the )?(?:24|40|45)|pi_natives|cmake[^\n]{0,30}missing|missing `?(?:cmake|rustc)|exit(?:ed)?(?: status:)? 44|keychain item[^\n]{0,40}(?:missing|absent|not visible)|second machine[^\n]{0,40}(?:build-host|gate-host)|lanes\.maxTotal|GLIBC_|no scripted pair|no GitHub credential|ssh to (?:localhost|github\.com|build-host)[^\n]{0,30}(?:refused|denied|fails)|build[- ]slot[^\n]{0,40}(?:starved|full|wedged|unavailable|refused|saturated|queued))	ENV-BLOCKED	machine, credentials or peer fetch (tools/build-slot.sh, frank-config credential command, frank-isolation)	free the slot or disk, fix the credential command for that model, or push the named sha and make it reachable from build-host; the lane's error says which
+report_head	(?mi)^(?:gate (?:RED|exited \d+|exit \d+|refuses|failed|never (?:printed GREEN|finished)|killed|cancelled|blocked|NOCHECK)|\.config/nextest\.toml[^\n]{0,50}(?:missing|absent|failed to parse)|no readable Metric:? trailer|exit 11[^\n]{0,30}NOCHECK|literals_check|settings-category\.py|master-tests[^\n]{0,40}RED)	GATE-RED	gate (tools/land-branch.sh --gate)	read the failing gate check and fix it
+report_head	(?i)\b(?:NEEDS-USER|NEEDS-AGREEMENT|NEEDS-DECISION|tier:user)\b|(?:user|the user)(?:'s)? (?:decision|call|ruling|word|approval|go-ahead)|history rewrite needs (?:user|the user)|maintainer (?:decision|agreement)	NEEDS-USER	the user's decision (inbox)	answer the decision the lane asked for
+report_head	(?i)(?:outside (?:the )?(?:brief's? )?Target|not on (?:origin/)?main|does not exist on (?:base|origin/main)|Lane section forbids|contradicts (?:the )?Lane section|PROTOCOL(?:\.md)? forbids|absent from (?:origin/)?main|Target list cannot|depends on unlanded)	BRIEF-WRONG	brief (the unit's Target and Lane sections)	correct the brief and re-dispatch
+report_head	(?mi)^(?:SOLVED-UPSTREAM|ALREADY[- ]DONE|SUPERSEDED-BY|CLEAN\b)|\balready (?:on|in) origin/(?:master|main)\b|already (?:fixed|merged) upstream|duplicate of (?:lane-|Pv)	ALREADY-DONE	refill (tools/refill-bridge.py)	close the issue with the fix's sha
+report_head	(?mi)^READY\b(?![ \t]+[0-9a-f]{7,40}\b)[\s\S]{0,600}?(?:uncommitted|nothing committed|no (?:commit )?sha|Commit sha:\s*none|parent (?:must |to )?commit|branch:?\s*none)	READY-NO-COMMIT	yield (frank-coding yield tool)	commit the work and yield its sha
+error	(?i)Refused Landing claim sha=[0-9a-f]+: sha does not resolve to a commit	READY-NO-COMMIT	yield (frank-coding yield tool)	commit the work and yield its sha
+error	READY yield\(s\) in a row named no commit	READY-NO-COMMIT	yield (frank-coding yield tool)	commit the work and yield its sha
+report_head	(?mi)^(?:PASS|ROUTINE|NOREPRO|NOT-REPRODUCED|DROPPED|FOUND \d+)\b|^READY\b(?![ \t]+[0-9a-f]{7,40}\b)[\s\S]{0,500}?(?:no code change|nothing to land|notes/(?:Research|[^\s]+)|verification|cannot-run|label bookkeeping|read-only (?:research|review|investigation|audit|triage|note))|\b(?:verification PASS|verification FAIL|did not reproduce|does not reproduce|not reproduced on (?:origin/|upstream )?main|no code change|nothing to land)\b	NO-CODE-UNIT	deliverable kind (playbook)	none; a read-only unit needs no ready sha
+report_head	(?i)gate[^\n]{0,60}(?:never printed GREEN|not printed GREEN|did not print GREEN|no GREEN|exited \d|timed out|blocked on|red on|is red|went red)|no GREEN (?:line|record|head)|\bgate (?:red|RED)\b	GATE-RED	gate (tools/land-branch.sh --gate)	read the failing gate check and fix it
+report_head	(?i)does not exist in this repo|is not in this repo|is already taken|is not a rebase|covers the named behaviour|needs a bug-fix unit|depends on (?:unlanded|frank-)|not on origin/main|master already	BRIEF-WRONG	brief (the unit's Target and Lane sections)	correct the brief and re-dispatch
+report_head	(?i)Decision for (?:the user|user|root)|(?:the user|user) (?:must|needs to|decides|to choose|to decide)|needs (?:the user|user)|(?:the user|user)'s (?:call|word)|root must waive|NOCHECK refusal|(?:the user|user) decides	NEEDS-USER	the user's decision (inbox)	answer the decision the lane asked for
+report_head	(?i)build slot|build-slot queue|slot queue|scratch cap|exists only (?:in|on) (?:the )?build-host|ssh to build-host|build-host access|no Linux release binary|held by other lanes	ENV-BLOCKED	machine, credentials or peer fetch (tools/build-slot.sh, frank-config credential command, frank-isolation)	free the slot or disk, fix the credential command for that model, or push the named sha and make it reachable from build-host; the lane's error says which
+ready_sha	^[0-9a-f]{7,40}$	WAITING-TO-LAND	landing (tools/land-branch.sh origin/<branch>)	land the gated head
+report	(?i)gate is red\b|REFUSED RED check	GATE-RED	gate (tools/land-branch.sh --gate)	read the failing gate check and fix it
+report	(?i)gate (?:refused|refuses|RED|red|exits|cannot)|gate refused RED|master[^\n]{0,30}(?:red|RED|fails)|RED on|red on master|origin/master[^\n]{0,30}does not exist|gate cannot run	GATE-RED	gate (tools/land-branch.sh --gate)	read the failing gate check and fix it
+# READY no-sha wording sits below ready_sha and the report_head GATE-RED row (lane-example, lane-example): a recorded
+# ready_sha outranks report wording, so this row fires only when ready_sha is empty and no gate
+# timeout/red was recorded -- a READY handoff never shadows a recorded gate result (lane-example: keep gate
+# refusals ahead of READY handoff wording).
+report_head	(?mi)^READY\b(?![ \t]+[0-9a-f]{7,40}\b)[\s\S]{0,4000}?(?:disposable|non-shipping|no (?:git|commit|shipping)|no-git|uncommitted|unstaged|left uncommitted|fixture (?:brief|rehearsal)|preserved (?:at|for)|parent (?:must|to) commit|scratch (?:fixture|subject)|subject\.py|nothing committed|no landing performed|no shipping)	NO-CODE-UNIT	deliverable kind (playbook)	none; a read-only unit needs no ready sha
+# A worktree gone after settlement (lanes.worktreeKeepHours=0 removes it) says when the worktree ended,
+# not that the machine failed, so the worktree alternative sits below ready_sha: a gated-ready lane
+# (lane-example, "worktrees gone") is WAITING-TO-LAND, while a lane with no ready_sha still classes
+# ENV-BLOCKED on the worktree wording (lane-example). Ordering rule (lane-example correction, 151571a13c4):
+# the gate outcome recorded in ready_sha outranks later report wording about the worktree's end.
+report_head	(?i)worktree[^\n]{0,40}(?:missing|gone|no longer exists)	ENV-BLOCKED	machine, credentials or peer fetch (tools/build-slot.sh, frank-config credential command, frank-isolation)	free the slot or disk, fix the credential command for that model, or push the named sha and make it reachable from the build host; the lane's error says which
+error	(?i)rateLimited	PROVIDER	provider accounts, holds and adapter (frank-ai, lanes.providerHoldSecs)	check the provider; top up the account, read a refused parameter, or move the seat off that provider or model
+report	(?i)writes only outside the repo|outputs written; no repo commit|GitHub-state job	NO-CODE-UNIT	deliverable kind (playbook)	none; a read-only unit needs no ready sha
+error	(?i)background job still ran	STOPPED-NO-YIELD	seat prompt and yield (frank-children)	read the seat's last turns; a seat must end by calling yield
+report_head	(?i)Needed from (?:the user|user): approve|only (?:the user|user) can (?:approve|decide)	NEEDS-USER	the user's decision (inbox)	answer the decision the lane asked for
+report	(?i)Root decides whether to land	NEEDS-USER	the user's decision (inbox)	answer the decision the lane asked for
+report_head	(?i)credential block for	ENV-BLOCKED	machine, credentials or peer fetch (tools/build-slot.sh, frank-config credential command, frank-isolation)	free the slot or disk, fix the credential command for that model, or push the named sha and make it reachable from the build host; the lane's error says which
+report	(?i)bar cannot pass|premise is false|commit [0-9a-f]{7,40} is absent from this repo|exist only in unmerged commit	BRIEF-WRONG	brief (the unit's Target and Lane sections)	correct the brief and re-dispatch
+report	(?i)reviewers? (?:returned|never ran|did not|findings?)|VERDICT:?\s*FAIL|VERDICT:?\s*FINDINGS|two (?:PASS|reviews?)|verifier PASS missing|review[^\n]{0,40}(?:left|open|FAIL)	REVIEW-FAIL	review panel (task.panels.reviewer)	fix the confirmed findings and re-run the review
+report	(?i)(?:the user|user)(?:'s)? (?:decision|decides|call|needs|to decide)|needs (?:the user|user)|decision from (?:the user|user)|Needed from (?:the user|user)|needs? (?:a )?decision|(?:the user|user) needs	NEEDS-USER	the user's decision (inbox)	answer the decision the lane asked for
+report	(?i)(?:origin|build-host)[^\n]{0,40}(?:unreachable|not reachable|not in this repo|does not exist|no credential|refus|fail)|no git credential|cannot fetch|cannot push|no credential	ENV-BLOCKED	machine, credentials or peer fetch (tools/build-slot.sh, frank-config credential command, frank-isolation)	free the slot or disk, fix the credential command for that model, or push the named sha and make it reachable from build-host; the lane's error says which
+report	(?i)no arm has run|eval(?:uation)? arm	NO-CODE-UNIT	deliverable kind (playbook)	none; a read-only unit needs no ready sha
+report	(?i)no gated head|ungated|not yet gated	GATE-ABSENT	gate command and trunk ref (tools/land-branch.sh)	run the gate in a worktree of the trunk repo
+report_head	(?m)^ALREADY-FIXED\s+[0-9a-f]{7,40}\b	ALREADY-DONE	refill (tools/refill-bridge.py)	close the issue with the fix's sha
+error	(?i)^credential:\s	ENV-BLOCKED	machine, credentials or peer fetch (tools/build-slot.sh, frank-config credential command, frank-isolation)	free the slot or disk, fix the credential command for that model, or push the named sha and make it reachable from the build host; the lane's error says which
+error	(?i)Metal shader build	ENV-BLOCKED	machine, credentials or peer fetch (tools/build-slot.sh, frank-config credential command, frank-isolation)	free the slot or disk, fix the credential command for that model, or push the named sha and make it reachable from the build host; the lane's error says which
+error	(?i)no verifier PASS	REVIEW-FAIL	review panel (task.panels.reviewer)	fix the confirmed findings and re-run the review
+error	(?i)no commit sha to report: brief	BRIEF-WRONG	brief (the unit's Target and Lane sections)	correct the brief and re-dispatch
+undecidable		BRIEF-WRONG	settle_reason=brief_wrong from a typed yield enum and the brief_check refusal code	-
+undecidable		NEEDS-USER	needs_human=1 and inbox_id, set when yield submits a structured NEEDS-USER payload	-
+undecidable		GATE-RED	gate_status (green, red, absent, unrun, timeout, nocheck) and gate_exit_code, written into lane_runs by tools/land-branch.sh --gate	-
+undecidable		GATE-ABSENT	gate_status=absent, from the same gate_status column	-
+undecidable		ENV-BLOCKED	last_build_slot_why (remote-disk-full, remote-low-memory, slot-timeout) and env_blocked_reason from the yield enum	-
+undecidable		WAITING-TO-LAND	land_status (landed, held_review, stale, refused, not_attempted, pushed_elsewhere), set by the land step	-
+undecidable		NO-CODE-UNIT	deliverable_kind (code, vault, verify, research, pr), set at spawn, and yield_verdict	-
+undecidable		READY-NO-COMMIT	worktree_dirty (bool from git status at settle) and commits_ahead (int from git rev-list)	-
+undecidable		ALREADY-DONE	yield_verdict=already_done with the fixing sha	-
+undecidable		REVIEW-FAIL	review_passes and review_fails counts on claimed_head from review_runs	-
+undecidable		STOPPED-NO-YIELD	a yield row (yield_verdict or a no-yield marker) written at every settle	-
+undecidable		OTHER	a typed outcome_kind at yield, so the residual class is empty	-
+undecidable		PROVIDER	the failing provider and account, set from the model error at fail time (precision under the rules is 75.9%)	-
+undecidable		OTHER-REPO	canonical intended repo at spawn and canonical actual delivery repo from the delivery event (a report URL is not delivery evidence)	-
+# --- class to cause ------------------------------------------------------------------------------
+cause		LANDED-UNRECORDED	machinery	-
+cause		CANCELLED	stopped	-
+cause		BUDGET	stopped	-
+cause		RESTART-KILLED	machinery	-
+cause		BAD-REPLIES	model	-
+cause		STOPPED-NO-YIELD	model	-
+cause		HARNESS-GATE-REFUSED	machinery	-
+cause		HARNESS-PROVIDER	account-or-machine	-
+cause		HARNESS-RELAY	machinery	-
+cause		HARNESS-SANDBOX	machinery	-
+cause		HARNESS-RESTART	machinery	-
+cause		NEEDS-USER	needs the user's decision	-
+cause		BRIEF-WRONG	instructions	-
+cause		PROVIDER	account-or-machine	-
+cause		ENV-BLOCKED	account-or-machine	-
+cause		OTHER-REPO	machinery	-
+cause		WAITING-TO-LAND	machinery	-
+cause		GATE-ABSENT	machinery	-
+cause		GATE-RED	unknown	-
+cause		NO-CODE-UNIT	no-code	-
+cause		ALREADY-DONE	already-fixed	-
+cause		READY-NO-COMMIT	model	-
+cause		REVIEW-FAIL	unknown	-

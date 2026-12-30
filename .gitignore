@@ -1,0 +1,10 @@
+target/
+target.purge-lock
+.DS_Store
+*.tmp
+.worktrees/
+__pycache__/
+.frank/todo.json
+*.db-shm
+*.db-wal
+/=

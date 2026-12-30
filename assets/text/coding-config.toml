@@ -1,0 +1,2 @@
+[config]
+bashShellFlag = "[bash] shellFlag must start with '-', got {flag}"

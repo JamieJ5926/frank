@@ -1,0 +1,26 @@
+[package]
+name = "frank-sessions"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt"] }
+frank-admin = { path = "../frank-admin" }
+frank-archive = { path = "../frank-archive" }
+frank-daemon-control = { path = "../frank-daemon-control" }
+frank-rpc = { path = "../frank-rpc" }
+frank-runtime = { path = "../frank-runtime" }
+frank-session = { path = "../frank-session" }
+frank-settings = { path = "../frank-settings" }
+frank-types = { path = "../frank-types" }

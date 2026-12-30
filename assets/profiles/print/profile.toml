@@ -1,0 +1,20 @@
+# The profile a text print run takes (`frank -p`, a bare message) when neither `--profile` nor
+# `FRANK_PROFILE` names one. The `printProfile` setting names it; an empty `printProfile` turns it
+# off so print runs follow `activeProfile`. It overrides no model row, so every role launches on
+# what its role folder, the `modelRoles` setting and the catalog resolve.
+#
+# The print seat takes no `task` tool, so it cannot start child seats, and it reads no skill list,
+# which keeps the first request smaller. The chat screen does not take this profile; a daemon
+# session that a print run opens, and any lane that run spawns, do.
+
+[models]
+
+[playbooks]
+
+[settings]
+
+[settings.tools]
+deny = ["task"]
+
+[settings.prompt]
+skills = false

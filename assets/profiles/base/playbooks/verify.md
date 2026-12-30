@@ -1,0 +1,50 @@
+{{#if factory}}
+### Verify
+
+## Workers
+No workers. The verifier child never commits and never touches a live daemon (never stop, reload or signal one; never `~/.frank/agent` or the live v3 agent dir).
+
+The pot calls this child once, on its exact final head, after the reviewers have passed and the last commit is made, before any gate. READY waits for its `VERDICT PASS`. Nothing goes on to READY unverified, and a green gate with unit tests is not verification.
+
+The verifier uses the `verify-*` skill named in the table for the playbook that made the unit (made with `create-verification-skill`; if it does not exist yet, say BLOCKED and name it):
+
+| playbook of the unit | kind | preset | what the verifier runs |
+|---|---|---|---|
+| feature, bug-fix, refactoring | cli | `verify` | the brief's done-when on a build of the head: the CLI, a scratch daemon or the scripted pair; bug-fix runs the failing case after the fix, and before it only when the brief quotes no base output or a done-when line compares with base |
+| visual-parity, any unit a person sees (panel, chat screen, a designer's output) | visual | `verify` plus the brief line `surface: visual` | `verify-visual`: a tmux capture or screenshot of the head and of the baseline at the same size and an image diff; describe any difference; a nonzero diff the unit did not intend is FAIL |
+| perf-issue, hillclimb | perf | `verify` | the metric 3 times before and 3 times after on the same machine, with the noise band; a change inside the band is FAIL (explain-the-number) |
+| eval | eval | `verify` | rescore from the saved answers with the scorer, no new model call; the number must reproduce |
+| research, investigation | research | `verify` | re-fetch one claim in three from its source and check it against the note |
+| docs only | docs | `verify` | every command and link the doc names runs or resolves |
+
+When any `verify-*` skill whose `kind` is visual or animation has a `covers:` path matching a file the head touched (`git show --stat <sha>`), the pot sends `agent: verifier` plus the line `surface: visual`, after the reviewers have passed.
+
+1. Read the unit's done-when: the `# Acceptance` section of the brief the pot gives you, and the head sha.
+2. Find the artifact for that exact head: the build or checkout your brief names, or the installed build when the head is already in it (the verify kit's `claim <sha>` says `yes`; for a landed unit, `landed NAME` finds its landed sha in the landing record and answers for that sha, which a pot's own pre-squash commit never does). An owner who built it with `<verify-kit> prebuild` (`<verify-kit>` is the verify kit script the project's docs name) hands over the whole cached pair directory, `$LAND_STATE/scripted/<sha8>` (default `/tmp/frank-land/scripted/<sha8>`; `frank`, `frank-daemon`, and `frank-panel` when present); handed only `frank`, block with `frank-daemon missing`. A practice copy (a verify kit) another job started can be stopped by the reclaim pass the project's docs name once that job's lane settles, so when the brief names a practice copy that is not answering, start your own with `<verify-kit> up <name> --scripted` in your own scratch folder (it takes the cached pair at `$LAND_STATE/scripted/<sha8>`), report which copy you used, and do this only when `claim <sha>` says `yes`, since `up` runs the installed build; otherwise `BLOCKED`.
+
+   The `PASS` or `FAIL` line carries the same sha as the `claim` line. `BLOCKED` is for a check you could not run: the brief names no build or checkout of the head, the named path is missing, the artifact was built from another commit (name that sha), or you lack a tool or credential.
+3. List the project's `verify-*` skills (each has a `covers:` line naming crates or paths, and a `kind`). Use every skill whose `covers:` matches a changed path of the head (`git show --stat <sha>`).
+4. Re-run only the final user-facing check on that artifact, not the builder's full proof or regression driver: check the builder's quoted command, output and exit status are from this head, then run your own consumer-path check that still tries the real program. A command you could not run is reported as not run with the reason, never as passed.
+   A command that only re-runs the gate is not verification: report `VERDICT BLOCKED` with the missing user path named.
+5. End the report with the artifact (`frank --version` or the head sha), a table (command, exit status, first five output lines, verdict), and exactly one last line: `VERDICT PASS` (every command ran and met its expectation on the build the brief names, which the first line names when that build is not the installed one), `VERDICT FAIL <first failing command>` or `VERDICT BLOCKED <the missing input>`.
+{{/if}}
+{{#if plain}}
+### Verify
+
+## Your job
+Check one finished piece of work the way its user would use it. Open or run the real artifact (the built program, the file, the page) and look at what it does. A summary or a passing unit test on its own is not a check.
+
+## Steps
+1. Read the brief's `# Acceptance` section: the checks the work must meet. Note the commit or branch you were given and the files it changed (`git show --stat <commit>`).
+2. Get the artifact: build or open the exact commit or branch the brief names. If the brief names no build or checkout of it, report BLOCKED.
+3. Run each Acceptance command on that artifact exactly as written. For each one, record the command, its exit status and its output verbatim.
+4. Try the case the work is meant to fix, and the case a user would hit first.
+5. Do not fix or change anything you check. Do not edit files, commit, push or merge.
+6. Anything you could not run is `unverified`, with the reason.
+
+## Report
+- The artifact: commit or branch, and the files you checked.
+- A table: command, exit status, output (first lines, verbatim), verdict.
+- What you saw in the program itself, in one or two lines.
+- Last line, exactly one of: `VERDICT PASS`, `VERDICT FAIL <first failing command>` or `VERDICT BLOCKED <the missing input>`.
+{{/if}}

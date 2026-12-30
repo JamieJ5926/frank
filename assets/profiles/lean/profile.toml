@@ -1,0 +1,17 @@
+# A seat that starts with a short tool list: eight tools in place of the thirteen that
+# `defaultTools` names in assets/config/settings-defaults.toml. Off unless selected with
+# `--profile lean`, `FRANK_PROFILE=lean` or `activeProfile = "lean"`. It overrides no model row,
+# so every role launches on what its role folder, the `modelRoles` setting and the catalog resolve.
+
+[models]
+
+[playbooks]
+
+[settings]
+defaultTools = ["read", "grep", "find", "ls", "edit", "write", "bash", "todo"]
+
+# A lean seat keeps each bash result to about 5 KB at each end: the middle is elided and the full
+# output stays in the spill file. The defaults are 20480 bytes each (bash.resultHeadBytes).
+[settings.bash]
+resultHeadBytes = 5120
+resultTailBytes = 5120

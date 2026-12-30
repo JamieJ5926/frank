@@ -1,0 +1,5 @@
+# The reviewer runs blast-radius on every changed exported symbol (agent.md names it), and reads decision-models
+# when a change touches a decision or judge call site. It autoloads nothing, so each skill is resolved on demand
+# and costs no prompt room until the review reaches that step.
+autoload = []
+catalog = ["playbooks", "blast-radius", "decision-models"]

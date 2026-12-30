@@ -1,0 +1,5 @@
+# Role configuration for the root seat.
+# `fragments` names instruction files, relative to this folder. The key is read into the spec and not applied yet: the prompt is the `agent.md` body alone.
+fragments = []
+# Repeated chat instructions live in the root prompt; other guidance stays on disk.
+context_sections = ["Runaways", "Keys"]

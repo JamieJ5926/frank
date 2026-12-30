@@ -1,0 +1,24 @@
+[package]
+name = "frank-model-proxy"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+frank-ai = { path = "../frank-ai" }
+frank-archive = { path = "../frank-archive" }
+frank-settings = { path = "../frank-settings" }
+frank-types = { path = "../frank-types" }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+tokio-util.workspace = true

@@ -1,0 +1,3 @@
+# Launched as a child lane, which opens with skill://playbooks/worker.md. Autoloads nothing (listed = empty, no prompt cost); the catalog lets it resolve that file, the decision-models card for decision and judge checks, the visual and animation checks for a `surface: visual` brief, and the lane simulator for a seat, brief, spawn or lane change.
+autoload = []
+catalog = ["playbooks", "decision-models", "verify-visual", "verify-animation", "verify-lanes"]

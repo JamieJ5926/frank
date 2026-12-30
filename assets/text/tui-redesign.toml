@@ -1,0 +1,2 @@
+[tui.footer]
+contextRedesignFormat = "{used}/{limit} ({percent}%){over}"
