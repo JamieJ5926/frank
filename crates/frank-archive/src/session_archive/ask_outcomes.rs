@@ -116,7 +116,7 @@ fn run_backfill(
             "SELECT MAX(id) FROM session_messages \
              WHERE session_file = ?1 AND role = 'assistant' AND id > ?2 AND id < \
              COALESCE((SELECT MIN(id) FROM session_messages WHERE session_file = ?1 AND id > ?2 \
-             AND role NOT IN ('assistant', 'tool') AND text NOT GLOB '<advisory*'), \
+             AND role NOT IN ('assistant', 'tool') AND role NOT LIKE 'custom:%' AND text NOT GLOB '<advisory*'), \
              9223372036854775807)",
             params![file, prompt],
             |row| row.get(0),
@@ -156,13 +156,11 @@ fn run_backfill(
     Ok(None)
 }
 
-/// The message ids of the open asks and complaints that a reply may still be waiting for: those of
-/// an ask no reply has mapped, and every mention of an ask mentioned more than once, because a pass
-/// that stopped early may have mapped an older mention's reply only.
+/// The message ids of every open ask and complaint. `open_asks` skips an ask whose mapped reply is the
+/// newest one, so a mapped ask is judged again only when a newer reply exists.
 fn open_prompts(conn: &Connection) -> Result<BTreeSet<i64>> {
     let mut statement = conn.prepare(
-        "SELECT msg_ids FROM user_asks WHERE kind IN ('ask', 'complaint', 'question', 'decision', 'other') AND status = 'open' \
-         AND (outcome_reply IS NULL OR instr(msg_ids, ',') > 0)",
+        "SELECT msg_ids FROM user_asks WHERE kind IN ('ask', 'complaint', 'question', 'decision', 'other') AND status = 'open'",
     )?;
     let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
     let mut ids = BTreeSet::new();
@@ -220,7 +218,7 @@ fn map_reply(
     let total = judge
         .max_state_chars
         .saturating_sub(ask_state("", "", "").chars().count());
-    let reply = cut(&turn.reply_text, total / 2);
+    let reply = keep_ends(&turn.reply_text, total / 2);
     let tools = tool_lines(conn, session_file, turn.prompt_id, turn.reply_id)?;
 
     let mut settled = Vec::new();
@@ -239,7 +237,7 @@ fn map_reply(
             &decision.ask_outcome_instructions,
             &decision.ask_reason_instructions,
             ask,
-            reply,
+            &reply,
             &tool_args,
             decision.ask_reason_options,
         ) {
@@ -309,14 +307,14 @@ fn turn(
     session_file: &str,
     reply_id: i64,
 ) -> Result<Option<Turn>> {
-    let reply: Option<(String, i64, String)> = conn
+    let reply: Option<(String, i64)> = conn
         .query_row(
-            "SELECT entry_id, timestamp_ms, text FROM session_messages WHERE id = ?1",
+            "SELECT entry_id, timestamp_ms FROM session_messages WHERE id = ?1",
             params![reply_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
-    let Some((reply_entry, reply_ms, reply_text)) = reply else {
+    let Some((reply_entry, reply_ms)) = reply else {
         return Ok(None);
     };
     let offset = format!("{:+} hours", decision.ask_utc_offset_hours);
@@ -324,7 +322,7 @@ fn turn(
         .query_row(
             "SELECT id, text, strftime('%Y-%m-%d %H:%M', timestamp_ms/1000, 'unixepoch', ?3), \
              entry_id, decision_label, provenance, pre_reply_checked FROM session_messages \
-             WHERE session_file = ?1 AND id < ?2 AND role NOT IN ('assistant', 'tool') \
+             WHERE session_file = ?1 AND id < ?2 AND role NOT IN ('assistant', 'tool') AND role NOT LIKE 'custom:%' \
              AND text NOT GLOB '<advisory*' \
              ORDER BY id DESC LIMIT 1",
             params![session_file, reply_id, offset],
@@ -363,6 +361,17 @@ fn turn(
     if !typed {
         return Ok(None);
     }
+    // Every assistant row from the prompt to the reply: the window has no other message between them.
+    let mut texts = conn.prepare(
+        "SELECT text FROM session_messages WHERE session_file = ?1 AND role = 'assistant' \
+         AND id > ?2 AND id <= ?3 ORDER BY id",
+    )?;
+    let reply_text = texts
+        .query_map(params![session_file, prompt_id, reply_id], |row| {
+            row.get::<_, String>(0)
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .join("\n\n");
     Ok(Some(Turn {
         reply_id,
         reply_entry,
@@ -447,6 +456,20 @@ fn newest_lines(lines: &[String], budget: usize) -> String {
     }
     kept.reverse();
     kept.join("\n")
+}
+
+/// `text` cut to `max_chars` characters, keeping its first and its last characters, so the first reply
+/// and the newest text both reach the judge.
+fn keep_ends(text: &str, max_chars: usize) -> String {
+    let chars = text.chars().count();
+    if chars <= max_chars {
+        return text.to_owned();
+    }
+    let head = max_chars / 2;
+    let tail = max_chars - head;
+    let start: String = text.chars().take(head).collect();
+    let end: String = text.chars().skip(chars - tail).collect();
+    format!("{start}\n...\n{end}")
 }
 
 /// The first `max_chars` characters of `text`.
