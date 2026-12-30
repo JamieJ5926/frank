@@ -1997,6 +1997,13 @@ fn retire_now(
     settle: &Settle,
     snapshot: Option<&InUseSnapshot>,
 ) {
+    // A dir the tick's snapshot already names as held is kept whole, so it is not committed or saved
+    // again every tick. Nothing is renamed or deleted here, so no unsaved work is lost; the check after
+    // the save still runs for a holder that appears during it.
+    if snapshot.is_some() && busy_with(snapshot, &[lane_dir.to_path_buf()]).is_none_or(|set| !set.is_empty()) {
+        release(lane_dir, token);
+        return;
+    }
     if !committed {
         if let Err(error) = commit_lane_leftovers(lane_dir, branch, settle) {
             release(lane_dir, token);

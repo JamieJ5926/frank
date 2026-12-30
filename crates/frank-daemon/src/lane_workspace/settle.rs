@@ -118,8 +118,9 @@ pub(super) fn save_dirt(
         .to_owned();
     let previous = named_commit(dir, &reference)?;
     let tip = previous.clone().unwrap_or_else(|| branch_tip.clone());
-    let parent = match named_commit(dir, "HEAD")? {
-        Some(head) if !is_ancestor(dir, &head, &branch_tip)? && !is_ancestor(dir, &head, &tip)? => head,
+    let head_now = named_commit(dir, "HEAD")?;
+    let parent = match &head_now {
+        Some(head) if !is_ancestor(dir, head, &branch_tip)? && !is_ancestor(dir, head, &tip)? => head.clone(),
         _ => tip.clone(),
     };
     // The snapshot's tree includes the branch tip's commits current at this save, but the parent
@@ -133,7 +134,6 @@ pub(super) fn save_dirt(
     if parent != tip {
         parents.push(tip.clone());
     }
-    let head_now = named_commit(dir, "HEAD")?;
     let incorporates = match &head_now {
         Some(head) => head == &branch_tip || is_ancestor(dir, &branch_tip, head)?,
         None => false,
