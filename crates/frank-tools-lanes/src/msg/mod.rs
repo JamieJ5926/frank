@@ -935,7 +935,7 @@ pub fn pointer_block(
     let mut rows: Vec<String> = Vec::new();
     let mut row_bytes = 0usize;
     for (index, envelope) in envelopes.iter().enumerate() {
-        let row = pointer_row(envelope, excerpt_chars);
+        let row = pointer_row(envelope, excerpt_chars, max_bytes);
         let next_bytes = row_bytes + row.len();
         let more = envelopes.len() - (index + 1);
         if index > 0 && rendered_len(next_bytes, index + 1, more) > max_bytes {
@@ -952,18 +952,25 @@ pub fn pointer_block(
     })
 }
 
-fn pointer_row(envelope: &Envelope, excerpt_chars: usize) -> String {
+/// One `<mail-pointer>` row. A body no longer than `whole_max_bytes` is shown whole, so a short
+/// message needs no `hub inbox` turn; a longer one is cut to `excerpt_chars` and stays a pointer.
+fn pointer_row(envelope: &Envelope, excerpt_chars: usize, whole_max_bytes: usize) -> String {
     let read = if envelope.from.starts_with("lane-") {
         format!("frank lane show {} --report", envelope.from)
     } else {
         "hub inbox".to_owned()
+    };
+    let shown = if envelope.body.len() <= whole_max_bytes {
+        usize::MAX
+    } else {
+        excerpt_chars
     };
     format!(
         "<mail-pointer from=\"{}\" seq=\"{}\" bytes=\"{}\" read=\"{read}\">{}</mail-pointer>",
         envelope.from,
         envelope.seq,
         envelope.body.len(),
-        excerpt(&envelope.body, excerpt_chars),
+        excerpt(&envelope.body, shown),
     )
 }
 
