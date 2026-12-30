@@ -10,11 +10,11 @@ Frank orchestrates large numbers of AI agents with the resources you already hav
 
 Frank runs one cycle: it sends the conversation to a model, runs the tools (actions) the model asks for, and repeats until the model stops asking. You can use it from a terminal chat, from the command line in print mode (`frank -p`), or through the one background program.
 
+![Terminal chat and the side panel's Home](docs/images/frank-preview.png)
+*Terminal chat on the left and the side panel's Home on the right, with 4 leads, 35 units and 10 workers running, and account names and commands are made up.*
+
 ![Terminal chat after one request to the scripted model](docs/images/frank-chat.png)
 *Terminal chat after one request to the scripted model, which needs no account.*
-
-![The chat with the side panel open](docs/images/frank-side-panel.png)
-*The chat with the side panel open, on its Agents tab.*
 
 ![The Frank web page at desktop width](docs/images/frank-web-page.png)
 *The Frank web page, Home, with 3 agents working.*
