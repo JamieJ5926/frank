@@ -1509,10 +1509,12 @@ fn open_paths() -> Option<Arc<[PathBuf]>> {
 fn scan_open_paths_linux() -> Option<Vec<PathBuf>> {
     use std::io::ErrorKind;
 
-    // Another process that exited during the walk, or that this user may not inspect (lsof skips it
-    // too), is skipped; any other error leaves the listing incomplete.
-    fn skippable(error: &std::io::Error) -> bool {
-        matches!(error.kind(), ErrorKind::PermissionDenied | ErrorKind::NotFound)
+    // A process entry that has gone (its fd closed between the listing and the read, or the process exited)
+    // holds nothing, so NotFound is always skipped, the daemon's own fds included: the daemon opens and
+    // closes fds while the scan runs. Another user's process this user may not inspect is skipped too, as
+    // lsof skips it; any other error leaves the listing incomplete.
+    fn skippable(error: &std::io::Error, other: bool) -> bool {
+        error.kind() == ErrorKind::NotFound || (other && error.kind() == ErrorKind::PermissionDenied)
     }
 
     let dir = std::fs::read_dir(PROC).ok()?;
@@ -1533,7 +1535,7 @@ fn scan_open_paths_linux() -> Option<Vec<PathBuf>> {
                 Ok(target) => {
                     paths.insert(target);
                 }
-                Err(error) if may_skip && skippable(&error) => {}
+                Err(error) if skippable(&error, may_skip) => {}
                 Err(_) => return None,
             }
         }
@@ -1542,12 +1544,12 @@ fn scan_open_paths_linux() -> Option<Vec<PathBuf>> {
                 for fd in fds {
                     let fd = match fd {
                         Ok(fd) => fd,
-                        Err(error) if may_skip && skippable(&error) => break,
+                        Err(error) if skippable(&error, may_skip) => break,
                         Err(_) => return None,
                     };
                     let target = match std::fs::read_link(fd.path()) {
                         Ok(target) => target,
-                        Err(error) if may_skip && skippable(&error) => continue,
+                        Err(error) if skippable(&error, may_skip) => continue,
                         Err(_) => return None,
                     };
                     let bytes = target.as_os_str().as_encoded_bytes().to_vec();
@@ -1560,7 +1562,7 @@ fn scan_open_paths_linux() -> Option<Vec<PathBuf>> {
                     }
                 }
             }
-            Err(error) if may_skip && skippable(&error) => {}
+            Err(error) if skippable(&error, may_skip) => {}
             Err(_) => return None,
         }
         match std::fs::read(format!("{base}/maps")) {
@@ -1571,7 +1573,7 @@ fn scan_open_paths_linux() -> Option<Vec<PathBuf>> {
                     }
                 }
             }
-            Err(error) if may_skip && skippable(&error) => {}
+            Err(error) if skippable(&error, may_skip) => {}
             Err(_) => return None,
         }
     }
@@ -1595,13 +1597,25 @@ fn unix_socket_paths() -> Option<std::collections::HashMap<u64, PathBuf>> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(sockets),
         Err(_) => return None,
     };
+    // One field of a row: its bytes and the rest of the row after it.
+    fn next_field(row: &[u8]) -> Option<(&[u8], &[u8])> {
+        let row = row.trim_ascii_start();
+        let end = row.iter().position(|byte| *byte == b' ').unwrap_or(row.len());
+        (end > 0).then(|| (&row[..end], &row[end..]))
+    }
     for line in text.split(|byte| *byte == b'\n').skip(1) {
-        // Num RefCount Protocol Flags Type St Inode Path: the inode is the seventh field.
-        let mut fields = line.split(|byte| *byte == b' ').filter(|field| !field.is_empty());
-        let Some(inode) = fields.nth(6) else {
-            continue;
-        };
-        let Some(path) = fields.next() else {
+        // Num RefCount Protocol Flags Type St Inode Path: the inode is the seventh field, and the
+        // path is the rest of the row (a path may hold spaces; the kernel prints it last).
+        let mut rest: &[u8] = line;
+        let mut inode = None;
+        for _ in 0..7 {
+            let Some((field, after)) = next_field(rest) else {
+                break;
+            };
+            inode = Some(field);
+            rest = after;
+        }
+        let (Some(inode), path) = (inode, rest.trim_ascii_start()) else {
             continue;
         };
         if path.first() != Some(&b'/') {
