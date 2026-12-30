@@ -308,7 +308,12 @@ impl SelectList {
         }
         if let Some(hint) = self.hint.as_deref().filter(|hint| !hint.is_empty()) {
             lines.push(Line::styled(
-                cut(hint, width.saturating_sub(2), &look.theme.select_ellipsis),
+                fit_hints(
+                    hint,
+                    width.saturating_sub(2),
+                    &look.theme.key_hint_separator,
+                    &look.theme.select_ellipsis,
+                ),
                 muted,
             ));
         }
@@ -521,3 +526,17 @@ pub(super) fn cut(text: &str, width: usize, ellipsis: &str) -> String {
     strip_terminal_sequences(&truncate_to_width(text, width, ellipsis, false))
 }
 
+/// Fits a key-hint row to `width` columns. A row too narrow for every hint drops whole trailing hints,
+/// split on the theme's `separator`, before the ellipsis cut. That cut stays only for a first hint wider
+/// than the row and for an empty separator.
+pub(super) fn fit_hints(hint: &str, width: usize, separator: &str, ellipsis: &str) -> String {
+    let fitting = if separator.is_empty() || visible_width(hint) <= width {
+        hint
+    } else {
+        hint.rmatch_indices(separator)
+            .map(|(end, _)| &hint[..end])
+            .find(|head| visible_width(head) <= width)
+            .unwrap_or(hint)
+    };
+    cut(fitting, width, ellipsis)
+}

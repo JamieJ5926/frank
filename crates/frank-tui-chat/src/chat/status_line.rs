@@ -56,19 +56,8 @@ fn status_row(
     let colour = |index: u8| Style::default().fg(Color::Indexed(index));
     let Some(busy) = busy else {
         return hint.map(|hint| {
-            // A row too narrow for every key hint drops whole hints from the end. The ellipsis cut is
-            // left for a first hint wider than the row and for a theme with an empty separator.
-            let separator = look.theme.key_hint_separator.as_str();
-            let fitting = if separator.is_empty() || visible_width(hint) <= width {
-                hint
-            } else {
-                hint.rmatch_indices(separator)
-                    .map(|(end, _)| &hint[..end])
-                    .find(|head| visible_width(head) <= width)
-                    .unwrap_or(hint)
-            };
             Line::styled(
-                select_list::cut(fitting, width, "…"),
+                select_list::fit_hints(hint, width, &look.theme.key_hint_separator, "…"),
                 colour(look.theme.thinking),
             )
         });
