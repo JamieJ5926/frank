@@ -3037,8 +3037,9 @@ impl Chat {
     /// Moves the leaf to the entry `id`, as pi `navigateTree` does (agent-session.ts:4117-4127@746d995).
     /// A user message moves the leaf to its parent, or before the first entry when it has none, and
     /// its text comes back for the input box. Any other entry becomes the leaf. The agent then runs
-    /// the branch that ends there, at the thinking level that branch recorded. Nothing is written to
-    /// the session: the next prompt appends under the new leaf. `session_before_tree` hooks run
+    /// the branch that ends there, at the thinking level that branch recorded. A `custom` entry of
+    /// type `tree_move` is appended under the new leaf so a reopen lands there, and the next prompt
+    /// appends under it. `session_before_tree` hooks run
     /// first and may cancel the move or label the entry `id`.
     pub async fn navigate(&self, id: &str) -> Result<Navigated> {
         let (target, _) = self.move_target(id)?;

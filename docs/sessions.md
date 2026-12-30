@@ -29,7 +29,7 @@ A change that answers an error is never written later. When a write error stands
 
 `/rewind [N]` goes back N user turns, one by default. `/rewind undo` (or `/rewind 0`) goes forward again to exactly the messages the rewind left, until the conversation goes on: the next message, `!` run or summary makes the rewind final, and an undo is then refused with `no rewind to undo`. After several rewinds in a row, each undo takes back one, the newest first. A fork or clone made after a rewind cannot undo it; the session it came from still can.
 
-A rewind takes nothing out of the session file (`session::rewind`). It moves the leaf, as `/tree` does, and appends one `custom` entry of type `rewind` whose content is the id of the leaf it left. An undo moves the leaf back there and appends a `rewind_undone` entry. So:
+A rewind takes nothing out of the session file (`session::rewind`). It moves the leaf and appends one `custom` entry of type `rewind` whose content is the id of the leaf it left. An undo moves the leaf back there and appends a `rewind_undone` entry. A `/tree` move with no branch summary also persists: it appends one `custom` entry of type `tree_move` under the chosen leaf (its content is that leaf's id, or `root` before the first entry), so a reopen lands there. Rewind counting and undo ignore `tree_move`. So:
 
 - The turns a rewind left, and every other branch, stay in the file after the rewind is final. `/tree` lists them and can go back to them, `/fork` can start from their messages, and the archive keeps them searchable.
 - A reopened session opens where the rewind or the undo put it, because its last entry is the leaf. An older Frank reads the entry as any `custom` entry and opens on the same branch, but its own `/rewind` still cuts the file.

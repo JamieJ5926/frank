@@ -27,6 +27,10 @@ fn changed_results(before: &[Message], after: &[Message]) -> Vec<PrunedResult> {
 const HANDOFF_LIMIT_PROMPT: &str =
     include_str!("../../../../assets/prompts/compaction/handoff_limit.md");
 
+/// The `customType` of the `custom` entry a `/tree` move writes under its target leaf, so a reopen
+/// lands on the chosen leaf. Not `rewind`: turn-rewind counting and undo ignore it.
+const TREE_MOVE: &str = "tree_move";
+
 /// Why `compaction::prepare` found nothing to summarise on `branch`. When a forced cut would find
 /// something, the kept tail is what held every message back.
 fn refusal(branch: &[&SessionEntry], settings: &CompactionSettings, limits: &CompactionLimits, bash_run_cap: Option<usize>) -> CompactError {
@@ -638,8 +642,9 @@ impl Chat {
     }
 
     /// Moves the leaf to `target`, where `None` is before the first entry. With `summary`, the summary
-    /// is written as a `branch_summary` entry at the new leaf. The agent then runs the branch that
-    /// ends there, at the thinking level that branch recorded.
+    /// is written as a `branch_summary` entry at the new leaf. Without one, a `custom` entry of type
+    /// `tree_move` is appended under the chosen leaf so the move survives a reopen. The agent then
+    /// runs the branch that ends there, at the thinking level that branch recorded.
     pub(super) fn move_leaf(
         &self,
         target: Option<&str>,
@@ -652,8 +657,8 @@ impl Chat {
             (target, Some(summary)) => {
                 session.branch_with_summary(target, summary, details, usage)?;
             }
-            (Some(leaf), None) => session.branch(leaf)?,
-            (None, None) => session.reset_leaf(),
+            (Some(leaf), None) => session.move_and_mark(Some(leaf), TREE_MOVE, leaf)?,
+            (None, None) => session.move_and_mark(None, TREE_MOVE, "root")?,
         }
         let context = session.build_session_context(Some(self.bash_run_context_bytes()))?;
         self.agent.replace_messages(context.messages)?;

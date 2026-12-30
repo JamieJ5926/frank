@@ -3018,6 +3018,28 @@ impl SessionManager {
         self.recount();
     }
 
+    /// Moves the leaf to `to` and appends the `custom` entry that records the move there. A refused
+    /// append leaves the leaf where it was.
+    pub fn move_and_mark(&mut self, to: Option<&str>, custom_type: &str, content: &str) -> Result<()> {
+        let left = self.leaf_id().map(str::to_owned);
+        self.set_leaf(to)?;
+        if let Err(error) = self.append_custom(custom_type, content) {
+            self.set_leaf(left.as_deref())?;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn set_leaf(&mut self, to: Option<&str>) -> Result<()> {
+        match to {
+            Some(id) => self.branch(id),
+            None => {
+                self.reset_leaf();
+                Ok(())
+            }
+        }
+    }
+
     /// Whether the active branch holds a user or assistant message, or a `bash_execution` run.
     /// It decides when a session file is first written.
     pub fn has_conversation(&self) -> Result<bool> {
