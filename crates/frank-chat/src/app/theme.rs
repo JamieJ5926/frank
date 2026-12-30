@@ -130,13 +130,17 @@ impl super::Ui<'_> {
             Err(error) => self.state.push_error(format!("{error:#}")),
         }
     }
-    /// Writes the `theme` setting to the global settings file, posts the notice `/settings` posts
-    /// for a theme pick, and repaints the chat in it.
+    /// Writes the `theme` setting to the file that sets it (the project file when the project sets
+    /// it, else global), posts the notice `/settings` posts for a theme pick, and repaints the chat in it.
     pub(in crate::app) fn choose_theme(&mut self, name: &str, chat: &Chat) {
         let trust = chat.trust_override();
         let who = frank_settings::who_user("config-tab", chat.session_id().as_deref());
         let written = Setup::load(trust).and_then(|setup| {
-            frank_settings::write_value_as(&setup.global_file, "theme", name, &who)
+            let path = setup
+                .loaded
+                .write_path("theme", &setup.global_file)
+                .map_err(anyhow::Error::msg)?;
+            frank_settings::write_value_as(path, "theme", name, &who)
         });
         match written {
             Ok(()) => {

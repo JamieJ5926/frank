@@ -3522,7 +3522,13 @@ impl super::Ui<'_> {
         };
         let who = frank_settings::who_user("chat-settings", chat.session_id().as_deref());
         let written = Setup::load(trust).and_then(|setup| {
-            frank_settings::write_value_as(&setup.global_file, "panel.design", next.name(), &who)
+            let project_settable =
+                frank_settings::lookup("panel.design").is_some_and(|meta| meta.project_settable);
+            let shown = if project_settable { &setup.loaded } else { &setup.global_only };
+            let path = shown
+                .write_path("panel.design", &setup.global_file)
+                .map_err(anyhow::Error::msg)?;
+            frank_settings::write_value_as(path, "panel.design", next.name(), &who)
         });
         if let Err(error) = written {
             self.state.push_error(format!(
@@ -3532,7 +3538,7 @@ impl super::Ui<'_> {
         }
         if let Err(error) = self.apply_theme(trust) {
             self.state.push_error(format!(
-                "panel.design is saved as {} in the global settings file, but this chat could not reload the settings, so it still draws {}: {error:#}",
+                "panel.design is saved as {} in its settings file, but this chat could not reload the settings, so it still draws {}: {error:#}",
                 next.name(),
                 current.name(),
             ));
