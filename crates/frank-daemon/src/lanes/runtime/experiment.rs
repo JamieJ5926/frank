@@ -194,16 +194,28 @@ impl LaneRuntime {
         {
             return None;
         }
-        let taken = crate::lane_workspace::lane_ids_with_branch(request.cwd.as_deref()?);
-        let number = match self.top_job_number(request.parent.as_deref()) {
-            Some(top) => top,
+        // A unit that already carries an arm for this experiment (a revived unit keeps its origin's) passes
+        // it on to its lanes; only a unit without one takes the arm its number gives.
+        let unit = self.top_job(request.parent.as_deref());
+        let inherited = unit.as_deref().and_then(|unit| {
+            let orch = self.orch.borrow();
+            let tags = orch.spawn_tags(unit)?;
+            (tags.experiment.as_deref() == Some(name)).then_some(tags.arm.clone()).flatten()
+        });
+        let (arm_name, arm) = match inherited.as_deref().and_then(|arm| experiment.arms.get_key_value(arm)) {
+            Some(found) => found,
             None => {
-                let lane = self.orch.borrow().next_lane_id(&taken);
-                lane_seq(&lane)?
+                let number = match unit.as_deref() {
+                    Some(unit) => lane_seq(unit)?,
+                    None => {
+                        let taken = crate::lane_workspace::lane_ids_with_branch(request.cwd.as_deref()?);
+                        let lane = self.orch.borrow().next_lane_id(&taken);
+                        lane_seq(&lane)?
+                    }
+                };
+                experiment.arms.iter().nth(number as usize % experiment.arms.len())?
             }
         };
-        let turn = number as usize % experiment.arms.len();
-        let (arm_name, arm) = experiment.arms.iter().nth(turn)?;
         launch(arm).fill(request, budget);
         add_planner(request, arm.plan.as_deref());
         Some(SpawnTags {
@@ -213,22 +225,29 @@ impl LaneRuntime {
         })
     }
 
-    /// The number of the top job a lane with `parent` belongs to: the highest `lane-N` ancestor,
-    /// walked by `parent` and then `revived_from`. `None` when `parent` is no `lane-N` id.
-    fn top_job_number(&self, parent: Option<&str>) -> Option<u64> {
+    /// The id of the unit a lane with `parent` belongs to: the highest `lane-N` ancestor that is not a lead,
+    /// walked by `parent` and then `revived_from`. A lead's own row is skipped, so the units under one lead
+    /// take their own arms. `None` when no such ancestor is a `lane-N` id.
+    fn top_job(&self, parent: Option<&str>) -> Option<String> {
         let orch = self.orch.borrow();
         let mut seen = BTreeSet::new();
         let mut top = None;
         let mut next = parent.map(str::to_owned);
         while let Some(id) = next {
-            let Some(number) = lane_seq(&id) else { break };
+            if lane_seq(&id).is_none() {
+                break;
+            }
             if !seen.insert(id.clone()) {
                 break;
             }
-            top = Some(number);
-            next = orch
-                .lane_or_archived(&id)
-                .and_then(|row| row.parent.clone().or_else(|| row.revived_from.clone()));
+            let row = orch.lane_or_archived(&id);
+            let lead = row.as_deref().is_some_and(|row| {
+                frank_archive::session_archive::job_labels::is_lead(Some(row.seat.as_str()), row.playbook.as_deref())
+            });
+            next = row.and_then(|row| row.parent.clone().or_else(|| row.revived_from.clone()));
+            if !lead {
+                top = Some(id);
+            }
         }
         top
     }

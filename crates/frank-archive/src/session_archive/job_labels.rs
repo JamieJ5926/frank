@@ -83,6 +83,11 @@ pub(super) const COLUMNS: [(&str, &str, &str); 52] = [
 const LEAD_SEATS: [&str; 2] = ["lead", "rebaser"];
 const LEAD_PLAYBOOK: &str = "orchestrate";
 
+/// Whether a lane row with this seat and playbook is a lead: its children are jobs of their own.
+pub fn is_lead(seat: Option<&str>, playbook: Option<&str>) -> bool {
+    playbook == Some(LEAD_PLAYBOOK) || seat.is_some_and(|seat| LEAD_SEATS.contains(&seat))
+}
+
 /// Seats that write a project's files.
 const WRITING_SEATS: [&str; 18] = [
     "implementer", "implementer-ds", "poteto-agent", "poteto-agent-deep", "pot", "frank", "frank-deep", "unit", "unit-agent",
@@ -852,7 +857,7 @@ fn place_of(conn: &Connection, parent: Option<&str>) -> rusqlite::Result<Place> 
         .optional()?;
     Ok(match row {
         Some((lane, seat, playbook))
-            if playbook.as_deref() == Some(LEAD_PLAYBOOK) || seat.as_deref().is_some_and(|seat| LEAD_SEATS.contains(&seat)) =>
+            if is_lead(seat.as_deref(), playbook.as_deref()) =>
         {
             Place::Under(lane)
         }
