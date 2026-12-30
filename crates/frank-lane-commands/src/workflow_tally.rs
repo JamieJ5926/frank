@@ -18,7 +18,10 @@ pub(crate) struct DayTally {
 }
 
 /// The verdicts of the rows that settled on `now`'s local calendar day.
-pub(crate) fn honoured_day_tally(rows: &[LaneRow], now: DateTime<Local>) -> DayTally {
+pub(crate) fn honoured_day_tally<'a>(
+    rows: impl IntoIterator<Item = &'a LaneRow>,
+    now: DateTime<Local>,
+) -> DayTally {
     let today = now.date_naive();
     let mut tally = DayTally::default();
     for row in rows {

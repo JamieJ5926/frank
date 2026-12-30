@@ -161,7 +161,7 @@ pub fn line(runs: &WhereRuns) -> Option<String> {
         builds.join(", ")
     };
     Some(format!(
-        "where it runs: lanes {} · builds {builds}",
+        "where it runs: lanes {} · builds (all time) {builds}",
         lanes.join(", ")
     ))
 }

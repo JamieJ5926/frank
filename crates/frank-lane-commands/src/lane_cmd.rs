@@ -504,9 +504,13 @@ pub async fn list(
     };
     let lanes_settings = setup.global_only.settings.get::<LanesSettings>();
     let effective_limit = limit.unwrap_or(lanes_settings.list_page_size);
-    // The day's rate counts every lane the daemon holds, whatever `--project`, `--state` and `--seat` show.
+    // The day's rate counts the rows the table shows (not hidden or superseded ones), whatever
+    // `--project`, `--state` and `--seat` show.
     let now = Local::now();
-    let tally = honoured_day_tally(&all, now);
+    let tally = honoured_day_tally(
+        all.iter().filter(|row| row.listed && row.successor.is_none()),
+        now,
+    );
     let all: Vec<LaneRow> = match &project {
         Some(dir) => {
             if let Some(refusal) = lane_project_refusal(negotiated.minor, &negotiated.capabilities)
