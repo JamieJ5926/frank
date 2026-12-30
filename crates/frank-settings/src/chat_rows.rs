@@ -38,6 +38,14 @@ nativeSurface = false
 nativeSurfaceWidth = "96ch"
 # Whether Frank reports its run state to the terminal with OSC 7501 (idle, working, blocked, done, error), so a terminal such as Tern shows whether it is working or waiting on you. `false` removes the report and writes nothing.
 programStatus = true
+# When the terminal gets a notification (OSC 9) for a long turn's end or a waiting question: `on` only while it reports that it lost the focus, `always` also when it never reported its focus, `off` never.
+notice = "on"
+# Least seconds a turn must have run for its end to send a notification. `0` sends one for every turn.
+noticeMinSecs = 30
+# Whether a notification also rings the terminal bell.
+noticeBell = false
+# Most columns of the reply or question a notification shows after the chat title. `0` shows the title alone.
+noticeMaxCols = 120
 # Whether the FRANK block wordmark shows on the empty chat's top rows at start. `false` hides it.
 startupWordmark = true
 # Whether the chat prints the new build's changelog after the resumed notice when a refresh resumes it

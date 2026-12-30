@@ -339,11 +339,13 @@ impl Ui<'_> {
         super::sidebar_feed::usage::fill_plan_rows(&mut state, self.agent_dir, seat_hold_secs);
         super::sidebar_feed::home::publish(&state, chat.panel_settings().waiting_view);
         self.state.set_pool(state.pool.as_ref().and_then(super::pool_counts));
-        if self.agent_messages {
-            let root = &self.loaded_settings.get::<MsgSettings>().root_name;
-            self.state
-                .poll_agent_messages(chat.session_id().as_deref(), root, &state);
-        }
+        let root = &self.loaded_settings.get::<MsgSettings>().root_name;
+        self.state.poll_agent_messages(
+            chat.session_id().as_deref(),
+            root,
+            &state,
+            self.agent_messages,
+        );
         self.machine = state.machine.take();
         self.devices = state.devices.take();
         self.daemon_lanes = state.lanes.take().unwrap_or_default();

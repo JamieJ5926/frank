@@ -1,20 +1,22 @@
 use std::cell::Cell;
 use std::cmp::Reverse;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use frank_runtime::runtime::setup::Setup;
 use frank_settings::chat::TabScope;
+use frank_types::LaneState;
 use frank_tui::fx::FxSurface;
 use frank_tui::utils::{normalize_terminal_output, strip_terminal_sequences};
 use frank_tui_chat::approval_row::drop_unbound;
 use frank_tui_chat::chat::IssueShape;
 use frank_tui_chat::chat::footer::{
-    ChildFooter, DelegationView, LiveRow, PoolCounts, TabInfo, TabState, UsageReading, shown_activity,
+    ChildFooter, DelegationView, LiveRow, LiveWork, PoolCounts, TabInfo, TabState, UsageReading,
+    shown_activity,
 };
 use frank_tui_chat::chat::FooterLook;
-use frank_panel_wire::SessionRowView;
+use frank_panel_wire::{LaneInfo, SessionRowView};
 use ratatui::text::Span;
 use std::hash::{Hash, Hasher};
 
@@ -41,12 +43,13 @@ fn tab_label(name: Option<&str>, project: &str, id: &str) -> String {
         .unwrap_or_else(|| id.chars().take(8).collect())
 }
 
-/// What the footer and the busy row keep between frames: the footer as last built, and the running
-/// turn's live figures.
+/// What the footer and the busy row keep between frames: the footer as last built, the running
+/// turn's live figures, and what this chat's lanes spent.
 #[derive(Debug, Default)]
 pub(super) struct FooterCache {
     built: Option<BuiltFooter>,
     live: LiveFigures,
+    lanes: LaneSpend,
 }
 
 /// The footer as `footer` last built it, with the inputs it was built from. The busy flag, the
@@ -76,6 +79,8 @@ struct LiveFigures {
     settled: u64,
     /// Whether `settled` holds an estimate, for a reply that ended with no reported count.
     estimated: bool,
+    /// What the turn's finished replies cost, in nano-USD. `None` until one reports a price.
+    cost_nano: Option<i64>,
     /// Characters the newest reply streamed, zero once its count is in `settled`.
     open_chars: u64,
     /// The timing of the last finished call already seen, which tells a new one from it.
@@ -95,18 +100,20 @@ impl LiveFigures {
         }
     }
 
-    /// Adds the reported count of the newest reply once its call finished, in place of the estimate
-    /// of what streamed; a reply that arrived whole has no estimate. A compaction's call adds nothing.
+    /// Adds the cost and the reported count of the newest reply once its call finished, the count in
+    /// place of the estimate of what streamed; a reply that arrived whole has no estimate.
+    /// A compaction's call adds nothing.
     fn settle(&mut self, last: Option<&Call>) {
         let timing = last.map(|call| call.timing);
         if self.seen == timing {
             return;
         }
         self.seen = timing;
-        match last
-            .filter(|call| call.purpose == frank_types::Purpose::Turn)
-            .and_then(|call| call.usage.output)
-        {
+        let reply = last.filter(|call| call.purpose == frank_types::Purpose::Turn);
+        if let Some(cost) = reply.and_then(|call| call.cost) {
+            self.cost_nano = Some(self.cost_nano.unwrap_or(0).saturating_add(cost.0));
+        }
+        match reply.and_then(|call| call.usage.output) {
             Some(output) => {
                 self.settled += output;
                 self.open_chars = 0;
@@ -152,9 +159,9 @@ impl LiveFigures {
 
     /// The turn's figures so far, with the rate samples while a reply is `streaming`. `None` before
     /// the first token.
-    fn row(&self, streaming: bool) -> Option<LiveRow> {
+    fn row(&self, streaming: bool) -> Option<LiveWork> {
         let tokens = self.settled + self.open_chars.div_ceil(LIVE_CHARS_PER_TOKEN);
-        (tokens > 0).then(|| LiveRow::Reply {
+        (tokens > 0).then(|| LiveWork::Reply {
             tokens: group_digits(tokens),
             estimated: self.estimated || self.open_chars > 0,
             rates: if streaming {
@@ -163,6 +170,70 @@ impl LiveFigures {
                 Vec::new()
             },
         })
+    }
+}
+
+/// What this chat's lanes cost and how long the oldest has run, from the daemon's panel documents.
+#[derive(Debug, Default)]
+struct LaneSpend {
+    /// Each lane's spend by lane id. A lane stays after it settles or leaves the document, so what
+    /// it spent in the turn still counts.
+    lanes: HashMap<String, LaneCost>,
+    /// When the running turn began, in milliseconds since the Unix epoch.
+    turn_ms: u64,
+    /// When the oldest lane running in the last document was admitted, in the same milliseconds.
+    oldest_ms: Option<u64>,
+}
+
+/// One lane's price in millionths of a US dollar: the latest, and as it stood when the turn began.
+#[derive(Debug)]
+struct LaneCost {
+    now: u64,
+    before: u64,
+}
+
+impl LaneSpend {
+    /// Counts from here on for a turn that begins at `now_ms`.
+    fn start_turn(&mut self, now_ms: u64) {
+        self.turn_ms = now_ms;
+        for cost in self.lanes.values_mut() {
+            cost.before = cost.now;
+        }
+    }
+
+    /// Takes one document's rows of this chat's lanes. A lane first seen here that was admitted
+    /// before the turn began, such as one from before the chat opened, counts only what it spends
+    /// from now on.
+    fn read<'a>(&mut self, lanes: impl Iterator<Item = &'a LaneInfo>) {
+        self.oldest_ms = None;
+        // The daemon stamps an admission in whole seconds.
+        let turn_secs = self.turn_ms / 1000;
+        for lane in lanes {
+            if lane.state == LaneState::Running
+                && let Some(started) = lane.started_ms
+            {
+                self.oldest_ms = Some(self.oldest_ms.map_or(started, |oldest| oldest.min(started)));
+            }
+            // A lane with no price yet is held at zero, so its first price counts in full.
+            let now = lane.cost_micros;
+            match self.lanes.get_mut(&lane.id) {
+                Some(cost) => cost.now = now.unwrap_or(cost.now),
+                None => {
+                    let now = now.unwrap_or(0);
+                    let earlier = lane.started_ms.is_none_or(|ms| ms / 1000 < turn_secs);
+                    let before = if earlier { now } else { 0 };
+                    self.lanes.insert(lane.id.clone(), LaneCost { now, before });
+                }
+            }
+        }
+    }
+
+    /// What the lanes spent since the turn began, in nano-USD.
+    fn turn_nano(&self) -> i64 {
+        let micros = self.lanes.values().fold(0u64, |sum, cost| {
+            sum.saturating_add(cost.now.saturating_sub(cost.before))
+        });
+        i64::try_from(micros.saturating_mul(1000)).unwrap_or(i64::MAX)
     }
 }
 
@@ -537,12 +608,33 @@ impl ChatState {
         self.hub.poll(hub)
     }
 
-    /// Draws the messages this chat's own lanes sent each other since the last document. `session` is
-    /// this chat's session and `root` the hub's root name, whose mail has pointer rows of its own.
-    pub fn poll_agent_messages(&mut self, session: Option<&str>, root: &str, feed: &PanelState) {
+    /// Reads what this chat's own lanes cost for the busy row, and with `draw` (`chat.agentMessages`)
+    /// draws the messages they sent each other since the last document. `session` is this chat's
+    /// session and `root` the hub's root name, whose mail has pointer rows of its own.
+    pub fn poll_agent_messages(
+        &mut self,
+        session: Option<&str>,
+        root: &str,
+        feed: &PanelState,
+        draw: bool,
+    ) {
         let notes = self
             .agent_traffic
             .poll(session, root, &self.rosters.subagents, feed);
+        let traffic = &self.agent_traffic;
+        let own = feed
+            .lanes
+            .iter()
+            .flatten()
+            .filter(|lane| traffic.owns(&lane.id));
+        self.footer_cache
+            .get_mut()
+            .get_or_insert_default()
+            .lanes
+            .read(own);
+        if !draw {
+            return;
+        }
         match &mut self.held_notes {
             Some(held) => held.extend(notes),
             None => self.push_agent_notes(notes),
@@ -1031,8 +1123,9 @@ impl ChatState {
     /// Marks the chat busy without counting a turn. A manual compaction runs this way.
     pub fn mark_busy(&mut self) {
         self.busy_since = Some(Instant::now());
-        self.footer_cache.get_mut().get_or_insert_default().live =
-            LiveFigures::start(self.last_reply.as_ref());
+        let cache = self.footer_cache.get_mut().get_or_insert_default();
+        cache.live = LiveFigures::start(self.last_reply.as_ref());
+        cache.lanes.start_turn(frank_types::now_ms());
         self.first_content = None;
         self.streamed_chars = 0;
         self.text_streaming = false;
@@ -1109,25 +1202,35 @@ impl ChatState {
     }
 
     /// The busy row's live figures: the count, the rate and its samples while a reply streams, the
-    /// count alone between replies, and the running children while a call waits on them. `None` while
-    /// reattaching and when there is nothing to count yet.
+    /// count alone between replies, and the running children while a call waits on them, each with the
+    /// turn's cost and the oldest running lane's time. `None` while reattaching.
     pub fn live_row(&self) -> Option<LiveRow> {
         if self.reattaching {
             return None;
         }
-        if let Some(lanes) = self.lane_wait() {
-            return Some(lanes);
-        }
         let mut cache = self.footer_cache.borrow_mut();
-        let live = &mut cache.get_or_insert_default().live;
+        let FooterCache { live, lanes, .. } = cache.get_or_insert_default();
         live.settle(self.last_reply.as_ref());
-        live.sample();
-        live.row(self.first_content.is_some())
+        let work = self.lane_wait().or_else(|| {
+            live.sample();
+            live.row(self.first_content.is_some())
+        });
+        let cost = live
+            .cost_nano
+            .unwrap_or(0)
+            .saturating_add(lanes.turn_nano());
+        Some(LiveRow {
+            work,
+            cost_nano: (cost != 0).then_some(cost),
+            oldest_lane_secs: lanes
+                .oldest_ms
+                .map(|started| frank_types::now_ms().saturating_sub(started) / 1000),
+        })
     }
 
     /// The running children of this chat while a `task` or `hub` call runs beside them. The tokens are
     /// the daemon's lane counts, which the child roster carries.
-    fn lane_wait(&self) -> Option<LiveRow> {
+    fn lane_wait(&self) -> Option<LiveWork> {
         use frank_tools_lanes::tools::{hub, task};
         let waits = self.streamed.iter().any(|call| {
             call.claimed && (call.name == task::NAME.as_str() || call.name == hub::NAME.as_str())
@@ -1143,7 +1246,7 @@ impl ChatState {
                 tokens = tokens.saturating_add(child.tokens.unwrap_or(0));
             }
         }
-        (running > 0).then(|| LiveRow::Lanes {
+        (running > 0).then(|| LiveWork::Lanes {
             running,
             tokens: (tokens > 0).then(|| group_digits(tokens)),
         })
@@ -1212,7 +1315,7 @@ impl ChatState {
             token_fingerprint(tokens),
         );
         let mut cache = self.footer_cache.borrow_mut();
-        let FooterCache { built, live } = cache.get_or_insert_default();
+        let FooterCache { built, live, .. } = cache.get_or_insert_default();
         let mut data = match built.as_ref() {
             Some(cached) if cached.key == key => cached.data.clone(),
             _ => {

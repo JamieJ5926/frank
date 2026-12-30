@@ -130,6 +130,11 @@ impl AgentTraffic {
             .collect()
     }
 
+    /// Whether `lane` is in the session's tree, as of the last document.
+    pub fn owns(&self, lane: &str) -> bool {
+        self.tree.contains(lane)
+    }
+
     /// Adds the lanes the document places in `session`'s tree: its `task` children, every lane under
     /// one already in, and the lane that revived one. A lane with no parent names only the directory
     /// of the session it belongs to, so it counts when `session` is the one loaded session there.

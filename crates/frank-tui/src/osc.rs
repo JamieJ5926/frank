@@ -8,6 +8,7 @@
 //! The bounded stdin read follows the upstream Rust terminal UI's `theme_detect.rs`.
 
 use std::io::{self, IsTerminal, Read, Write};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode};
@@ -15,6 +16,7 @@ use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use crate::sink::{self, TtyOut};
 use crate::terminal::{drain_output, give_back_input};
 use crate::tsp;
+use crate::utils::truncate_plain;
 
 /// The terminal's own background, as its OSC 11 answer reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -237,6 +239,55 @@ pub enum BlockedKind {
     Question,
 }
 
+const FOCUS_UNKNOWN: u8 = 0;
+const FOCUS_HERE: u8 = 1;
+const FOCUS_AWAY: u8 = 2;
+
+/// The focus the terminal last reported through its `?1004` events.
+static FOCUS: AtomicU8 = AtomicU8::new(FOCUS_UNKNOWN);
+
+/// Records a focus report: `Some(true)` when the terminal gained the focus, `Some(false)` when it
+/// lost it, and `None` when focus events go off, so the last report no longer counts.
+pub fn set_focus(focused: Option<bool>) {
+    let focus = match focused {
+        None => FOCUS_UNKNOWN,
+        Some(true) => FOCUS_HERE,
+        Some(false) => FOCUS_AWAY,
+    };
+    FOCUS.store(focus, Ordering::SeqCst);
+}
+
+/// When and how the terminal is notified, from the `chat.notice*` settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoticeRules {
+    /// Whether a terminal that never reported its focus counts as unfocused.
+    pub unknown_focus: bool,
+    /// The least time a turn ran for its end to be told.
+    pub min_turn: Duration,
+    pub bell: bool,
+    /// The most columns of the text shown after the title.
+    pub max_cols: usize,
+}
+
+impl NoticeRules {
+    /// Whether the user is in another window, as far as the terminal has said.
+    fn away(&self) -> bool {
+        match FOCUS.load(Ordering::SeqCst) {
+            FOCUS_HERE => false,
+            FOCUS_AWAY => true,
+            _ => self.unknown_focus,
+        }
+    }
+}
+
+/// A turn that ended and has not been told yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettledTurn {
+    ran: Duration,
+    /// The error the turn failed with, `None` after a reply.
+    pub error: Option<String>,
+}
+
 /// The chat's run status, in OSC 7501 terms. `Blocked` and `Error` carry the message the terminal
 /// shows; an empty message is omitted from the report.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -282,11 +333,48 @@ pub fn encode_program_status(status: &ProgramStatus) -> String {
     format!("{OSC_7501}{body}{ST}")
 }
 
+/// The OSC 9 notification `<title>: <text>`, with the bell after it when the rules ask for it. An
+/// empty text leaves the title alone. `tmux` wraps the sequence so tmux hands it to its terminal.
+fn encode_notice(title: Option<&str>, text: &str, rules: &NoticeRules, tmux: bool) -> String {
+    let mut body = title.map(sanitize_msg).unwrap_or_default();
+    if body.is_empty() {
+        body.push_str("frank");
+    }
+    let text = truncate_plain(&sanitize_msg(text), rules.max_cols, "…");
+    if !text.is_empty() {
+        body.push_str(": ");
+        body.push_str(&text);
+    }
+    // `OSC 9 ; <digit> ;` is a ConEmu command (4 is the progress bar), so a body never starts with a digit.
+    let pad = if body.starts_with(|c: char| c.is_ascii_digit()) {
+        " "
+    } else {
+        ""
+    };
+    let mut out = format!("\x1b]9;{pad}{body}{ST}");
+    if tmux {
+        out = format!("\x1bPtmux;{}{ST}", out.replace('\x1b', "\x1b\x1b"));
+    }
+    if rules.bell {
+        out.push('\x07');
+    }
+    out
+}
+
 /// Writes the program status to the terminal, and holds the last report written so an identical
-/// one is not written again. A status write is best effort: callers ignore its result.
+/// one is not written again. A status write is best effort: callers ignore its result. The same
+/// reports drive the terminal notifications, which `set_notice` turns on.
 pub struct ProgramStatusReporter {
     enabled: bool,
     reported: Option<String>,
+    notice: Option<NoticeRules>,
+    /// The chat title a notification opens with.
+    title: Option<String>,
+    /// When the running turn first reported `Working`.
+    turn_since: Option<Instant>,
+    settled: Option<SettledTurn>,
+    /// What the chat waits on now, so one wait is told once however often it is reported.
+    waiting: Option<(BlockedKind, String)>,
 }
 
 impl ProgramStatusReporter {
@@ -294,6 +382,85 @@ impl ProgramStatusReporter {
         Self {
             enabled,
             reported: None,
+            notice: None,
+            title: None,
+            turn_since: None,
+            settled: None,
+            waiting: None,
+        }
+    }
+
+    /// Turns the notifications on with `rules`, or off with `None`.
+    pub fn set_notice(&mut self, rules: Option<NoticeRules>) {
+        self.notice = rules;
+    }
+
+    pub fn set_title(&mut self, title: Option<String>) {
+        self.title = title;
+    }
+
+    /// The turn that ended since the last call, when it ran long enough and the user is away. Call
+    /// it only while no turn runs: it also drops the start time a `!` command or a compaction left,
+    /// since those report `Working` and no end.
+    pub fn take_settled(&mut self) -> Option<SettledTurn> {
+        self.turn_since = None;
+        let settled = self.settled.take()?;
+        let rules = self.notice?;
+        (settled.ran >= rules.min_turn && rules.away()).then_some(settled)
+    }
+
+    /// Writes one notification with `text` after the title when the user is away.
+    pub fn notify(&self, text: &str) {
+        if let Some(rules) = self.notice.filter(NoticeRules::away) {
+            let tmux = std::env::var_os("TMUX").is_some();
+            let notice = encode_notice(self.title.as_deref(), text, &rules, tmux);
+            sink::write_once(notice.into_bytes());
+        }
+    }
+
+    /// Follows the reports: a wait is told as it starts, and a turn's end is kept for `take_settled`.
+    fn track(&mut self, status: &ProgramStatus) {
+        if !matches!(status, ProgramStatus::Blocked { .. }) {
+            self.waiting = None;
+        }
+        match status {
+            ProgramStatus::Working => {
+                self.turn_since.get_or_insert_with(Instant::now);
+            }
+            ProgramStatus::Blocked { kind, msg } => self.start_wait(*kind, msg),
+            ProgramStatus::Done => self.settle(None),
+            ProgramStatus::Error { msg } => self.settle(Some(msg)),
+            ProgramStatus::Idle | ProgramStatus::Clear => {
+                self.turn_since = None;
+                self.settled = None;
+            }
+        }
+    }
+
+    fn start_wait(&mut self, kind: BlockedKind, msg: &str) {
+        let known = self
+            .waiting
+            .as_ref()
+            .is_some_and(|(at, text)| *at == kind && text == msg);
+        if known {
+            return;
+        }
+        self.waiting = Some((kind, msg.to_owned()));
+        match kind {
+            BlockedKind::Permission => self.notify(&format!("permission {msg}")),
+            BlockedKind::Question => self.notify(msg),
+        }
+    }
+
+    /// Keeps the end of the running turn. The settled status is reported again on every key, so only
+    /// the first report after `Working` counts. Turns that follow each other keep the longest time.
+    fn settle(&mut self, error: Option<&String>) {
+        if let Some(since) = self.turn_since.take() {
+            let before = self.settled.take().map_or(Duration::ZERO, |turn| turn.ran);
+            self.settled = Some(SettledTurn {
+                ran: since.elapsed().max(before),
+                error: error.cloned(),
+            });
         }
     }
 
@@ -302,6 +469,7 @@ impl ProgramStatusReporter {
         if !io::stdout().is_terminal() {
             return Ok(());
         }
+        self.track(status);
         if *status != ProgramStatus::Clear {
             return self.publish_to(status, &mut TtyOut::default());
         }

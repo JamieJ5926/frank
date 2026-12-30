@@ -92,6 +92,14 @@ pub struct ChatSettings {
     pub native_surface_width: String,
     /// Whether Frank reports its run state to the terminal with OSC 7501 (idle, working, blocked, done, error), so a terminal such as Tern shows whether it is working or waiting on you.
     pub program_status: bool,
+    /// Whether the terminal gets a notification when a long turn ends or a question waits while you are in another window.
+    pub notice: Notice,
+    /// Least seconds a turn must have run for its end to send a notification.
+    pub notice_min_secs: u64,
+    /// Whether a notification also rings the terminal bell.
+    pub notice_bell: bool,
+    /// Most columns of the reply or question a notification shows after the chat title.
+    pub notice_max_cols: usize,
     /// Whether the FRANK block wordmark shows on the empty chat's top rows at start.
     pub startup_wordmark: bool,
     /// Whether the chat prints the new build's changelog after the resumed notice when a refresh
@@ -328,6 +336,26 @@ impl Hyperlinks {
             Hyperlinks::Auto => "auto",
             Hyperlinks::On => "on",
             Hyperlinks::Off => "off",
+        }
+    }
+}
+
+/// When the chat sends a terminal notification: only while the terminal reports that it lost the
+/// focus, never, or also when the terminal never reported its focus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Notice {
+    On,
+    Off,
+    Always,
+}
+
+impl Notice {
+    pub fn name(self) -> &'static str {
+        match self {
+            Notice::On => "on",
+            Notice::Off => "off",
+            Notice::Always => "always",
         }
     }
 }
@@ -676,6 +704,46 @@ pub const ROWS: &[SettingMeta] = &[
         ty: SettingTy::Bool,
         default: "true",
         doc: "Whether Frank reports its run state to the terminal with OSC 7501 (idle, working, blocked, done, error), so a terminal such as Tern shows whether it is working or waiting on you. `false` removes the report and writes nothing.",
+        project_settable: true,
+        apply: Apply::NewProcess,
+        scope: Scope::Machine,
+    },
+    SettingMeta {
+        id: "chat.notice",
+        category: Category::Chat,
+        ty: SettingTy::Enum(&["on", "off", "always"]),
+        default: "on",
+        doc: "Whether the chat sends a terminal notification (OSC 9) when a turn of at least `chat.noticeMinSecs` ends, or when it starts to wait for an answer or an approval. `on` sends it only while the terminal reports that it lost the focus, `always` also when the terminal never reported its focus, `off` never. None is sent while the terminal has the focus. Inside tmux it needs `focus-events on` and `allow-passthrough`.",
+        project_settable: true,
+        apply: Apply::NewProcess,
+        scope: Scope::Machine,
+    },
+    SettingMeta {
+        id: "chat.noticeMinSecs",
+        category: Category::Chat,
+        ty: SettingTy::Int,
+        default: "30",
+        doc: "Least seconds a turn must have run for its end to send the `chat.notice` notification. `0` sends one for every turn. A question or an approval sends one whatever the time.",
+        project_settable: true,
+        apply: Apply::NewProcess,
+        scope: Scope::Machine,
+    },
+    SettingMeta {
+        id: "chat.noticeBell",
+        category: Category::Chat,
+        ty: SettingTy::Bool,
+        default: "false",
+        doc: "Whether a `chat.notice` notification also rings the terminal bell.",
+        project_settable: true,
+        apply: Apply::NewProcess,
+        scope: Scope::Machine,
+    },
+    SettingMeta {
+        id: "chat.noticeMaxCols",
+        category: Category::Chat,
+        ty: SettingTy::Int,
+        default: "120",
+        doc: "Most columns of the reply or question a `chat.notice` notification shows after the chat title. `0` shows the title alone.",
         project_settable: true,
         apply: Apply::NewProcess,
         scope: Scope::Machine,
@@ -1344,6 +1412,10 @@ pub fn value(settings: &Settings, id: &str) -> Option<String> {
         "chat.nativeSurface" => settings.get::<ChatSettings>().native_surface.to_string(),
         "chat.nativeSurfaceWidth" => settings.get::<ChatSettings>().native_surface_width.clone(),
         "chat.programStatus" => settings.get::<ChatSettings>().program_status.to_string(),
+        "chat.notice" => settings.get::<ChatSettings>().notice.name().to_owned(),
+        "chat.noticeMinSecs" => settings.get::<ChatSettings>().notice_min_secs.to_string(),
+        "chat.noticeBell" => settings.get::<ChatSettings>().notice_bell.to_string(),
+        "chat.noticeMaxCols" => settings.get::<ChatSettings>().notice_max_cols.to_string(),
         "chat.startupWordmark" => settings.get::<ChatSettings>().startup_wordmark.to_string(),
         "chat.resumedChangelog" => settings.get::<ChatSettings>().resumed_changelog.to_string(),
         "chat.hangupSecs" => settings.get::<ChatSettings>().hangup_secs.to_string(),

@@ -69,6 +69,7 @@ mod hide_thinking;
 pub(crate) mod keys;
 mod looping;
 mod models_cache;
+mod notice;
 pub mod sidebar_feed;
 pub(crate) mod panel;
 mod parts;
@@ -506,6 +507,7 @@ impl Ui<'_> {
         frank_tui::terminal::arm_suspend().context("arming the SIGTSTP handler")?;
         self.sync_mouse(true);
         start_trace("run: mouse", enter_at);
+        self.arm_notice();
         // The hub is read on a timer even while nothing else happens, so a pass that found no new mail goes back to waiting without drawing.
         let mut repaint = true;
         // The first pass draws before the panel is published, so the input line is live at once.
@@ -603,6 +605,8 @@ impl Ui<'_> {
             // wrong here.
             // A switch in flight, or one still queued behind the reply, owns the session: the follow waits for it.
             self.refollow_running(chat).await;
+            // Every line the last reply held has run by here, so the chat now waits on the user.
+            self.notice_settled(chat);
             // Input already waiting is applied first and drawn once: a flick's wheel events
             // arrive faster than a frame is drawn, so a frame per event falls behind the wheel.
             // The waiting event's own pass draws, so no change goes unpainted.

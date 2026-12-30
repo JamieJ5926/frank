@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, Once, OnceLock, PoisonError};
 use std::thread;
 
 use crate::keys::set_kitty_protocol_active;
-use crate::osc::keyboard_query;
+use crate::osc::{keyboard_query, set_focus};
 use crate::sink::{self, TtyOut};
 use crate::tsp::{self, Scan};
 use crate::tsp_flow;
@@ -18,8 +18,10 @@ use ratatui::buffer::Cell;
 use ratatui::crossterm::cursor::{MoveDown, MoveTo, MoveToColumn, MoveUp, SetCursorStyle, Show};
 use ratatui::crossterm::event;
 use ratatui::crossterm::event::DisableBracketedPaste;
+use ratatui::crossterm::event::DisableFocusChange;
 use ratatui::crossterm::event::DisableMouseCapture;
 use ratatui::crossterm::event::EnableBracketedPaste;
+use ratatui::crossterm::event::EnableFocusChange;
 use ratatui::crossterm::event::EnableMouseCapture;
 use ratatui::crossterm::event::Event;
 use ratatui::crossterm::event::KeyCode;
@@ -624,6 +626,8 @@ fn leave_screen() {
     }
     let _ = execute_once(DisableMouseCapture);
     let _ = execute_once(DisableBracketedPaste);
+    let _ = execute_once(DisableFocusChange);
+    set_focus(None);
     let _ = execute_once(SetCursorStyle::DefaultUserShape);
     // ratatui shows the cursor in a `TtyOut` chunk when its terminal drops, which the discard removes.
     let _ = execute_once(Show);
@@ -638,6 +642,16 @@ fn wanted(event: &Event) -> bool {
         Event::Paste(_) => true,
         Event::Mouse(_) => true,
         _ => false,
+    }
+}
+
+/// Records a focus event where it is read, so it counts whichever loop runs and also inside a key
+/// burst. The chat never sees the event itself (`wanted`).
+fn note_focus(event: &Event) {
+    match event {
+        Event::FocusGained => set_focus(Some(true)),
+        Event::FocusLost => set_focus(Some(false)),
+        _ => {}
     }
 }
 
@@ -660,7 +674,7 @@ fn plain_char(event: &Event) -> Option<char> {
 /// The next event already waiting in the terminal, without blocking.
 fn next_ready() -> Option<Event> {
     match event::poll(Duration::ZERO) {
-        Ok(true) => event::read().ok(),
+        Ok(true) => event::read().ok().inspect(note_focus),
         _ => None,
     }
 }
@@ -735,6 +749,8 @@ pub fn spawn_reader(
     // `keyboard_query` reads, and crossterm's reader registers that fd when the reader thread polls.
     install_splice()?;
     let answered = keyboard_query(timeout, native_surface);
+    // `leave_screen` turns it off, on exit and on suspend.
+    let _ = execute_out(EnableFocusChange);
     let flags = KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
         | KeyboardEnhancementFlags::REPORT_EVENT_TYPES
         | KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS;
@@ -795,6 +811,7 @@ pub fn spawn_reader(
                     continue;
                 }
             };
+            note_focus(&event);
             if !wanted(&event) {
                 continue;
             }
@@ -1041,6 +1058,7 @@ fn suspend_for_signal() -> io::Result<()> {
         let _ = execute_once(ratatui::crossterm::terminal::EnterAlternateScreen);
     }
     let _ = execute_once(EnableBracketedPaste);
+    let _ = execute_once(EnableFocusChange);
     if keyboard {
         let flags = KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
             | KeyboardEnhancementFlags::REPORT_EVENT_TYPES

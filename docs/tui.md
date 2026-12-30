@@ -232,8 +232,12 @@ While a turn runs, the busy row above the input draws the turn's output tokens a
 - **Tokens** count every reply of the turn. A `~` marks a figure that is still partly an estimate, four streamed characters to a token. When a call completes, the provider's own count replaces its estimate; a reply that ended with no count keeps the `~`. A reply that arrived whole, with nothing streamed, is added when its call completes. A compaction's summary call is not counted.
 - **`tok/s` and the graph** show while a reply streams, from its first full second. The rate is the last sample's. The graph draws the last 16 samples, each at least a second long, and starts again with each reply. Both are estimates from the streamed characters.
 - **While a `task` or `hub` call runs beside running children** the row shows `2 lanes running · 45,210 tokens` instead: this chat's running children and their total tokens as the daemon last reported them.
+- **The cost**, such as `$0.42`, is what this turn has spent so far: its finished replies, plus what this chat's lanes, nested ones included, have spent since the turn began. A lane that settles during the turn stays counted. Nothing shows until something has a price, so an unpriced model never reads `$0`. A compaction's summary call is not counted.
+- **`oldest lane 12m`** is how long the oldest running lane of this chat has run. It shows whenever one runs, also while a reply streams.
 
-A row that is too narrow drops whole figures from its end: the graph first, then the rate, then the count. While the row waits on lanes, the token total goes first, then the lane count. The figures are redrawn with the spinner. Under `chat.design = redesign` the busy row draws the same figures after the elapsed time, `replying · 12s · ~1,234 tokens · tok/s 42.0 ▃▅█▆`; they leave room for the interrupt cue at the right edge, and the newest-message cue is drawn only where it still fits.
+The cost and the lane time come last: `2 lanes running · 45,210 tokens · $0.42 · oldest lane 12m`. This chat's lanes are the ones listed under [Messages between agents](#messages-between-agents). Both figures show with `chat.agentMessages` off too, and the lanes' part moves when the daemon next reports.
+
+A row that is too narrow drops whole figures from its end: the oldest lane's time first, then the cost, the graph, the rate and the count. While the row waits on lanes, the token total and then the lane count follow the cost. The figures are redrawn with the spinner. Under `chat.design = redesign` the busy row draws the same figures after the elapsed time, `replying · 12s · ~1,234 tokens · tok/s 42.0 ▃▅█▆ · $0.42`; they leave room for the interrupt cue at the right edge, and the newest-message cue is drawn only where it still fits.
 
 ## Hints for unbound keys
 
@@ -268,6 +272,17 @@ A frame body over 65 536 bytes is sent in chunks, every part but the last with `
 Typing in `dock.ed` sends the terminal's `edit` events back to the chat. An `edit` `{"ev":"edit","id","from","to","text","cursor","len"}` replaces the UTF-16 range `from..to` of the draft with `text` and puts the caret at `cursor`; a tap (`from` equal to `to`, empty `text`) only moves the caret and adds no undo step. A `focus` event on `dock.ed`, a tap on the draft, gives the keys back from the side column, as a click outside the column does. Each edit travels in wire order: where its frame stood among the keys, the terminal writes a marker key (F28 to F35, which the chat reads as a marker and never as text). The edit applies when the chat reaches that marker, so the keys before it apply first and the keys after it wait for it. Until its marker comes, an edit waits with the events after it, and no render applies it. An edit applies only when its field holds the `len` Tern measured, and is dropped otherwise. The same splice applies to the ask's answer editor, `dock.ask.ed`, while it is open. A tap on an ask row sends `select` with `item` `dock.ask.N`, which picks that row as Enter does; `activate` is ignored. The terminal submits the draft by sending `e {"ev":"send","id":"dock.ed","text":"..."}`, which submits it as a turn (`TspEvent::Send` in `crates/frank-tui/src/tsp_flow.rs`, handled in `crates/frank-chat/src/app/tsp_events.rs`).
 
 **On a phone.** Pair the phone with Tern's Connect from mobile, turn on `chat.nativeSurface` in [settings.md](settings.md), and open the chat pane. The chat then reads and answers on the phone's Tern surface, with the same transcript the terminal shows. To use the native view for one chat only, leaving the desktop's chats as they are, write a file with `[chat]` and `nativeSurface = true` and start that chat with `frank --config FILE`; the setting in settings.toml turns it on for every chat in Tern.
+
+## Terminal notifications
+
+When a turn that ran at least `chat.noticeMinSecs` (30) ends, or the chat starts to wait for an answer or an approval, and the terminal does not have the focus, the chat writes one OSC 9 notification. It reads `<chat title>: <first words>`, where the words are those of the reply, the error or the question, or `permission <tool>` for an approval. A chat with no name says `frank`. Control characters are removed. Ghostty, iTerm2, WezTerm and kitty show it. `chat.noticeBell` adds the bell.
+
+- A turn you interrupt sends none. When a queued message starts the next turn, the notification waits until the chat is idle, and the longest of those turns counts.
+- The focus comes from the terminal's focus events (`?1004`). A terminal that never reported its focus gets nothing, unless `chat.notice` is `always`.
+- In tmux the sequence is wrapped for passthrough. tmux needs `set -g focus-events on` to report the focus and `set -g allow-passthrough on` to let the notification out, or `all` to let it out of a window that is not on screen.
+- `chat.notice = "off"` sends none, and `frank -p` never does. The settings are in [settings.md](settings.md).
+
+The focus state and the encoding are in `crates/frank-tui/src/osc.rs`; the chat's side is `crates/frank-chat/src/app/notice.rs`.
 
 ## Terminal output
 

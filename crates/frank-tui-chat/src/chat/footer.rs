@@ -103,9 +103,21 @@ pub struct SessionTokens {
 }
 
 /// The busy row's live figures. `ChatState::live_row` (crates/frank-chat-state/src/state/footer.rs)
-/// fills them and `status_line` draws them; the counts already have their digits grouped.
+/// fills them and `status_line` draws them.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LiveRow {
+pub struct LiveRow {
+    /// What the turn is doing. `None` before its first token.
+    pub work: Option<LiveWork>,
+    /// What the turn and this chat's lanes spent since the turn began, in nano-USD. `None` until
+    /// some of it has a price.
+    pub cost_nano: Option<i64>,
+    /// How long the oldest running lane of this chat has run. `None` when none runs.
+    pub oldest_lane_secs: Option<u64>,
+}
+
+/// The counts in the busy row, with their digits already grouped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LiveWork {
     /// The running turn's own reply.
     Reply {
         /// The turn's output tokens so far.

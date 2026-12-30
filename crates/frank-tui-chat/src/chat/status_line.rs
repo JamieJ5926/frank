@@ -10,8 +10,8 @@ use frank_fmt::text::fill;
 use frank_tui::keybindings::{get_keybindings, key_text};
 use frank_tui::utils::visible_width;
 
-use super::footer::{LiveRow, elapsed_text};
-use super::footer_text::rate_text;
+use super::footer::{LiveRow, LiveWork, elapsed_text};
+use super::footer_text::{rate_text, usd_text};
 use super::{Busy, BusyPhase, Look, select_list};
 
 /// The status row's line: the busy row while a turn runs, otherwise the hint (the quit
@@ -190,14 +190,15 @@ fn status_row(
 
 /// The current rate of the reply that streams, in tokens per second.
 fn live_rate(live: Option<&LiveRow>) -> Option<u64> {
-    match live {
-        Some(LiveRow::Reply { rates, .. }) => rates.last().copied(),
+    match live?.work.as_ref() {
+        Some(LiveWork::Reply { rates, .. }) => rates.last().copied(),
         _ => None,
     }
 }
 
 /// The figures that fit whole in `room` columns, each after its separator. The last goes first: the
-/// graph, then the rate, then the count; on a lane wait the tokens, then the lanes.
+/// oldest lane's time, then the cost, then the graph, the rate and the count; on a lane wait the
+/// tokens and the lanes follow the cost.
 fn figures(
     live: Option<&LiveRow>,
     rate: Option<String>,
@@ -205,15 +206,16 @@ fn figures(
     room: usize,
 ) -> Vec<(&'static str, String)> {
     let mut figures = Vec::new();
-    match live {
-        Some(LiveRow::Lanes { running, tokens }) => {
+    let work = live.and_then(|live| live.work.as_ref());
+    match work {
+        Some(LiveWork::Lanes { running, tokens }) => {
             let noun = if *running == 1 { "lane" } else { "lanes" };
             figures.push((" · ", format!("{running} {noun} running")));
             if let Some(tokens) = tokens {
                 figures.push((" · ", format!("{tokens} tokens")));
             }
         }
-        Some(LiveRow::Reply {
+        Some(LiveWork::Reply {
             tokens, estimated, ..
         }) => {
             let mark = if *estimated { "~" } else { "" };
@@ -227,10 +229,17 @@ fn figures(
             fill(&look.theme.footer.decode_rate_format, &[("value", &rate)]),
         ));
     }
-    if let Some(LiveRow::Reply { rates, .. }) = live
+    if let Some(LiveWork::Reply { rates, .. }) = work
         && !rates.is_empty()
     {
         figures.push((" ", sparkline(rates)));
+    }
+    if let Some(nano) = live.and_then(|live| live.cost_nano) {
+        figures.push((" · ", usd_text(nano, &look.footer)));
+    }
+    if let Some(secs) = live.and_then(|live| live.oldest_lane_secs) {
+        let time = elapsed_text(secs, &look.footer);
+        figures.push((" · ", format!("oldest lane {time}")));
     }
     let mut used = 0;
     let fitting = figures
