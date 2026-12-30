@@ -174,6 +174,12 @@ impl WebfetchTool {
         if body.is_empty() {
             return Ok(text_result("(empty response)".to_owned()));
         }
+        // Text never holds a NUL byte; a binary file (an image, an archive, a PDF) does, and would
+        // reach the model as raw bytes with no word that it is not text.
+        if body.contains(&0) {
+            let url = response.url();
+            bail!("Failed to fetch {url}: the response is binary, not text; webfetch returns text pages only");
+        }
 
         let decoded = match String::from_utf8(body) {
             Ok(text) => text,
