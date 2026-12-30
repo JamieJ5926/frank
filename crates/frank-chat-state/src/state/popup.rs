@@ -76,7 +76,11 @@ impl ChatState {
     /// The informing row for a slash word that names no command, when `before` ends in one.
     pub(super) fn no_command_match(&self, before: &str) -> Option<AutocompleteSuggestions> {
         let typed = before.trim_start();
-        if !typed.starts_with('/') || typed.contains(' ') {
+        // A name with a `/` in it is a path (`/Volumes/name/a.png`), not a command: the submit path judges it so too.
+        if !typed.starts_with('/')
+            || typed.contains(' ')
+            || frank_runtime::templates::judged_command_name(typed).is_none()
+        {
             return None;
         }
         Some(AutocompleteSuggestions {
