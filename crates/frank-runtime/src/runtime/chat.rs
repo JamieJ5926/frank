@@ -3986,7 +3986,11 @@ impl Chat {
                 }
             })
             .await;
-        if run.is_ok() && advisor && self.advisor.get() && !cancel.is_cancelled() {
+        // A turn that ended in a provider error or an abort gets no review and no re-run: the note would
+        // send the failed work back as a second main request.
+        let turn_failed = super::result_check::last_assistant(&reviewed)
+            .is_some_and(|reply| matches!(reply.stop_reason, StopReason::Error | StopReason::Aborted));
+        if run.is_ok() && advisor && self.advisor.get() && !cancel.is_cancelled() && !turn_failed {
             match self.advisor_review(&reviewed, cancel).await {
                 Ok(Some(note)) => {
                     // The actions run blocking commands: keep them off the daemon's event loop.

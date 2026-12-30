@@ -555,7 +555,7 @@ impl Chat {
 }
 
 /// The last assistant message of `messages`.
-fn last_assistant(messages: &[Message]) -> Option<&frank_types::AssistantMessage> {
+pub(super) fn last_assistant(messages: &[Message]) -> Option<&frank_types::AssistantMessage> {
     messages.iter().rev().find_map(|message| match message {
         Message::Assistant(reply) => Some(reply),
         _ => None,
