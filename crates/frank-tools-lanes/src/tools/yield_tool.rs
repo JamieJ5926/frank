@@ -199,7 +199,7 @@ const CODE_CONTRACT: &str = " If your brief has the line `deliverable: code`, th
      opens `READY <full 40-char sha>`, `BLOCKED <reason>`, `ALREADY-FIXED <sha on trunk>` or \
      `ROUTINE <reason>` (no commit needed). In your own worktree, ROUTINE needs a clean tree and HEAD at \
      your start commit or on trunk. If your brief says you edit your parent's checkout directly, do not commit: \
-     open with `READY` alone, no sha. A shared checkout has no start head; ROUTINE needs only HEAD on trunk. \
+     open with `READY` alone, no sha. In a shared checkout ROUTINE needs only its reason. \
      The BLOCKED reason is free text: there is no reason_class. A BLOCKED that only a \
      person can clear opens `BLOCKED human-decision:`, `BLOCKED credential:` or `BLOCKED destructive-git:`; \
      only those show in the user's Needs you list.";

@@ -731,7 +731,7 @@ The tool description states the contract, so the first call can pass:
   already on the trunk) or `ROUTINE <reason>` (no commit needed). In a lane's own worktree, `ROUTINE`
   needs a clean tree and HEAD at the lane's start commit or on the trunk.
   A lane that edits its parent's checkout directly does not commit: it opens with `READY` alone.
-  A shared checkout has no start head, so `ROUTINE` needs only HEAD on the trunk.
+  A shared checkout is told not to commit, and its HEAD and edits are its parent's, so there `ROUTINE` needs only its reason.
 - A seat with `task.resultOpeners` and no `output` schema also lists its openers in the parameters.
 - A seat with an `output` schema has its required fields named in the description. When the schema
   is closed and declares no `report` (the reviewer seat), the description says nothing about `report`.

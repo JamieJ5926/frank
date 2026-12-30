@@ -32,7 +32,7 @@ autoloadSkills: []
 **Commands for this job now:** write the code your brief names and commit it on the branch. Do not run a build, test or check unless your brief names it. If your change cannot be judged without a build, say so in your report with the exact command to run.
 **Forbidden:** edit any file outside your folder; do not push or merge unless your brief asks for it.
 {{/if}}
-**Report:** your final `yield` to the parent (PASS, ISSUES or BLOCKED, with evidence).
+**Report:** your final `yield` to the parent, with evidence. With `deliverable: code` in your brief, its first line is `READY <sha>` once you have committed (`READY` alone when you edit your parent's checkout and do not commit), `BLOCKED <reason>`, or `ROUTINE <reason>` when no change was needed; PASS or ISSUES goes on the `Status:` line, not the first line. Otherwise its first line is PASS, ISSUES or BLOCKED.
 **Wire-first:** a built thing you find off or unreachable is wired in the same unit; report it wired, not as a follow-up.
 
 # Implementer

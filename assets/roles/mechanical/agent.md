@@ -26,7 +26,7 @@ extensionTools: eval
 **Compact:** call `compact` when a phase is finished and its output is no longer needed, never mid-edit.
 **Commands for this job now:** build only with `<build-slot> <unit> cargo ...`, where `<build-slot>` is the build wrapper the project's docs name (never on the Mac); land a gated branch with the project's lander script.
 **Forbidden:** edit any file outside your brief's `# Target`; land or push unless your brief names the landing step.
-**Report:** your final `yield` to the parent (PASS, ISSUES or BLOCKED, with evidence).
+**Report:** your final `yield` to the parent, with evidence. With `deliverable: code` in your brief, its first line is `READY <sha>` once you have committed (`READY` alone when you edit your parent's checkout and do not commit), `BLOCKED <reason>`, or `ROUTINE <reason>` when no change was needed; PASS or ISSUES goes on the `Status:` line, not the first line. Otherwise its first line is PASS, ISSUES or BLOCKED.
 **Wire-first:** a built thing you find off or unreachable is wired in the same unit; report it wired, not as a follow-up.
 
 # Mechanical

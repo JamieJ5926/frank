@@ -115,8 +115,8 @@ fn head_is(cwd: &Path, start: &str) -> bool {
 
 /// Why a reasoned `ROUTINE` may not end a code lane, or `None` when the lane left nothing behind:
 /// HEAD is the lane's `start_head` (no commit of its own on the commit it started at) or an ancestor
-/// of `trunk`, and the worktree is clean. A shared checkout shows other lanes' edits, so there only
-/// the HEAD test applies. A git status that fails does not count as clean.
+/// of `trunk`, and the worktree is clean. A shared checkout is told not to commit, and its HEAD and
+/// edits are its parent's, so neither test applies there. A git status that fails does not count as clean.
 /// Git runs on a blocking thread, as in `already_fixed_in_trunk`.
 async fn routine_refusal(
     cwd: &Path,
@@ -124,13 +124,16 @@ async fn routine_refusal(
     start_head: Option<&str>,
     shared_checkout: bool,
 ) -> Option<&'static str> {
+    if shared_checkout {
+        return None;
+    }
     let (cwd, trunk) = (cwd.to_path_buf(), trunk.to_owned());
     let start_head = start_head.filter(|start| !start.trim().is_empty()).map(str::to_owned);
     tokio::task::spawn_blocking(move || {
         let at_start = start_head.as_deref().is_some_and(|start| head_is(&cwd, start));
         if !at_start && !contained_in_trunk(&cwd, "HEAD", &trunk) {
             Some("ROUTINE needs HEAD at the lane's start commit or in the trunk, and HEAD is neither")
-        } else if !shared_checkout && !worktree_is_clean(&cwd) {
+        } else if !worktree_is_clean(&cwd) {
             Some("ROUTINE needs a clean worktree, and it has uncommitted edits or untracked files")
         } else {
             None

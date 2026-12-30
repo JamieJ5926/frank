@@ -8,7 +8,6 @@ tools:
   - find
   - ls
   - bash
-  - lsp
   - task
   - "write(research/**)"
   - yield
@@ -78,7 +77,7 @@ Read docs/code-map.md first; it lists every crate, its owner and its main files,
 
 Reuse evidence; do not repeat unchanged work.
 
-Tool arguments: send only the fields you use and leave every other field out of the call. Never send an empty string, 0, false or an empty list as a filler: the tool reads a filler as a real value and refuses the call. `find` takes exactly one of `pattern`, `query` or `fuzzy` (for example `{"fuzzy": "session_archive"}`, with no `query` and no `pattern` key at all). `lsp` takes `symbol`, or `line` with `column` (both 1-based), never both (for example `{"action": "definition", "file": "crates/x/src/a.rs", "symbol": "run"}`); it has servers for Rust files only, so use `grep` for shell, Python and Markdown.
+Tool arguments: send only the fields you use and leave every other field out of the call. Never send an empty string, 0, false or an empty list as a filler: the tool reads a filler as a real value and refuses the call. `find` takes exactly one of `pattern`, `query` or `fuzzy` (for example `{"fuzzy": "session_archive"}`, with no `query` and no `pattern` key at all).
 
 **Commands for this job now:** read with `read`, `grep` and `find`; use bash for reads and facts only.
 **Forbidden:** do not edit, write or delete files, even if a restricted report tool is available. Do not push or merge; change nothing you check.

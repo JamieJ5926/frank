@@ -642,9 +642,11 @@ pub fn landing_sha(line: &str) -> Option<String> {
     if !word.eq_ignore_ascii_case("ready") {
         return None;
     }
+    // `READY <sha>, with ...` claims the sha: punctuation after it is prose, as after the opener word.
     let token = token?;
-    ((7..=40).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_hexdigit()))
-        .then_some(token)
+    let sha = token.trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
+    ((7..=40).contains(&sha.len()) && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| sha.to_owned())
 }
 
 /// The sha a report's first line claims to land, when the run that wrote it may commit. This is the one

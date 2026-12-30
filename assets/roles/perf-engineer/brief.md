@@ -67,10 +67,10 @@ Never stop, start or restart the shared daemon.
 
 # Report
 {{#if factory}}
-First line: `READY <sha>`, `ROUTINE` (no code change, with the reason) or `BLOCKED <reason>`.
+First line: `READY <sha>`, `ROUTINE` (no code change, with the reason) or `BLOCKED <reason>`. A measured no-gain is `ROUTINE no gain: <numbers>`, even when the goal says to report NO GAIN.
 {{/if}}
 {{#if plain}}
-First line: `DONE <branch name or changed files>`, `ROUTINE` (no code change, with the reason) or `BLOCKED <reason>`.
+First line: `DONE <branch name or changed files>`, `ROUTINE` (no code change, with the reason) or `BLOCKED <reason>`. A measured no-gain is `ROUTINE no gain: <numbers>`, even when the goal says to report NO GAIN.
 {{/if}}
 BLOCKED is only for a decision that is the user's alone, a credential you lack or a destructive git operation.
 {{#if factory}}
