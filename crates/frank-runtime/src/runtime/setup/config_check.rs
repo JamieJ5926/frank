@@ -113,6 +113,11 @@ pub fn check(agent_dir: &Path, project_config: &Path, seed: Option<&Path>) -> Re
                         .problems
                         .extend(profiles.select(&loaded.settings.active_profile).diagnostics);
                 }
+                // The chat draws with this theme and falls back when it fails; the check says so.
+                let theme = loaded.settings.theme_name();
+                if let Err(error) = frank_theme::chat_theme::resolve_chat(theme, agent_dir) {
+                    report.problems.push(one_line(&format!("{error:#}")));
+                }
             }
             // A load that fails at runtime is a problem here too, so `config check` reports what
             // a run would refuse (an fx preset that names no built-in or `fxPresets` row, for one).

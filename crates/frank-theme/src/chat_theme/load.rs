@@ -283,17 +283,20 @@ fn keys_of(text: &str) -> Option<Arc<BTreeMap<String, bool>>> {
     Some(Arc::new(keys.collect()))
 }
 
-/// `resolve_chat`, except that a user theme file which fails to load falls back to the built-in
-/// look: the default theme plus the shipped layer for `theme`. The fallback prints one stderr line
-/// naming the file and the reason. A failure anywhere else (a bad name, a broken built-in theme)
-/// is returned unchanged.
+/// `resolve_chat`, except that a user theme file which fails to load, or a name that is neither a
+/// built-in nor a file, falls back to the built-in look: the default theme plus the shipped layer for
+/// `theme` (none for an unknown name). The fallback prints one stderr line naming the file or the
+/// name and the reason. A failure anywhere else (a bad separator in the name, a broken built-in
+/// theme) is returned unchanged.
 pub fn resolve_chat_lenient(theme: &str, agent_dir: &Path) -> Result<Look> {
     let error = match resolve_chat(theme, agent_dir) {
         Ok(look) => return Ok(look),
         Err(error) => error,
     };
-    // `theme file <path>` is the outermost context only when the user layer failed.
-    if !error.to_string().starts_with("theme file ") {
+    // `theme file <path>` is the outermost context only when the user layer failed; `unknown theme`
+    // when the name has no built-in layer and no file.
+    let unknown = error.to_string().starts_with("unknown theme ");
+    if !unknown && !error.to_string().starts_with("theme file ") {
         return Err(error);
     }
     let reason = format!("{error:#}")
@@ -302,7 +305,8 @@ pub fn resolve_chat_lenient(theme: &str, agent_dir: &Path) -> Result<Look> {
         .filter(|line| !line.is_empty())
         .collect::<Vec<_>>()
         .join(" ");
-    eprintln!("frank: {reason}; using the built-in {theme} theme");
+    let shown = if unknown { "default" } else { theme };
+    eprintln!("frank: {reason}; using the built-in {shown} theme");
     let mut look =
         read_look(built_in_layers(theme)?).with_context(|| format!("built-in theme {theme:?}"))?;
     look.file_keys = theme_file_keys(theme, agent_dir);
@@ -345,10 +349,13 @@ pub enum RunLook {
 /// parses nothing when the default theme text is the compiled-in one and no user file takes part.
 /// Every file the look comes from is read here.
 pub fn hold_run_look(theme: &str, no_themes: bool, agent_dir: &Path) -> Result<RunLook> {
+    // A name with no built-in layer and no file is not built-in: it goes through
+    // `resolve_run_chat_lenient`, which says so before it falls back.
     let built_in = default_text_is_built_in()
         && (no_themes
-            || std::fs::metadata(theme_dir(agent_dir).join(format!("{theme}.toml")))
-                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound));
+            || (built_in_theme(theme).is_some()
+                && std::fs::metadata(theme_dir(agent_dir).join(format!("{theme}.toml")))
+                    .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)));
     if built_in {
         let layer = if no_themes {
             None
