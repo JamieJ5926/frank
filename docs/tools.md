@@ -824,8 +824,11 @@ id, a revision, a status, a claimant, a write scope and dependencies.
 ## `board_list`
 
 Lists every board task in creation order. It has no input fields. A line reads `<id> <status> rev=<n>
-ready=<yes|no> claimant=<lane|-> scope=<paths|-> deps=<ids|-> | <title>`. Read the revision here first:
-`board_claim` and `board_update` compare it. `ready` means pending with every dependency done.
+ready=<yes|no> claimant=<lane|-> scope=<paths|-> deps=<ids|-> | <title>`. The status word is
+`pending`, `claimed`, `done` or `dropped`, and `rev=<n>` is the task's `revision`, which read here
+first: `board_claim` and `board_update` compare it. To finish a claimed task (status `done`), call
+`board_update` with `action` `complete` (or `status` `done`). `ready` means pending with every
+dependency done.
 
 ## `board_add`
 
@@ -835,14 +838,18 @@ Trip: `..`, `.` and empty segments are refused, and a second lane claiming an ov
 
 ## `board_claim`
 
-Claims a ready task for this lane. Input: `id`, `revision` (the revision `board_list` shows; the call
-compares it with the task's current revision). Use it before editing a task's write scope, so two lanes do not write the same paths.
+Claims a ready task for this lane. Input: `id`, and `revision` (the revision `board_list` shows; the
+call compares it with the task's current revision). Omit `revision` to claim an unclaimed task at
+the revision it holds now; a named revision that is stale is still refused. Use it before editing
+a task's write scope, so two lanes do not write the same paths.
 
 ## `board_update`
 
-Changes a task you claimed. Input: `id`, `revision`, `action` (`release`, `complete`, `reopen`, `edit`,
-`set_deps` or `drop`), and for `edit` the new `title` and `write_scope`, for `set_deps` the whole `deps`
-list.
+Changes a task you claimed. Input: `id`, `revision`, and exactly one of `action` or `status`. `action`
+is `release`, `complete`, `reopen`, `edit`, `set_deps` or `drop`; `status: done` is accepted as an
+alias for `action: complete` (`complete` sets the task's status to `done`). Sending both `action` and
+`status`, or another `status` value, is refused. For `edit`, give the new `title` and `write_scope`;
+for `set_deps`, the whole `deps` list.
 
 # `hub`
 

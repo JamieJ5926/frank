@@ -128,7 +128,7 @@ impl BoardTool {
             Kind::List => Call::List,
             Kind::Add => serde_json::from_value::<AddCall>(value)?.call(),
             Kind::Claim => serde_json::from_value::<ClaimCall>(value)?.call(),
-            Kind::Update => serde_json::from_value::<UpdateCall>(value)?.call(),
+            Kind::Update => serde_json::from_value::<UpdateCall>(value)?.call()?,
         };
         let changed = self.mount.call(call.clone()).map(|views| match &call {
             Call::List => list(&views),
@@ -171,7 +171,8 @@ impl AddCall {
 #[derive(Deserialize)]
 struct ClaimCall {
     id: String,
-    revision: u64,
+    #[serde(default)]
+    revision: Option<u64>,
 }
 
 impl ClaimCall {
@@ -187,7 +188,10 @@ impl ClaimCall {
 struct UpdateCall {
     id: String,
     revision: u64,
-    action: UpdateAction,
+    #[serde(default)]
+    action: Option<UpdateAction>,
+    #[serde(default)]
+    status: Option<String>,
     #[serde(default)]
     title: Option<String>,
     #[serde(default)]
@@ -197,15 +201,28 @@ struct UpdateCall {
 }
 
 impl UpdateCall {
-    fn call(self) -> Call {
-        Call::Update {
+    fn call(self) -> Result<Call> {
+        let action = match (self.action, self.status.as_deref()) {
+            (Some(_), Some(_)) => anyhow::bail!(
+                "board_update names both action and status; pass exactly one of them"
+            ),
+            (Some(action), None) => action,
+            (None, Some("done")) => UpdateAction::Complete,
+            (None, Some(status)) => anyhow::bail!(
+                "board_update status {status:?} has no single action; use action release, complete, reopen, edit, set_deps or drop"
+            ),
+            (None, None) => anyhow::bail!(
+                "board_update needs an action (release, complete, reopen, edit, set_deps or drop); status \"done\" means action \"complete\""
+            ),
+        };
+        Ok(Call::Update {
             id: self.id,
             revision: self.revision,
-            action: self.action,
+            action,
             title: self.title,
             write_scope: self.write_scope,
             deps: self.deps,
-        }
+        })
     }
 }
 
@@ -274,7 +291,7 @@ impl AgentTool for BoardTool {
 fn definition(kind: Kind) -> Tool {
     let (description, parameters) = match kind {
         Kind::List => (
-            "List every task on the shared board of this session and its lanes, in creation order. A line reads `<id> <status> rev=<n> ready=<yes|no> claimant=<lane|-> scope=<paths|-> deps=<ids|-> | <title>`. The revision is what board_claim and board_update compare, so read it here first. `ready` means the task is pending and every dependency is done.".to_owned(),
+            "List every task on the shared board of this session and its lanes, in creation order. A line reads `<id> <status> rev=<n> ready=<yes|no> claimant=<lane|-> scope=<paths|-> deps=<ids|-> | <title>`. The status word is `pending`, `claimed`, `done` or `dropped`; `rev=<n>` is the task's `revision`, which board_claim and board_update compare, so read it here first. To finish a claimed task (status `done`), call board_update with action `complete`. `ready` means the task is pending and every dependency is done.".to_owned(),
             json!({"type": "object", "properties": {}}),
         ),
         Kind::Add => (
@@ -290,29 +307,31 @@ fn definition(kind: Kind) -> Tool {
             }),
         ),
         Kind::Claim => (
-            "Claim `id` for this lane at `revision`. The claim is refused when the revision is stale, when the task is not pending, when a dependency is not done, or when another claimed task writes an overlapping path. The reply is the task's line at its new revision.".to_owned(),
+            "Claim `id` for this lane. Pass `revision` from board_list; when `revision` is omitted the claim uses the revision the task holds now, so a task unclaimed at the time of the call is claimed at its current revision. A named revision that is stale is still refused, as is a claim when the task is not pending, when a dependency is not done, or when another claimed task writes an overlapping path. The reply is the task's line at its new revision.".to_owned(),
             json!({
                 "type": "object",
                 "properties": {
                     "id": {"type": "string", "description": "The task to claim."},
-                    "revision": {"type": "integer", "minimum": 1, "description": "The revision board_list shows for it."},
+                    "revision": {"type": "integer", "minimum": 1, "description": "The revision board_list shows for it; omit it to claim at the current revision."},
                 },
-                "required": ["id", "revision"],
+                "required": ["id"],
             }),
         ),
         Kind::Update => (
-            "Change `id` at `revision`, which must match the current revision or the call is refused. `release` returns a claimed task to pending, `complete` finishes a claimed task, `reopen` returns a done task to pending, `edit` changes the title or write scope, `set_deps` replaces the dependency list, and `drop` tombstones a task no other task depends on. Only the claimant or the parent session may change a task.".to_owned(),
+            "Change `id` at `revision`, which must match the current revision or the call is refused. Give exactly one of `action` or `status`. `release` returns a claimed task to pending, `complete` finishes a claimed task and sets its status to `done` (`status` `done` is accepted in place of `action`: both name `complete`), `reopen` returns a done task to pending, `edit` changes the title or write scope, `set_deps` replaces the dependency list, and `drop` tombstones a task no other task depends on. Only the claimant or the parent session may change a task.".to_owned(),
             json!({
                 "type": "object",
                 "properties": {
                     "id": {"type": "string", "description": "The task to change."},
                     "revision": {"type": "integer", "minimum": 1, "description": "The revision board_list shows for it."},
-                    "action": {"type": "string", "enum": ["release", "complete", "reopen", "edit", "set_deps", "drop"], "description": "Which change to make; each action is described above."},
+                    "action": {"type": "string", "enum": ["release", "complete", "reopen", "edit", "set_deps", "drop"], "description": "Which change to make; each action is described above. `complete` sets status `done`."},
+                    "status": {"type": "string", "enum": ["done"], "description": "Alias for action `complete`; send status `done` instead of `action`, not with it."},
                     "title": {"type": "string", "description": "edit: the new one-line title."},
                     "write_scope": {"type": "array", "items": {"type": "string"}, "description": "edit: the new path prefixes."},
                     "deps": {"type": "array", "items": {"type": "string"}, "description": "set_deps: the whole replacement list."},
                 },
-                "required": ["id", "revision", "action"],
+                "required": ["id", "revision"],
+                "anyOf": [{"required": ["action"]}, {"required": ["status"]}],
             }),
         ),
     };

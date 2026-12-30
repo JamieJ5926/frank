@@ -667,7 +667,8 @@ pub enum Call {
     },
     Claim {
         id: String,
-        revision: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<u64>,
     },
     Update {
         id: String,
@@ -873,6 +874,13 @@ impl BoardService {
                     .map_err(|error| error.to_string())?;
             }
             Call::Claim { id, revision } => {
+                let revision = match revision {
+                    Some(revision) => revision,
+                    None => next
+                        .get(&id)
+                        .map(|task| task.revision)
+                        .ok_or_else(|| Error::NotFound(id.clone()).to_string())?,
+                };
                 next.update(&id, revision, &caller, Action::Claim)
                     .map_err(|error| error.to_string())?;
             }

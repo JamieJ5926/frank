@@ -1707,7 +1707,10 @@ pub async fn board_call(
             write_scope,
         },
         BoardVerb::Claim { id } => match task_revision(&boards, &parent, &id) {
-            Ok(revision) => Call::Claim { id, revision },
+            Ok(revision) => Call::Claim {
+                id,
+                revision: Some(revision),
+            },
             Err(message) => {
                 eprintln!("frank: {message}");
                 return LaneExit::Failed.into();
