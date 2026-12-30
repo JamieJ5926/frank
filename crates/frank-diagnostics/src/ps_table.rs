@@ -1,11 +1,13 @@
-//! The `ps` reads `frank doctor` shares: the process table, the daemon pids of one agent directory,
+//! The process reads `frank doctor` shares: the process table, the daemon pids of one agent directory,
 //! and the peer tunnels whose parent is no live daemon.
 
 use std::collections::HashSet;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::mpsc;
 use std::time::Duration;
+
+use frank_proc::process_table::ProcEntry;
 
 /// One row of the process table: `pid`, `ppid`, elapsed time and the argument tokens.
 struct Row<'a> {
@@ -15,9 +17,51 @@ struct Row<'a> {
     args: Vec<&'a str>,
 }
 
-/// The shared `ps` read. `daemon_pids` and `tunnels_check` both parse this one table.
-pub(crate) fn process_table(secs: u64) -> Option<String> {
-    ps(&["-A", "-o", "pid=,ppid=,etime=,args="], secs)
+/// The shared process-table read, one `pid ppid etime args` line per process, the columns of
+/// `ps -A -o pid=,ppid=,etime=,args=`, read from the OS with no child process. `daemon_pids` and
+/// `tunnels_check` both parse this one table. `None` when the OS lists no process.
+pub(crate) fn process_table() -> Option<String> {
+    table(|entry| {
+        let elapsed = (entry.read_secs - entry.started_secs).max(0.0) as u64;
+        format!("{} {} {} {}", entry.pid, entry.ppid, etime(elapsed), args(entry))
+    })
+}
+
+/// One `pid ppid stat comm` line per process. `stat` is `Z` for a zombie and `-` for any other.
+pub(crate) fn state_table() -> Option<String> {
+    table(|entry| {
+        let stat = if entry.zombie { "Z" } else { "-" };
+        format!("{} {} {stat} {}", entry.pid, entry.ppid, entry.comm)
+    })
+}
+
+/// One line of arguments per process.
+pub(crate) fn args_table() -> Option<String> {
+    table(args)
+}
+
+fn table(line: impl Fn(&ProcEntry) -> String) -> Option<String> {
+    let lines: Vec<String> = frank_proc::process_table::process_table().iter().map(line).collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// `entry`'s argument list, or its program path where the arguments may not be read (another user's
+/// process).
+fn args(entry: &ProcEntry) -> String {
+    frank_proc::signal_sender::process_argv(entry.pid)
+        .map(|argv| argv.join(" ").replace('\n', " "))
+        .or_else(|| frank_proc::process_table::exe_path(entry.pid))
+        .unwrap_or_else(|| entry.comm.clone())
+}
+
+/// `secs` as ps's etime column, `[[dd-]hh:]mm:ss`.
+fn etime(secs: u64) -> String {
+    let (days, hours, minutes, secs) = (secs / 86_400, secs / 3_600 % 24, secs / 60 % 60, secs % 60);
+    match (days, hours) {
+        (0, 0) => format!("{minutes:02}:{secs:02}"),
+        (0, _) => format!("{hours:02}:{minutes:02}:{secs:02}"),
+        _ => format!("{days:02}-{hours:02}:{minutes:02}:{secs:02}"),
+    }
 }
 
 fn rows(table: &str) -> Vec<Row<'_>> {
@@ -123,20 +167,4 @@ pub(crate) fn bounded(command: &mut Command, secs: u64) -> Option<std::process::
         }
         Err(mpsc::RecvTimeoutError::Disconnected) => None,
     }
-}
-
-/// `ps` with `args`, bounded to `secs`; `None` when it failed or timed out.
-pub(crate) fn ps(args: &[&str], secs: u64) -> Option<String> {
-    let output = bounded(
-        Command::new("ps")
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null()),
-        secs,
-    )?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }

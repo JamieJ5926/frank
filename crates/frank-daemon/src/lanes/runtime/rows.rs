@@ -54,7 +54,7 @@ impl LaneRuntime {
     pub(crate) async fn slots(&self) -> Slots {
         let slot_dir = self.slot_dir();
         let queue_dir = self.slot_queue_dir();
-        tokio::task::spawn_blocking(move || Slots::read(slot_dir.as_deref(), queue_dir.as_deref()))
+        on_own_thread("frank-lanes-slots", move || Slots::read(slot_dir.as_deref(), queue_dir.as_deref()))
             .await
             .unwrap_or_default()
     }
@@ -191,7 +191,7 @@ impl LaneRuntime {
             .get::<frank_settings::panel::PanelSettings>()
             .process_poll_secs;
         let cache = Arc::clone(&self.process_table);
-        tokio::task::spawn_blocking(move || {
+        on_own_thread("frank-lanes-loads", move || {
             lane_loads(
                 &frank_proc::process_groups::group_owners(),
                 &process_table_cached(&cache, poll_secs),

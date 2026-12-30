@@ -389,8 +389,11 @@ impl Daemon {
     /// answers with lane rows.
     pub(crate) async fn apply_settings_edits(&self) {
         let settings = Arc::clone(&self.process_settings);
-        if let Err(error) = tokio::task::spawn_blocking(move || settings.apply_edits()).await {
-            eprintln!("frank-daemon: settings check failed: {error}");
+        if crate::lanes::runtime::on_own_thread("frank-settings-edit", move || settings.apply_edits())
+            .await
+            .is_none()
+        {
+            eprintln!("frank-daemon: settings check did not finish");
         }
     }
 

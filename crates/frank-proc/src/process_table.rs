@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 /// The Linux process filesystem.
 #[cfg(target_os = "linux")]
-const PROC: &str = "/proc";
+pub const PROC: &str = "/proc";
 
 /// One process as `ps` would list it. Every field is read from the OS, never from a child process.
 pub struct ProcEntry {
@@ -21,6 +21,8 @@ pub struct ProcEntry {
     pub comm: String,
     /// False when the OS refused this process's CPU read (macOS: another user's process), or when it is a zombie, whose exit snapshot is not a live reading. Its cpu_secs, cpu_percent and rss_kib are then 0. Linux: true whenever the row is listed.
     pub readable: bool,
+    /// Exited and not yet reaped by its parent, ps's `Z` state.
+    pub zombie: bool,
     /// When the process started, in seconds on the clock of `read_secs`. 0 when unknown.
     pub started_secs: f64,
     /// The clock read for this row, in seconds (unix time on macOS, /proc/uptime on Linux). Compare only within one host.
@@ -76,28 +78,102 @@ pub fn process_table() -> Vec<ProcEntry> {
     #[cfg(target_os = "macos")]
     {
         let timebase = mac::timebase();
-        mac::list_pids()
+        pids()
             .into_iter()
             .filter_map(|pid| mac::row(pid, timebase))
             .collect()
     }
     #[cfg(target_os = "linux")]
     {
-        let Ok(dir) = std::fs::read_dir(PROC) else {
-            return Vec::new();
-        };
         // SAFETY: sysconf takes no pointers and only reads system configuration.
         let tick = unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as u64;
         // SAFETY: sysconf takes no pointers and only reads system configuration.
         let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64;
-        dir.filter_map(Result::ok)
-            .filter_map(|entry| entry.file_name().to_str()?.parse::<i32>().ok())
+        pids()
+            .into_iter()
             .filter_map(|pid| linux_row(pid, tick, page))
             .collect()
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         Vec::new()
+    }
+}
+
+/// Every pid on the machine. Empty when the listing fails or the platform has no reader.
+#[cfg(unix)]
+pub(crate) fn pids() -> Vec<i32> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::list_pids()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(dir) = std::fs::read_dir(PROC) else {
+            return Vec::new();
+        };
+        dir.filter_map(Result::ok)
+            .filter_map(|entry| entry.file_name().to_str()?.parse::<i32>().ok())
+            .collect()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        Vec::new()
+    }
+}
+
+/// `pid`'s parent, for another user's process too. `None` when the pid is gone or unreadable.
+pub fn parent_pid(pid: i32) -> Option<i32> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::parent_pid(pid)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let stat = std::fs::read(format!("{PROC}/{pid}/stat")).ok()?;
+        let stat = String::from_utf8_lossy(&stat);
+        // The command name may hold spaces, so read after its closing parenthesis: state, then ppid.
+        stat[stat.rfind(')')? + 1..].split_whitespace().nth(1)?.parse().ok()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// The path of the program `pid` runs. macOS gives it for another user's process too; Linux does not.
+pub fn exe_path(pid: i32) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::exe_path(pid)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let path = std::fs::read_link(format!("{PROC}/{pid}/exe")).ok()?;
+        Some(path.to_string_lossy().into_owned())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// `pid`'s working directory. `None` when the pid is gone or is one we may not read.
+pub fn cwd(pid: i32) -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::cwd(pid)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_link(format!("{PROC}/{pid}/cwd")).ok()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = pid;
+        None
     }
 }
 
@@ -184,6 +260,7 @@ fn linux_row(pid: i32, tick: u64, page: u64) -> Option<ProcEntry> {
         cpu_secs,
         comm,
         readable: true,
+        zombie: field(0) == Some("Z"),
         started_secs,
         read_secs,
     })
@@ -281,15 +358,7 @@ mod mac {
             0.0
         };
 
-        let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-        // SAFETY: proc_pidpath writes at most `path.len()` bytes into `path`.
-        let path_len =
-            unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
-        let comm = if path_len > 0 {
-            basename(&String::from_utf8_lossy(&path[..path_len as usize]))
-        } else {
-            String::new()
-        };
+        let comm = exe_path(pid).map_or_else(String::new, |path| basename(&path));
 
         Some(ProcEntry {
             pid,
@@ -300,9 +369,50 @@ mod mac {
             cpu_secs,
             comm,
             readable,
+            zombie,
             started_secs,
             read_secs,
         })
+    }
+
+    pub fn exe_path(pid: i32) -> Option<String> {
+        let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        // SAFETY: proc_pidpath writes at most `path.len()` bytes into `path`.
+        let len = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
+        (len > 0).then(|| String::from_utf8_lossy(&path[..len as usize]).into_owned())
+    }
+
+    pub fn parent_pid(pid: i32) -> Option<i32> {
+        // PROC_PIDT_SHORTBSDINFO, not in the libc crate, answers for another user's process too,
+        // which PROC_PIDTBSDINFO does not. Its `struct proc_bsdshortinfo` is 64 bytes: pid, ppid, ...
+        const PROC_PIDT_SHORTBSDINFO: libc::c_int = 13;
+        let mut info = [0u32; 16];
+        let size = size_of::<[u32; 16]>() as libc::c_int;
+        // SAFETY: proc_pidinfo writes at most `size` bytes into `info`.
+        let written = unsafe {
+            libc::proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, info.as_mut_ptr().cast(), size)
+        };
+        (written == size).then_some(info[1] as i32)
+    }
+
+    pub fn cwd(pid: i32) -> Option<std::path::PathBuf> {
+        use std::os::unix::ffi::OsStringExt;
+        // `struct proc_vnodepathinfo` holds the cwd and the root, each a 152-byte vnode_info and a
+        // MAXPATHLEN path.
+        const VNODE_INFO_BYTES: usize = 152;
+        const MAXPATHLEN: usize = 1024;
+        let mut info = [0u8; 2 * (VNODE_INFO_BYTES + MAXPATHLEN)];
+        let size = info.len() as libc::c_int;
+        // SAFETY: proc_pidinfo writes at most `size` bytes into `info`.
+        let written = unsafe {
+            libc::proc_pidinfo(pid, libc::PROC_PIDVNODEPATHINFO, 0, info.as_mut_ptr().cast(), size)
+        };
+        if written != size {
+            return None;
+        }
+        let path = &info[VNODE_INFO_BYTES..VNODE_INFO_BYTES + MAXPATHLEN];
+        let path = &path[..path.iter().position(|&b| b == 0)?];
+        (!path.is_empty()).then(|| std::ffi::OsString::from_vec(path.to_vec()).into())
     }
 
     /// argv[0] from KERN_PROCARGS2: an i32 argc, the exec path, NUL padding, then the NUL-terminated argv strings.

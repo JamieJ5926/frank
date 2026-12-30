@@ -1087,9 +1087,11 @@ async fn serve<T: Transport>(
                     }
                     // Which settled lanes' results reached their launcher, by the ledgers, read off the serve thread.
                     let ledgers = daemon.lanes().ledger_dirs();
-                    let delivered = tokio::task::spawn_blocking(move || crate::panel_reads::delivered_lanes(&ledgers))
-                        .await
-                        .unwrap_or_default();
+                    let delivered = crate::lanes::runtime::on_own_thread("frank-lanes-delivered", move || {
+                        crate::panel_reads::delivered_lanes(&ledgers)
+                    })
+                    .await
+                    .unwrap_or_default();
                     for row in &mut lanes {
                         row.delivered = row.state.is_settled() && delivered.contains(&row.lane);
                     }

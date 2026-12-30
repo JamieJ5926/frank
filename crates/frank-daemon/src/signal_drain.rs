@@ -262,12 +262,11 @@ type SignalExitCell = Rc<RefCell<Option<SignalExit>>>;
 /// would leave a draining daemon no stop can finish. The computation therefore runs under
 /// `catch_unwind` (the panic hook has already named any panic in the log), failures read as the
 /// could-not-be-read line, and no reporting here panics: the stderr fallback ignores its write.
-/// The walk itself cannot fail its caller -- a thread that cannot be created, a probe that fails
-/// or runs over the whole-walk budget, and a sender that vanishes all read as unknown/exited.
+/// The walk itself cannot fail its caller -- a read that fails and a sender that vanishes read as
+/// unknown/exited.
 ///
-/// The work runs on a named thread joined for at most [`SENDER_BUDGET`], cut off by the same total
-/// the chain walk uses (`PROBE_TIMEOUT` x2, `describe` included): a stalled filesystem or a full
-/// stderr pipe then delays the handover, the drain and the second-signal select by that bound at
+/// The work runs on a named thread joined for at most [`SENDER_BUDGET`]: a stalled filesystem or a
+/// full stderr pipe then delays the handover, the drain and the second-signal select by that bound at
 /// most, never without bound. A thread that outlives the budget finishes its write (the sink lock
 /// still lands the line) or is left behind; it touches nothing the driver reads, takes only the
 /// sender pid and the cap, and its result reaches the cell through a channel, so it writes no
@@ -295,8 +294,7 @@ fn record_signal_sender(cell: &SignalExitCell, number: i32, name: &str, max_char
 }
 
 /// How long [`record_signal_sender`]'s thread may hold the drain before the driver proceeds.
-/// The chain walk budgets its probes at `PROBE_TIMEOUT` each under one whole-walk deadline, so
-/// two of those bound the walk plus `describe` (sysctl or `/proc` reads, no subprocess).
+/// The chain walk and `describe` are sysctl, libproc or `/proc` reads, with no subprocess.
 const SENDER_BUDGET: Duration = Duration::from_millis(1_000);
 
 fn computed_caller(pid: Option<u32>, max_chars: usize) -> String {

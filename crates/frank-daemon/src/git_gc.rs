@@ -48,7 +48,7 @@ pub fn start(setup: Arc<Setup>, agent_dir: &Path, cwd: PathBuf) {
             }
             loop {
                 let mut skipped = false;
-                let running = crate::lane_workspace::retire::ps_any_line(|line| {
+                let running = crate::lane_workspace::retire::any_command_line(|line| {
                     BUSY.iter().any(|needle| line.contains(needle))
                 });
                 if let Some(busy) = running {

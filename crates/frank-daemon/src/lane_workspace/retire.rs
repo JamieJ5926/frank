@@ -27,16 +27,19 @@
 //! stands, under the same lock, so a dir a revive took back is kept.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+#[cfg(not(target_os = "linux"))]
+use std::time::Instant;
 
 use super::settle::{commit_lane_leftovers, Settle};
 use super::unsaved::save_unsaved;
 use super::{dot_git, parent_git};
 use crate::orch::registry::{Lane, LaneState};
+#[cfg(target_os = "linux")]
+use frank_proc::process_table::PROC;
 
 /// A lane id never starts with `.`, so no lane dir can have this prefix.
 const RETIRING_PREFIX: &str = ".retiring-";
@@ -446,7 +449,7 @@ const GIB: f64 = 1_073_741_824.0;
 /// `lanes.reclaimGraceMinutes` ago, loses all of it. A dir in neither `due` nor `kept`, which no lane row
 /// names, loses output idle for `grace`, oldest first, while the output of every lane dir totals over
 /// `max_bytes` (0 is no bound). A `kept` dir, and a path a process names or has open ([`in_use`]), stay.
-/// A failed `ps`, or an `lsof` that fails other than by being missing, ends the pass. A lane `lanes.keepLaneIds` names keeps all of it.
+/// A failed process listing, or an `lsof` that fails other than by being missing, ends the pass. A lane `lanes.keepLaneIds` names keeps all of it.
 pub fn sweep_lane_targets(
     root: &Path,
     due: Vec<String>,
@@ -843,7 +846,7 @@ fn candidate_size(target: &Path, place: Place) -> (u64, SystemTime) {
 /// lane uses its lane dir ([`lanes_in_use`]), judged by `at_start`, the roster this daemon loaded, and by
 /// `lanes.tsv` in `store`, read again right before each removal. A transcript, a report or a brief that
 /// names a lane dir does not keep its build output.
-/// A failed `ps`, an `lsof` that fails other than by being missing, or an unreadable `lanes.tsv`, ends the pass. `dry_run` removes nothing and logs each removal it would make, plus one summary line.
+/// A failed process listing, an `lsof` that fails other than by being missing, or an unreadable `lanes.tsv`, ends the pass. `dry_run` removes nothing and logs each removal it would make, plus one summary line.
 /// Each lane dir is claimed ([`claim`]) before anything in it is renamed, and released after; a dir
 /// another retire or sweep holds is skipped.
 pub fn sweep_lane_targets_bounded(
@@ -1369,79 +1372,81 @@ fn target_bytes(root: &Path) -> (u64, SystemTime) {
     (bytes, newest)
 }
 
-/// Whether `matches` holds for any line of the `ps` listing of every process's pid and command line,
-/// or `None` when `ps` fails. The listing carries every environment and runs to MiB, so it is read one
-/// line at a time and never held whole.
-pub(crate) fn ps_any_line(mut matches: impl FnMut(&str) -> bool) -> Option<bool> {
-    use std::process::Stdio;
-    // macOS ps shows the environment with -E, which is how a cargo started under a lane's
-    // CARGO_TARGET_DIR is seen. procps (Linux) has no -E; its BSD-style `e` modifier does the same.
-    #[cfg(target_os = "macos")]
-    const PS_ARGS: &[&str] = &["-axww", "-E", "-o", "pid=,command="];
-    #[cfg(not(target_os = "macos"))]
-    const PS_ARGS: &[&str] = &["axwwe", "-o", "pid=,command="];
-    let spawned = std::process::Command::new("ps")
-        .args(PS_ARGS)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
-    let mut child = match spawned {
-        Ok(child) => child,
-        Err(error) => {
-            eprintln!("frank-daemon: ps failed: {error}");
-            return None;
-        }
-    };
-    let mut found = false;
-    let mut read_error = None;
-    if let Some(stdout) = child.stdout.take() {
-        let mut reader = BufReader::new(stdout);
-        let mut line = Vec::new();
-        // Read to the end even after a match, so ps never gets SIGPIPE.
-        loop {
-            line.clear();
-            match reader.read_until(b'\n', &mut line) {
-                Ok(0) => break,
-                Ok(_) => found = found || matches(&String::from_utf8_lossy(&line)),
-                Err(error) => {
-                    read_error = Some(error);
-                    break;
-                }
-            }
-        }
+/// Whether `matches` holds for any line of the listing of every process's command line and
+/// environment ([`command_lines`]), or `None` when it cannot be read.
+pub(crate) fn any_command_line(mut matches: impl FnMut(&str) -> bool) -> Option<bool> {
+    let lines = command_lines()?;
+    Some(lines.iter().any(|line| matches(line)))
+}
+
+/// Every process's command line and environment ([`frank_proc::process_groups::command_lines`]),
+/// shared by the callers that arrive while one listing runs, the way [`open_paths`] shares its scan:
+/// a caller that arrives during a listing waits for the next one, never a listing that could have
+/// started before it registered, so a process it could race is seen. `None` when the listing fails.
+fn command_lines() -> Option<Arc<[String]>> {
+    #[derive(Default)]
+    struct Pending {
+        // True when promoted to active; false when the preceding listing failed.
+        ready: OnceLock<bool>,
+        result: OnceLock<Option<Arc<[String]>>>,
     }
-    match child.wait_with_output() {
-        Ok(output) => {
-            if let Some(error) = read_error {
-                eprintln!("frank-daemon: ps failed: {error}");
-                None
-            } else if output.status.success() {
-                Some(found)
-            } else {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                eprintln!("frank-daemon: ps failed: {}: {}", output.status, stderr.trim());
-                None
-            }
-        }
-        Err(error) => {
-            eprintln!("frank-daemon: ps failed: {error}");
+    struct InFlight {
+        active: bool,
+        pending: Option<Arc<Pending>>,
+    }
+    static IN_FLIGHT: Mutex<InFlight> = Mutex::new(InFlight {
+        active: false,
+        pending: None,
+    });
+    let pending = {
+        let mut state = IN_FLIGHT.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.active {
+            Some(Arc::clone(state.pending.get_or_insert_with(Arc::default)))
+        } else {
+            state.active = true;
             None
         }
+    };
+    let run = || -> Option<Arc<[String]>> {
+        let result = frank_proc::process_groups::command_lines().map(Arc::from);
+        let mut state = IN_FLIGHT.lock().unwrap_or_else(PoisonError::into_inner);
+        // Close this batch to new arrivals before any of its callers can start the listing.
+        let pending = state.pending.take();
+        state.active = pending.is_some() && result.is_some();
+        if let Some(pending) = pending {
+            let _ = pending.ready.set(state.active);
+        }
+        result
+    };
+    if let Some(pending) = pending {
+        if !*pending.ready.wait() {
+            return None;
+        }
+        let scan = &pending.result;
+        scan.get_or_init(run).clone()
+    } else {
+        run()
     }
 }
 
 /// How long `lsof` has to exit and close its output, and how often its exit is polled.
+#[cfg(not(target_os = "linux"))]
 const LSOF_WAIT_SECS: u64 = 60;
+#[cfg(not(target_os = "linux"))]
 const LSOF_POLL_MS: u64 = 50;
+#[cfg(not(target_os = "linux"))]
 const LSOF_WAIT: Duration = Duration::from_secs(LSOF_WAIT_SECS);
 
-/// Every path `lsof` lists as held by a process (open files, cwds, programs), each canonicalized except REG or DIR. When `lsof`
-/// is not installed or not on the daemon's PATH, open files are not checked: an empty listing, so only the
-/// `ps` check protects paths, logged once. `None` when `lsof` cannot say otherwise: it cannot start, runs
-/// past [`LSOF_WAIT`], exits with a status other than 0 or 1, or its listing does not name this process.
-/// lsof can exit 1 after a good listing, and every process has a cwd to list, so a listing is good only
-/// when it names this process's own pid. A caller never shares a scan that could have started
-/// before it registered: it joins the next batch instead, or gets `None` if the active scan fails.
+/// Every path a process holds as an open file, working or root directory, program, mapped file or
+/// bound unix socket, with other kinds canonicalized. On Linux one `/proc` walk builds the list
+/// ([`scan_open_paths_linux`]); elsewhere one `lsof` listing does, and when `lsof` is not installed
+/// or not on the daemon's PATH, open files are not checked: an empty listing, so only the command-line check
+/// protects paths, logged once. `None` when the listing cannot say: `lsof` cannot start, runs past
+/// `LSOF_WAIT`, exits with a status other than 0 or 1, or its listing does not name this process
+/// (on Linux, `/proc` cannot be listed or does not name this process). lsof can exit 1 after a good
+/// listing, and every process has a cwd to list, so a listing is good only when it names this
+/// process's own pid. A caller never shares a scan that could have started before it registered: it
+/// joins the next batch instead, or gets `None` if the active scan fails.
 fn open_paths() -> Option<Arc<[PathBuf]>> {
     #[derive(Default)]
     struct Pending {
@@ -1467,7 +1472,10 @@ fn open_paths() -> Option<Arc<[PathBuf]>> {
         }
     };
     let run = || -> Option<Arc<[PathBuf]>> {
-        let result = scan_open_paths().map(Arc::from);
+        #[cfg(target_os = "linux")]
+        let result = scan_open_paths_linux().map(Arc::from);
+        #[cfg(not(target_os = "linux"))]
+        let result = scan_open_paths_lsof().map(Arc::from);
         let mut state = IN_FLIGHT.lock().unwrap_or_else(PoisonError::into_inner);
         // Close this batch to new arrivals before any of its callers can start the scan.
         let pending = state.pending.take();
@@ -1489,7 +1497,154 @@ fn open_paths() -> Option<Arc<[PathBuf]>> {
     }
 }
 
-fn scan_open_paths() -> Option<Vec<PathBuf>> {
+/// Every path a process on this machine holds open or mapped, read from `/proc`: its working and
+/// root directories and its executed program, its open descriptors (regular files, directories and
+/// bound unix sockets named in `/proc/net/unix`), and the files its `maps` name (program, libraries
+/// and other mapped files). Paths the kernel reports for a deleted file keep the ` (deleted)`
+/// suffix the kernel prints, which still lies under the folder that held the file. `None` when
+/// `/proc` cannot be listed, does not name this process, or one of its entries cannot be read for a
+/// reason other than another process's permissions or exit (which lsof cannot read either), so a
+/// short listing never reads as idle. The paths come back sorted.
+#[cfg(target_os = "linux")]
+fn scan_open_paths_linux() -> Option<Vec<PathBuf>> {
+    use std::io::ErrorKind;
+
+    // Another process that exited during the walk, or that this user may not inspect (lsof skips it
+    // too), is skipped; any other error leaves the listing incomplete.
+    fn skippable(error: &std::io::Error) -> bool {
+        matches!(error.kind(), ErrorKind::PermissionDenied | ErrorKind::NotFound)
+    }
+
+    let dir = std::fs::read_dir(PROC).ok()?;
+    let me = std::process::id();
+    let sockets = unix_socket_paths()?;
+    let mut paths = BTreeSet::new();
+    let mut saw_self = false;
+    for entry in dir {
+        let entry = entry.ok()?;
+        let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<u32>().ok()) else {
+            continue;
+        };
+        let (is_self, may_skip) = (pid == me, pid != me);
+        saw_self |= is_self;
+        let base = format!("{PROC}/{pid}");
+        for leaf in ["cwd", "root", "exe"] {
+            match std::fs::read_link(format!("{base}/{leaf}")) {
+                Ok(target) => {
+                    paths.insert(target);
+                }
+                Err(error) if may_skip && skippable(&error) => {}
+                Err(_) => return None,
+            }
+        }
+        match std::fs::read_dir(format!("{base}/fd")) {
+            Ok(fds) => {
+                for fd in fds {
+                    let fd = match fd {
+                        Ok(fd) => fd,
+                        Err(error) if may_skip && skippable(&error) => break,
+                        Err(_) => return None,
+                    };
+                    let target = match std::fs::read_link(fd.path()) {
+                        Ok(target) => target,
+                        Err(error) if may_skip && skippable(&error) => continue,
+                        Err(_) => return None,
+                    };
+                    let bytes = target.as_os_str().as_encoded_bytes().to_vec();
+                    if bytes.first() == Some(&b'/') {
+                        paths.insert(target);
+                    } else if let Some(inode) = socket_inode(&bytes)
+                        && let Some(path) = sockets.get(&inode)
+                    {
+                        paths.insert(path.clone());
+                    }
+                }
+            }
+            Err(error) if may_skip && skippable(&error) => {}
+            Err(_) => return None,
+        }
+        match std::fs::read(format!("{base}/maps")) {
+            Ok(maps) => {
+                for line in maps.split(|byte| *byte == b'\n') {
+                    if let Some(path) = maps_path(line) {
+                        paths.insert(path);
+                    }
+                }
+            }
+            Err(error) if may_skip && skippable(&error) => {}
+            Err(_) => return None,
+        }
+    }
+    if !saw_self {
+        return None;
+    }
+    let mut out: Vec<PathBuf> = paths.into_iter().collect();
+    out.sort_unstable();
+    Some(out)
+}
+
+/// The bind path of every bound unix socket in `/proc/net/unix`, by its inode. `None` when the
+/// table cannot be read (`Some` empty on a kernel without unix sockets).
+#[cfg(target_os = "linux")]
+fn unix_socket_paths() -> Option<std::collections::HashMap<u64, PathBuf>> {
+    use std::os::unix::ffi::OsStringExt;
+
+    let mut sockets = std::collections::HashMap::new();
+    let text = match std::fs::read(format!("{PROC}/net/unix")) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(sockets),
+        Err(_) => return None,
+    };
+    for line in text.split(|byte| *byte == b'\n').skip(1) {
+        // Num RefCount Protocol Flags Type St Inode Path: the inode is the seventh field.
+        let mut fields = line.split(|byte| *byte == b' ').filter(|field| !field.is_empty());
+        let Some(inode) = fields.nth(6) else {
+            continue;
+        };
+        let Some(path) = fields.next() else {
+            continue;
+        };
+        if path.first() != Some(&b'/') {
+            continue;
+        }
+        let Some(inode) = std::str::from_utf8(inode).ok().and_then(|text| text.parse::<u64>().ok()) else {
+            continue;
+        };
+        let path = PathBuf::from(std::ffi::OsString::from_vec(path.to_vec()));
+        sockets.insert(inode, path.canonicalize().unwrap_or(path));
+    }
+    Some(sockets)
+}
+
+/// The inode of a `socket:[<inode>]` descriptor link, when the link names a socket.
+#[cfg(target_os = "linux")]
+fn socket_inode(link: &[u8]) -> Option<u64> {
+    let rest = link.strip_prefix(b"socket:[")?.strip_suffix(b"]")?;
+    std::str::from_utf8(rest).ok()?.parse::<u64>().ok()
+}
+
+/// The pathname of one `/proc/<pid>/maps` line: the sixth field, when it names a file.
+#[cfg(target_os = "linux")]
+fn maps_path(line: &[u8]) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+
+    let mut rest = line;
+    for _ in 0..5 {
+        let start = rest.iter().position(|byte| !byte.is_ascii_whitespace())?;
+        rest = &rest[start..];
+        let end = rest.iter().position(|byte| byte.is_ascii_whitespace()).unwrap_or(rest.len());
+        rest = &rest[end..];
+    }
+    let start = rest.iter().position(|byte| !byte.is_ascii_whitespace())?;
+    let path = &rest[start..];
+    if path.first() != Some(&b'/') {
+        return None;
+    }
+    Some(PathBuf::from(std::ffi::OsString::from_vec(path.to_vec())))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn scan_open_paths_lsof() -> Option<Vec<PathBuf>> {
     use std::io::ErrorKind;
     use std::os::unix::ffi::OsStringExt;
     use std::os::unix::process::CommandExt;
@@ -1605,6 +1760,7 @@ fn scan_open_paths() -> Option<Vec<PathBuf>> {
 }
 
 /// Drain the pipe and observe the leader's exit within one deadline, without reaping it.
+#[cfg(not(target_os = "linux"))]
 fn read_lsof(
     mut stdout: std::process::ChildStdout,
     pid: libc::pid_t,
@@ -1670,6 +1826,7 @@ fn read_lsof(
 }
 
 /// Whether lsof exited with a usable status. Leave its status and pid for cleanup to reap.
+#[cfg(not(target_os = "linux"))]
 fn lsof_exited(pid: libc::pid_t) -> std::io::Result<bool> {
     use std::io::{Error, ErrorKind};
 
@@ -1705,17 +1862,17 @@ fn lsof_exited(pid: libc::pid_t) -> std::io::Result<bool> {
     }
 }
 
-/// A per-sweep snapshot of the `ps` lines naming the sweep's lane dirs and the full `lsof` open-path
-/// listing, so retiring each due lane checks busyness without spawning `ps` or `lsof` again.
+/// A per-sweep snapshot of the command lines naming the sweep's lane dirs and the full `lsof` open-path
+/// listing, so retiring each due lane checks busyness without listing processes or running `lsof` again.
 pub(crate) struct InUseSnapshot {
-    ps_lines: Vec<String>,
+    command_lines: Vec<String>,
     open: Arc<[PathBuf]>,
 }
 
 pub(crate) fn capture_in_use(lane_dirs: &[PathBuf]) -> Option<Arc<InUseSnapshot>> {
     if lane_dirs.is_empty() {
         return Some(Arc::new(InUseSnapshot {
-            ps_lines: Vec::new(),
+            command_lines: Vec::new(),
             open: Arc::default(),
         }));
     }
@@ -1723,21 +1880,20 @@ pub(crate) fn capture_in_use(lane_dirs: &[PathBuf]) -> Option<Arc<InUseSnapshot>
         .iter()
         .map(|p| p.to_string_lossy().into_owned())
         .collect();
-    let mut ps_lines = Vec::new();
-    ps_any_line(|line| {
+    let mut found = Vec::new();
+    for line in command_lines()?.iter() {
         if needles.iter().any(|n| line.contains(n.as_str())) {
-            ps_lines.push(line.to_owned());
+            found.push(line.clone());
         }
-        false
-    })?;
+    }
     let open = open_paths()?;
-    Some(Arc::new(InUseSnapshot { ps_lines, open }))
+    Some(Arc::new(InUseSnapshot { command_lines: found, open }))
 }
 
 impl InUseSnapshot {
     pub(crate) fn busy(&self, paths: &[PathBuf]) -> BTreeSet<PathBuf> {
         let mut busy = BTreeSet::new();
-        for line in &self.ps_lines {
+        for line in &self.command_lines {
             for path in paths {
                 if line.contains(&*path.to_string_lossy()) {
                     busy.insert(path.clone());
@@ -1765,7 +1921,7 @@ fn busy_with(
 }
 
 /// The paths in `paths` that a live process names on its command line ([`busy_paths`]) or has a file
-/// open under, per `lsof` ([`open_paths`]; with no `lsof` installed only `ps` counts). `None` when `ps` or
+/// open under, per `lsof` ([`open_paths`]; with no `lsof` installed only command lines count). `None` when the process listing or
 /// `lsof` cannot say otherwise.
 fn in_use(paths: &[PathBuf]) -> Option<BTreeSet<PathBuf>> {
     if paths.is_empty() {
@@ -1785,23 +1941,21 @@ fn in_use(paths: &[PathBuf]) -> Option<BTreeSet<PathBuf>> {
     Some(busy)
 }
 
-/// The paths in `paths` that a live process's command line names ([`ps_any_line`]), so cargo output
-/// or a worktree a process runs in is kept. `None` when `ps` fails; no `ps` runs for no paths.
+/// The paths in `paths` that a live process's command line names ([`command_lines`]), so cargo output
+/// or a worktree a process runs in is kept. `None` when the listing fails; no listing for no paths.
 fn busy_paths(paths: &[PathBuf]) -> Option<BTreeSet<PathBuf>> {
     if paths.is_empty() {
         return Some(BTreeSet::new());
     }
     let mut busy = BTreeSet::new();
-    ps_any_line(|line| {
-        busy.extend(
-            paths
-                .iter()
-                .filter(|path| line.contains(&*path.to_string_lossy()))
-                .cloned(),
-        );
-        false
-    })
-    .map(|_| busy)
+    for line in command_lines()?.iter() {
+        for path in paths {
+            if line.contains(&*path.to_string_lossy()) {
+                busy.insert(path.clone());
+            }
+        }
+    }
+    Some(busy)
 }
 
 /// Delete, on a thread of its own, every renamed dir in `root`, the lanes root, that no thread is
@@ -1876,7 +2030,7 @@ fn retire_now(
         }
     }
     // A lane dir a live process names or has a file open in stays whole, and so does every dir when
-    // `ps` or `lsof` fails ([`busy_with`]).
+    // the process listing or `lsof` fails ([`busy_with`]).
     if busy_with(snapshot, &[lane_dir.to_path_buf()]).is_none_or(|set| !set.is_empty()) {
         release(lane_dir, token);
         return;

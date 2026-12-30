@@ -854,57 +854,33 @@ pub fn caller_chain() -> String { caller_chain_from(std::process::id(), usize::M
 /// [`caller_chain`] rooted at `start_pid`: same shape, parent chain from `start_pid` to pid 1,
 /// each command cut to `max_command_chars` (0 omits it, leaving `pid:`). Cwd is `start_pid`'s.
 pub fn caller_chain_from(start_pid: u32, max_command_chars: usize) -> String {
-    // One budget for the whole walk and its cwd read: a deep chain of hung probes must not hold
-    // up the caller -- on the signal path that is a stop still draining.
-    let deadline = Instant::now() + PROBE_TIMEOUT;
-    let remaining = || deadline.saturating_duration_since(Instant::now());
     let (mut chain, mut seen, mut current) = (Vec::new(), Vec::new(), start_pid);
     while current > 1 && !seen.contains(&current) {
         seen.push(current);
-        match ps_parent_and_command(current, remaining()) {
+        match parent_and_command(current) {
             Some((ppid, command)) => { chain.push(format!("{}:{}", current, command.chars().take(max_command_chars).collect::<String>())); current = ppid; }
             None => { chain.push(format!("{current}:unknown")); break; }
         }
     }
-    let cwd = process_cwd(start_pid, remaining()).unwrap_or_else(|| "unknown".to_owned());
+    let cwd = i32::try_from(start_pid)
+        .ok()
+        .and_then(frank_proc::process_table::cwd)
+        .map_or_else(|| "unknown".to_owned(), |cwd| cwd.to_string_lossy().into_owned());
     // The lane flags are this process's environment; abroad they would name the daemon's lanes, not the sender's.
     let (depth, socket) = if start_pid == std::process::id() { (env_name_flag("FRANK_LANE_DEPTH"), env_name_flag("FRANK_LANE_DAEMON_SOCKET")) } else { ("unknown", "unknown") };
     format!("pid {start_pid} {} cwd {} depth={depth} socket={socket}", chain.join(" < "), cwd).replace(['\t', '\n'], " ")
 }
 
-/// Runs `command` and returns its stdout, waiting at most `budget`. `None` when the budget is
-/// spent, the thread cannot be created (never a panic: on the signal path that would kill the
-/// drain task), the command fails, or it runs over.
-fn bounded_stdout(mut command: Command, budget: Duration) -> Option<Vec<u8>> {
-    if budget.is_zero() { return None; }
-    let (sender, receiver) = std::sync::mpsc::channel();
-    std::thread::Builder::new()
-        .spawn(move || {
-            let _ = sender.send(command.stderr(Stdio::null()).output());
-        })
-        .ok()?;
-    let output = receiver.recv_timeout(budget).ok()?.ok()?;
-    output.status.success().then_some(output.stdout)
-}
-
-/// The parent pid and command line of `pid`, from `ps`.
-fn ps_parent_and_command(pid: u32, budget: Duration) -> Option<(u32, String)> {
-    let mut command = Command::new("ps");
-    command.args(["-o", "ppid=,command=", "-p", &pid.to_string()]);
-    let stdout = bounded_stdout(command, budget)?;
-    let text = String::from_utf8_lossy(&stdout);
-    let (ppid, command) = text.trim().split_once(char::is_whitespace)?;
-    Some((ppid.parse().ok()?, command.trim().to_owned()))
-}
-
-/// The working directory of `pid`, from `lsof`, or `None` when the lookup fails.
-fn process_cwd(pid: u32, budget: Duration) -> Option<String> {
-    let mut command = Command::new("lsof");
-    command.args(["-a", "-p", &pid.to_string(), "-d", "cwd", "-Fn"]);
-    let stdout = bounded_stdout(command, budget)?;
-    String::from_utf8_lossy(&stdout)
-        .lines()
-        .find_map(|line| line.strip_prefix('n').map(str::to_owned))
+/// The parent pid and command line of `pid`, read from the OS. Another user's process, whose
+/// arguments may not be read, gives its program path.
+fn parent_and_command(pid: u32) -> Option<(u32, String)> {
+    let pid = i32::try_from(pid).ok()?;
+    let ppid = u32::try_from(frank_proc::process_table::parent_pid(pid)?).ok()?;
+    let command = frank_proc::signal_sender::process_argv(pid)
+        .map(|argv| argv.join(" "))
+        .or_else(|| frank_proc::process_table::exe_path(pid))
+        .unwrap_or_else(|| "unknown".to_owned());
+    Some((ppid, command))
 }
 
 /// Whether this process's environment defines `name`, as `yes` or `no`. Names only, never values.

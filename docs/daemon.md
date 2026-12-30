@@ -362,7 +362,7 @@ prune, not in reaction to `doctor.gitStoreMaxGb`. A FAIL row alone reclaims noth
   serve loop asked for (`daemon.heartbeatSecs` 0 means at start only; the root daemon of a split does not
   repeat it). Two bounded passes never run at once. No lane start waits for a pass or makes it skip: it claims a lane dir only
   while it deletes in it (a dir a retire thread or the other pass holds is skipped), and a starting lane's row is stored in `lanes.tsv` before the lane is placed. A repeat also keeps the output of a settled lane
-  held for its child's wake run. A pass over folders that need nothing reads each lane folder's top level and a few fixed paths, and runs `ps` only when the total is over the bound (the minute pass runs `ps` only when it found candidate output).
+  held for its child's wake run. A pass over folders that need nothing reads each lane folder's top level and a few fixed paths, and lists the processes only when the total is over the bound (the minute pass lists them only when it found candidate output).
 
   The bounded pass takes a target only at the fixed places: `<lane>/wt/target`, whether or not the worktree ignores it, a cargo target directly in
   `<lane>` (such as `<lane>/target`), and in `<lane>/tmp` and each `<lane>/scratch*` the folder itself and its `target`;
@@ -378,11 +378,11 @@ prune, not in reaction to `doctor.gitStoreMaxGb`. A FAIL row alone reclaims noth
   `incremental` (`build/<pkg>/out` whole), and each program or library a `<stem>.d` beside it names. Every
   other file stays, `doc`, `tmp`, `package`, the marker files and notes included, and so do a profile dir or
   folder holding a git checkout and, unlike in that tool, any symlink.
-  A target whose removal would free under 64 MiB is skipped. A target is never taken while a `ps` line names it
+  A target whose removal would free under 64 MiB is skipped. A target is never taken while a process's command line names it
   or a running lane uses its lane dir: the lane itself, a lane it was revived from, the dir its cwd is in, or one
   a bash or eval call of its transcript works in. The sweep uses the roster the daemon held when the pass
   began and reads
-  `lanes.tsv` again right before each removal, so a lane revived during the pass keeps its target; a failed `ps` or an unreadable `lanes.tsv` ends the pass. When the
+  `lanes.tsv` again right before each removal, so a lane revived during the pass keeps its target; a failed process listing or an unreadable `lanes.tsv` ends the pass. When the
   total stays over the bound and running lanes hold some of it, one log line says so.
 - `tmp-roots`: `${TMPDIR:-/tmp}` scratch roots — `doctor.tmpMaxGb` (10 GiB); the reclaim or refusal trigger is decided by
   `crates/frank-loadbalance` (`disk.rs`).
@@ -485,12 +485,18 @@ The other ways to carry a lane on read the compressed file too: a resume after a
 transcript's write time, so a compressed transcript is as old to `daemon.restartResumeMaxAgeSecs` and
 `lanes.casualtyKeepSecs` as the plain one was.
 
-The daemon runs one `lsof` listing at a time for lane cleanup (`open_paths` in
-`crates/frank-daemon/src/lane_workspace/retire.rs`). Each listing covers the whole host because an unrelated process can
+The daemon runs one open-path listing at a time for lane cleanup (`open_paths` in
+`crates/frank-daemon/src/lane_workspace/retire.rs`). On Linux one `/proc` walk builds it (descriptors, working and root
+directories, executed program, mapped files and bound unix sockets); elsewhere it is one `lsof` listing. Each listing
+covers the whole host because an unrelated process can
 hold a lane file open. Checks that arrive after a listing starts wait together for a fresh next listing; they do not use
 results from the one already running. A failed or overdue listing leaves open files unknown, even if `lsof` has exited
 but its output is still open at the deadline. The checks waiting on that listing do not retire their folders. A successful
-listing with no holder does not stop an otherwise eligible folder from retiring.
+listing with no holder does not stop an otherwise eligible folder from retiring. The command-line check shares one listing
+of every process's arguments and environment the same way (`command_lines`), read in process with no `ps`
+(`KERN_PROCARGS2` on macOS, `/proc` on Linux): checks that arrive while a listing runs wait together for the next
+one, and a failed listing leaves the command-line check unknown. macOS shows no environment there for an Apple-signed
+system program, and no arguments for another user's process.
 
 The lanes-root retire sweep, which retires the folder of any ended lane not kept by the rules above this way,
 runs at daemon start and then every 60 seconds; setting `daemon.heartbeatSecs` to 0 still disables the timer but not the start's sweep. At start it reads

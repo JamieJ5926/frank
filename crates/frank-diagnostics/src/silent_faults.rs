@@ -1,7 +1,7 @@
 //! The silent-fault checks: a fault that makes a build or a machine fail with no error the operator
 //! reads. `frank doctor` prints one line per check, and `frank status` counts the failing ones from
 //! the same run. Each check is a pure function over the text it is given;
-//! the wrappers below read `wait.log`, ssh, `ps`, the scratch dir and the daemon log, and nothing
+//! the wrappers below read `wait.log`, ssh, the process table, the scratch dir and the daemon log, and nothing
 //! else. Every threshold comes from `doctor.silentFaults` (`frank_coding::settings::silent`).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,7 +22,7 @@ use frank_settings::remote::{Machine, MachinesSettings};
 use frank_settings::silent::{DoctorSettings, SilentFaultSettings};
 use frank_tool_api::dispatch::glob_matches;
 
-use crate::ps_table::{bounded, daemon_pids, process_table, ps};
+use crate::ps_table::{args_table, bounded, daemon_pids, process_table, state_table};
 
 /// KiB in one GiB: `/proc/meminfo` and the `df -k` columns count kilobytes, `GIB` counts bytes.
 fn kib_per_gib() -> u64 {
@@ -668,7 +668,7 @@ fn memory(settings: &Settings, machines: &[Machine], f: &SilentFaultSettings) ->
 
 const DEFUNCT_FIX: &str = "restart the parent named above: it has not reaped its children";
 
-/// `(command by pid, zombie pid -> parent pid)` from one `ps -A -o pid=,ppid=,stat=,comm=` table,
+/// `(command by pid, zombie pid -> parent pid)` from one [`state_table`],
 /// counting only stat-`Z` children of the parents in `daemons`.
 fn zombie_snapshot(table: &str, daemons: &[u32]) -> (BTreeMap<u32, String>, BTreeMap<u32, u32>) {
     let mut comm = BTreeMap::new();
@@ -690,7 +690,7 @@ fn zombie_snapshot(table: &str, daemons: &[u32]) -> (BTreeMap<u32, String>, BTre
     (comm, zombies)
 }
 
-/// The defunct children (stat `Z`) per parent, from `ps -A -o pid=,ppid=,stat=,comm=`, counting only
+/// The defunct children (stat `Z`) per parent, from [`state_table`], counting only
 /// the parents in `daemons`: this agent dir's daemon. The row reports the count and never fails: a
 /// settled job's leader stays a zombie until the daemon's child reaper takes it on its quiet passes
 /// (`crates/frank-daemon/src/child_reaper.rs`), and one read cannot tell that leader from a leak.
@@ -745,16 +745,10 @@ fn defunct(settings: &Settings, agent_dir: &Path) -> SilentFault {
             );
         }
     };
-    let secs = settings.get::<DoctorSettings>().silent_faults.ssh_timeout_secs;
-    let reads = std::thread::scope(|scope| {
-        let table = scope.spawn(|| ps(&["-A", "-o", "pid=,ppid=,stat=,comm="], secs));
-        let processes = scope.spawn(|| process_table(secs));
-        (joined(table), joined(processes))
-    });
-    let (Some(table), Some(processes)) = reads else {
+    let (Some(table), Some(processes)) = (state_table(), process_table()) else {
         return unreadable(
             "defunct",
-            format!("ps failed or timed out after {secs} s"),
+            "the process listing failed".to_owned(),
             "ps -A -o pid=,ppid=,stat=,comm=",
         );
     };
@@ -924,7 +918,7 @@ fn stale_scratch_check(
     }
 }
 
-/// Every argv word of a `ps` table, `/private/tmp/` read as `/tmp/` (both forms name one directory
+/// Every argv word of an arguments table, `/private/tmp/` read as `/tmp/` (both forms name one directory
 /// on macOS). Built once per table, so a check per scratch entry is a set lookup, not a rescan.
 fn argv_tokens(table: &str) -> BTreeSet<String> {
     table
@@ -970,7 +964,7 @@ fn newest_and_git(path: &Path, own: SystemTime, deadline: Instant, fresh_after: 
     (newest, git, false)
 }
 
-/// The entries of `dir`, each with its age and whether a command line in `table` (`ps -A -o args=`)
+/// The entries of `dir`, each with its age and whether a command line in `table` ([`args_table`])
 /// names its path. A glob-matched directory takes its age from `newest_and_git`; any other entry from
 /// its own mtime. An entry that vanished mid-scan is skipped; only a `dir` that cannot be read fails.
 fn scratch_entries(dir: &Path, table: &str, glob: &str, deadline: Instant, fresh_after: SystemTime) -> io::Result<Vec<Scratch>> {
@@ -1036,10 +1030,10 @@ fn stale_scratch(f: &SilentFaultSettings, settings: &Settings, agent_dir: &Path)
             fix: scratch_fix(&f.reclaim_script, &f.scratch_dir, &f.scratch_glob, f.stale_minutes),
         };
     }
-    let Some(table) = ps(&["-A", "-o", "args="], f.ssh_timeout_secs) else {
+    let Some(table) = args_table() else {
         return unreadable(
             "scratch",
-            format!("ps failed or timed out after {} s", f.ssh_timeout_secs),
+            "the process listing failed".to_owned(),
             &scratch_fix(&f.reclaim_script, &f.scratch_dir, &f.scratch_glob, f.stale_minutes),
         );
     };

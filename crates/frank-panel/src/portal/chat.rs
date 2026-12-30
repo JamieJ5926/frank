@@ -58,11 +58,15 @@ const YOU: &str = "you";
 const FRANK: &str = "frank";
 const ASKED_FILE: &str = "asked.json";
 const LOOK_AGAIN_SECS: u64 = 1;
+const LOOK_AGAIN_MAX_SECS: u64 = 30;
 const STEP_MS: u64 = 200;
 const TAB_FAILS_WITHIN_SECS: u64 = 2;
 /// How long a reader waits before it looks again at whether anyone still needs it, and before it
 /// joins a chat again after losing it.
 const LOOK_AGAIN: Duration = Duration::from_secs(LOOK_AGAIN_SECS);
+/// The longest wait between two attaches that keep failing. A chat whose model is switched off
+/// fails every attach, and each one re-reads the transcript; the wait doubles up to this.
+const LOOK_AGAIN_MAX: Duration = Duration::from_secs(LOOK_AGAIN_MAX_SECS);
 /// The time between two updates of a reply that is being written.
 const STEP: Duration = Duration::from_millis(STEP_MS);
 /// How long the terminal program gets to say it failed before the page is told it started.
@@ -512,13 +516,16 @@ fn let_go(portal: &Portal, session: &str) -> bool {
 /// A reader's thread: joins the chat, and joins it again whenever the connection or what it has
 /// read is no longer good.
 fn read_along(portal: &Portal, session: &str) {
+    let mut retry = LOOK_AGAIN;
     while !let_go(portal, session) {
         // Taken before the snapshot, so the snapshot can say what became of each of them.
         let owed = waiting(session);
         let Ok((snapshot, mut chat)) = portal.daemon.attach(session, None) else {
-            std::thread::sleep(LOOK_AGAIN);
+            std::thread::sleep(retry);
+            retry = (retry * 2).min(LOOK_AGAIN_MAX);
             continue;
         };
+        retry = LOOK_AGAIN;
         if let Some(talk) = lock(&TALKS).get_mut(session) {
             talk.read(&snapshot);
         }

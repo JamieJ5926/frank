@@ -126,6 +126,24 @@ use crate::orch::{CANCELLED_BY_PARENT, LaneLimits, LaneOutcome, Orch, Reserve, W
 use crate::schedule::Schedules;
 use remote::{PlacedLaunch, Placement, Plan, spawn_key};
 
+/// Runs `work` on a thread of its own and gives back its value, or `None` when the thread could
+/// not start or did not finish. The lanes poll's disk and process reads use this instead of the
+/// blocking pool, as the sessions build reads do: lanes that start or end in a burst fill the pool,
+/// and the poll must still answer.
+pub(crate) async fn on_own_thread<T: Send + 'static>(
+    name: &str,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (filled, answer) = tokio::sync::oneshot::channel();
+    let spawned = std::thread::Builder::new().name(name.to_owned()).spawn(move || {
+        let _ = filled.send(work());
+    });
+    match spawned {
+        Ok(_) => answer.await.ok(),
+        Err(_) => None,
+    }
+}
+
 /// The `task.width` cap a revived lane runs under: the spawn's own cap when it names one.
 fn revive_width_cap(explicit: Option<WidthCap>, prior: Option<&WidthCap>) -> Option<WidthCap> {
     explicit.or_else(|| prior.cloned())

@@ -1142,6 +1142,34 @@ pub fn remove_owner_token(scope: &str, lane: &str) {
     }
 }
 
+/// Every process's command line followed by its environment, space separated, the text
+/// `ps -axww -E -o command=` prints, read from the OS with no child process. A process whose
+/// arguments may not be read (another user's, a zombie, a kernel thread) has no line, and a
+/// process whose environment is hidden (macOS: an Apple-signed system program) has arguments only.
+/// `None` when the listing fails or does not show this process, so a short listing never reads as
+/// idle.
+#[cfg(unix)]
+pub fn command_lines() -> Option<Vec<String>> {
+    let me = std::process::id() as i32;
+    let mut saw_self = false;
+    let lines: Vec<String> = crate::process_table::pids()
+        .into_iter()
+        .filter_map(|pid| {
+            let mut line = crate::signal_sender::process_argv(pid)?.join(" ");
+            environ_any(pid, |entry| {
+                if !entry.is_empty() {
+                    line.push(' ');
+                    line.push_str(&String::from_utf8_lossy(entry));
+                }
+                false
+            });
+            saw_self |= pid == me;
+            Some(line)
+        })
+        .collect();
+    saw_self.then_some(lines)
+}
+
 /// Whether `hit` accepts any NUL-terminated string of the process's environment.
 #[cfg(target_os = "linux")]
 fn environ_any(pid: i32, hit: impl FnMut(&[u8]) -> bool) -> bool {

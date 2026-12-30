@@ -702,7 +702,7 @@ impl LaneRuntime {
             }
         }
         // One in-use scan covers every due non-kept lane dir in this sweep; a failed scan
-        // (None) keeps all of them. A sweep with no due lanes runs no ps or lsof scan.
+        // (None) keeps all of them. A sweep with no due lanes lists no processes or open paths.
         let snapshot = if due_lanes.is_empty() {
             None
         } else {

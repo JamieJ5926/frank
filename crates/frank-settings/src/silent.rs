@@ -160,7 +160,7 @@ pub const ROWS: &[SettingMeta] = &[
         category: Category::Build,
         ty: SettingTy::Int,
         default: "5",
-        doc: "Whole seconds bounding each ssh call the `ssh`, `peer-disk` and `memory` rows of `frank doctor` make to a `[machines.<name>]` machine: the connect, the keepalive and the whole call. It also bounds each `ps` read the silent-fault rows make. Global layer only.",
+        doc: "Whole seconds bounding each ssh call the `ssh`, `peer-disk` and `memory` rows of `frank doctor` make to a `[machines.<name>]` machine: the connect, the keepalive and the whole call. Global layer only.",
         project_settable: false,
         apply: Apply::NewProcess,
         scope: Scope::Machine,

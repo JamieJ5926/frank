@@ -1,5 +1,5 @@
 //! `frank doctor`, one screen of health checks. Each check reuses a read an owner already makes.
-//! Those reads are the build stamp, `update::resolve`, the daemon probe and lock holder, `ps`, the
+//! Those reads are the build stamp, `update::resolve`, the daemon probe and lock holder, the process table, the
 //! lanes op, the gate disk read, `tools/scratch.sh status`, and the accounts load. The store size
 //! rows walk the stores and keep their samples in `data/store-sizes.tsv`.
 
@@ -123,7 +123,7 @@ pub async fn run<U: UpdateTarget, F: ReplyFailure>(trust_override: Option<bool>,
     if !json {
         println!("{}", awake::status_line(&paths).await);
     }
-    let table = process_table(settings.get::<DoctorSettings>().silent_faults.ssh_timeout_secs);
+    let table = process_table();
     let capacity = settings.get::<CapacitySettings>();
     let mut checks = vec![
         build_check(&update, settings.get::<UpdateSettings>(), probe.as_ref()),
@@ -689,7 +689,7 @@ fn duplicates_check(kept: Option<u32>, dir: &Path, table: Option<&str>) -> Check
     let Some(table) = table else {
         return Check::fail(
             "duplicates",
-            "ps did not run",
+            "the process listing failed",
             "ps -A -o pid=,ppid=,etime=,args=",
         );
     };
@@ -1293,7 +1293,7 @@ fn tunnels_check(table: Option<&str>) -> Check {
     let Some(table) = table else {
         return Check::fail(
             "tunnels",
-            "ps did not run",
+            "the process listing failed",
             "ps -A -o pid=,ppid=,etime=,args=",
         );
     };
