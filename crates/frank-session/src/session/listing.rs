@@ -92,6 +92,9 @@ struct RunMarks {
 const CACHE_FILE: &str = "listing-cache.json";
 /// The format tag; another tag is rebuilt from the session files.
 const CACHE_FORMAT: &str = "listing-cache-v6";
+/// How far a stored file may grow past its cached size before the cache is rewritten. A smaller
+/// lag is read again from the stored offset on the next start, so no row changes.
+const CACHE_WRITE_LAG_BYTES: u64 = 1 << 20;
 
 #[derive(Serialize, Deserialize)]
 struct CacheFile {
@@ -231,7 +234,6 @@ impl SessionListing {
                 fresh.insert(name, entry.clone());
                 continue;
             }
-            changed = true;
             let (listing, resume) =
                 match held.and_then(|entry| read_grown(entry, &path, inode, size, modified)) {
                     Some((listing, resume)) => (Some(listing), Some(resume)),
@@ -250,6 +252,14 @@ impl SessionListing {
                         meta.len() == size && meta.modified().ok() == Some(modified)
                     }))
             {
+                // Rewrite the cache only when a reader would see a row it does not hold: a new
+                // file, a file that started or stopped parsing, or growth past the lag.
+                if held.is_none_or(|entry| match (&entry.listing, &listing) {
+                    (Some(_), Some(_)) => size.abs_diff(entry.size) >= CACHE_WRITE_LAG_BYTES,
+                    _ => true,
+                }) {
+                    changed = true;
+                }
                 fresh.insert(
                     name,
                     CacheEntry {
