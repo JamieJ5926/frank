@@ -185,8 +185,11 @@ pub fn run(repo: &Path, settings: &Settings, started: std::time::Instant) -> Res
             Ok((final_trunk, final_head, final_tree))
         })?;
         let next = timed_step(&mut step_rows, "profiles-reload", || Profile::load_from_trunk(repo, settings).map_err(failed))?;
-        // Skip only if trunk sha, merged tree and profiles are unchanged; any trunk move re-runs, as checks read the range itself (`FRANK_GATE_BASE`: trailers, docs drift).
-        let recheck = final_trunk != base || final_tree != checked_tree || !crate::land::same_profiles(&profiles, &next);
+        // Checks read the range itself (`FRANK_GATE_BASE`: trailers, docs drift), so a trunk move re-runs them, except a move to a
+        // commit the judged head already contains (the lander's stacked group, whose lower group just landed): the first pass
+        // judged a range that holds the whole new one. Skip then only if merged tree and profiles are unchanged too.
+        let contained = settings.git.ok(first.path(), &["merge-base", "--is-ancestor", &final_trunk, &initial_head]).map_err(failed)?;
+        let recheck = (final_trunk != base && !contained) || final_tree != checked_tree || !crate::land::same_profiles(&profiles, &next);
         if recheck {
             // First-pass rows sit under the judged head, not this one; diff vs `final_trunk`, not `base`, or a trunk `metrics/` move blames a head that changed no metrics path.
             // The measured file holds the phases timed so far (merge-again among them); it is written before the check reads it.
