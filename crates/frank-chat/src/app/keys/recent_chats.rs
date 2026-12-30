@@ -65,8 +65,8 @@ impl Ui<'_> {
                 PickRow {
                     item: SelectItem {
                         value: session.id.clone(),
-                        label: format!("{} {title}", index + 1),
-                        description: Some(format!("{mark}{state} {age}")),
+                        label: format!("{age} {mark}{state} {} {title}", index + 1),
+                        description: None,
                         hint: None,
                         directory: false,
                     },

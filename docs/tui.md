@@ -101,7 +101,7 @@ One press still closes an open popup, list or lane view, denies a waiting approv
 |---|---|---|
 | `alt+q` | `app.chat.recentChats` | opens a small popup of this project's recent chats, over the chat |
 
-The popup lists up to nine chats, newest first, from the same list as `/resume`. Each row shows a number, the title, what the chat is doing (`idle`, `running`, `queued` and so on) and the age of its last message. The open chat's row says `current`; a new chat with no message yet is not listed, and neither is an open chat older than the nine listed. The highlight starts on the newest other chat, so `alt+q` then Enter goes back to the chat you used before.
+The popup lists up to nine chats, newest first, from the same list as `/resume`. Each row shows the age of its last message, what the chat is doing (`idle`, `running`, `queued` and so on) and then a number and the title. The open chat's row says `current` before its state; a new chat with no message yet is not listed, and neither is an open chat older than the nine listed. The highlight starts on the newest other chat, so `alt+q` then Enter goes back to the chat you used before.
 
 - `1` to `9` jump to the chat with that number at once, so these digits are never filter text.
 - Up and Down move the highlight, and Enter jumps to the highlighted chat. On the open chat's own row it only says `already on this session`.
