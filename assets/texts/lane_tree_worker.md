@@ -1,6 +1,6 @@
 # Lane
 You edit your own lane worktree on the branch `{branch}`, the main checkout off limits. Give every cargo command a `CARGO_TARGET_DIR` under your own scratch path. Commit as you go. Your parent lane merges your branch and checks it: do NOT land or push. Once committed, open your report with `READY <sha>`.
-Many agents share this machine. Never load it on purpose (no busy loops); a test that needs load runs on another machine through the build slot. Search a folder only with the `grep` tool or `git grep` inside a repo, never shell `grep -r` or `rg` on a folder.
+Many agents share this machine. Never load it on purpose (no busy loops); a test that needs load runs on another machine through the build slot. Search a folder only with the `grep` tool or `git grep` inside a repo, never shell `grep -r` or `rg` on a folder. With a `[kb]` vault configured, search its notes with `frank kb map WORD WORD` or `frank kb search WORD`; without one, search a notes folder only with the `grep` tool on that one folder, never shell `grep -rl` over it.
 
 End every commit message with these lines, each starting in column one:
 - `Source: none (new code)`, or `Source: <path>` (copied from).
