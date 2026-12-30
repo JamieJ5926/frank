@@ -6,7 +6,7 @@ use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use super::brief_lines::{ask_of_brief, issue_of_brief};
+use super::brief_lines::{ask_of_brief, issue_of_brief, issue_on_ask_line};
 use super::chat_asks::ChatAsk;
 use super::lane_run::brief_of_transcript;
 use super::redact::is_marked;
@@ -256,6 +256,11 @@ pub fn word_lanes(conn: &Connection, chats: &[ChatAsk], since_ms: i64) -> anyhow
         let Some(line) = text.lines().find_map(|line| line.strip_prefix("ask: ")) else {
             continue;
         };
+        // An `ask: ` line naming an issue (#N) outside quoted words quotes that issue, not a chat ask; its
+        // words belong to the issue. A `#N` only inside the quote is part of the quoted words.
+        if issue_on_ask_line(&outside_quotes(line)).is_some() {
+            continue;
+        }
         for span in quoted_spans(line).into_iter().filter(|span| span.chars().count() >= WORD_LINK_MIN) {
             let held = chats.iter().filter(|chat| chat.text.contains(span)).collect();
             quotes.push((file.clone(), started_ms, false, held));
@@ -351,6 +356,31 @@ pub fn word_lanes(conn: &Connection, chats: &[ChatAsk], since_ms: i64) -> anyhow
         }
     }
     Ok(runs_of(found).collect())
+}
+
+/// `line` with its quoted spans (straight double quotes, curly double quotes or backticks, as `quoted_spans` reads
+/// them) left out; a quote that is never closed ends the scan.
+fn outside_quotes(line: &str) -> String {
+    let mut text = String::with_capacity(line.len());
+    let mut rest = line;
+    loop {
+        let Some(at) = rest.find(['"', '“', '`']) else {
+            text.push_str(rest);
+            break;
+        };
+        let Some(open) = rest[at..].chars().next() else {
+            break;
+        };
+        text.push_str(&rest[..at]);
+        text.push(' ');
+        let close = if open == '“' { '”' } else { open };
+        let body = &rest[at + open.len_utf8()..];
+        let Some(end) = body.find(close) else {
+            break;
+        };
+        rest = &body[end + close.len_utf8()..];
+    }
+    text
 }
 
 /// The spans of `line` quoted with straight double quotes, curly double quotes or backticks, in order, each without its

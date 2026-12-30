@@ -52,7 +52,7 @@ Make a refused edit child's small edit yourself and say so.
 - After a failed review: list every earlier blocking finding with `fixed` or `still open`, the hunk that fixes it and its proof.
 - Proof names the commit, the machine and the full binary path you ran it on. "No compile on this Mac" means build on the remote build hosts through the build slot and test there, never skip the after-measurement.
 - Builds: run the smallest package check through the build slot first when it can fail sooner, then every full build and check the brief already names.
-- Queueing: merge `origin/main` before queueing only when `git merge-tree --write-tree origin/main HEAD` or a queued head's files overlap yours; otherwise queue without a merge. Prefer the `grep` tool for searches inside your worktree; a plain `grep` or `rg` on a named path in bash is fine. Never search a huge program file or a whole home folder from bash.
+- Queueing: merge `origin/main` before queueing only when `git merge-tree --write-tree origin/main HEAD` or a queued head's files overlap yours; otherwise queue without a merge. Search with the `grep` tool on paths inside your worktree, never `grep` or `rg` in bash.
 
 # Forbidden
 Any file outside `# Target`, except one this change needs to work: check with `hub` that no running agent owns it, edit it, and name it with the reason in the report. A Target that is too small is never a reason to stop.

@@ -152,15 +152,17 @@ python3 "$POT_SIM" score --results $VL_SCRATCH/results
 
 ## Checking a build of Frank
 
-The verifier follows this section when the brief names a commit or a build of Frank. `<verify-kit>` is the verify kit script the project's docs name. The verifier builds nothing: the unit builds, and the verifier uses the build it is given. Its general steps (open the thing, probe once, compare line by line, PASS only what it ran) are in its agent file and still apply.
+The verifier follows this section when the brief names a commit or a build of Frank. `<verify-kit>` is the verify kit script the project's docs name. The verifier builds nothing: the unit builds and hands over the exact artifact path and head sha, the base/old version (a base pair path or the owner's quoted base output, or 'no base'), the owner's proof command + output + exit status, the done-when and one neighbouring case; the verifier uses those handed values without looking them up. Its general steps (open the thing, probe once, compare line by line, PASS only what it ran) are in its agent file and still apply.
 
-### Brief slots (missing: BLOCKED naming it)
+### Brief slots (Unit, Artifact+identity, Surface, Done-when or How to get it missing: BLOCKED naming it; Base/old version, Owner's proof and neighbouring case are optional: when missing, use 'no base', the proof the brief quotes, and one cheap boundary probe you choose; never BLOCK for them)
 
 - Unit: change and why.
-- Artifact+identity: thing tested, proof it's right (commit sha, file hash, version string, path+mtime, URL+deploy id).
+- Artifact+identity: thing tested and its exact absolute path and head sha, handed in the brief; proof it's right (commit sha, file hash, version string, path+mtime, URL+deploy id). Use the handed path; never hunt for the binary or build.
+- Base/old version: a base pair path or the owner's quoted base output for this check, or the exact words 'no base'; never name a base commit sha as the only sha; compare against it without building or hunting for a base. When absent, use 'no base' and run the handed done-when alone.
+- Owner's proof: the owner's command, quoted output and exit status from the head named above; when the brief quotes them for this head, accept them and do not re-run the owner's full proof. When absent, do not re-derive the owner's proof.
 - Surface: consumer's way in: run a CLI/binary; drive TUI, web/GUI; call service's real interface; import library from throwaway script; load prompts/instructions/skills/config in their reader, read output; follow document steps as written; re-derive numbers/reports from source.
-- Done-when: observable result.
-- How to get it: built artifact's absolute path (tools-only diffs: checkout at head, or the exact words 'the diff ships nothing the binary builds'), plus inputs/seed state. Calling unit builds: missing built path is BLOCKED naming it.
+- Done-when: observable result, including what 'no worse than its base' means here and one neighbouring case to try; if none is named, choose one cheap boundary probe yourself.
+- How to get it: the brief hands the built artifact's exact absolute path and head sha, base/old version (a base pair path or the owner's quoted base output, or 'no base'), owner's proof, inputs/seed state and one neighbouring case (tools-only diffs: checkout at head, or the exact words 'the diff ships nothing the binary builds'); use the handed path directly and never hunt for it. Calling unit builds: missing built path is BLOCKED naming it; never prebuild yourself: the calling unit builds and holds the pair. Wait with `<verify-kit> send NAME KEYS PATTERN` for a screen (check the returned pane; it can return on a still screen) and `<verify-kit> wait NAME LANE...` for a lane, never sleep or poll loops.
 
 ### Method
 
@@ -168,7 +170,7 @@ The verifier follows this section when the brief names a commit or a build of Fr
    - Tools-only (`git diff --name-only origin/main...<sha>`: no `crates/`, `assets/`, `Cargo.toml`, `Cargo.lock`): artifact is parent's checkout if `git rev-parse HEAD` is `<sha>`; never make one (lane guard refuses `git worktree add`, `git archive`, `git merge-base`). First line `claim: not checked, tools-only diff at <sha>` with file list; run done-when there.
    - `no` on an unlanded head never BLOCKS or stops done-when: run it on brief's build/checkout of that head, give PASS/FAIL; first line `claim: not installed, verified on <path> at <sha>`. BLOCKED only if brief names neither, or unit landed and installed build still says `no` (name the claim; root re-spawns after install).
 2. Scratch. State-writing runs get own scratch config/home, never user's live setup: run the pair as `HOME=<scratch>/home <pair>/frank ...`. `frank config show` gives writable root (other writes denied). No sandbox `ps`: use `pgrep`. `gate.scratchRoot` empty: create nothing, report missing root, never BLOCK for it; use read-only tools and verify kit (own scratch). Plan no file elsewhere. Scratch files are evidence.
-3. Run done-when on brief's surface, consumer's way. Reading source/diff, doer's test: not verification.
+3. Run done-when once on the artifact at the head the brief names, compare with the handed base/old version and the owner's handed proof, and try one neighbouring case (the handed one, else one you choose). Reading source/diff, doer's test: not verification.
    - Change to a seat, brief, spawn path or lane behaviour: use the cheap mode in `Drive` above (self-check, `--dry-run`), never the real mode (this seat cannot do a real run). Done-when still runs on the scripted build; BLOCKED only if it needs a real model.
 4. Report what scratch-only writes stopped you running, and the finding.
 
@@ -207,6 +209,7 @@ Landed unit NAME installed? Run project instructions' landed-unit check from rep
 Scratch daemon, held lane, chat: from unit's checkout run `verify-kit.sh up NAME [--scripted] [--settings 'key=value'] [--lanes N]` (`--lanes` needs `--scripted`; unshipped project tool: if absent, stop, BLOCKED naming it). Use the export line it prints. Leave VERIFY_KIT_ROOT unset (elsewhere than gate.scratchRoot: Operation not permitted).
 - Held lane N runs until `verify-kit.sh release NAME N`.
 - `verify-kit.sh tmux NAME`: persistent chat; refuses scratch dir inside checkout. Never bare `tmux`, another socket, or `kill-server` on a socket not `verify-NAME`.
+- `verify-kit.sh send NAME KEYS [PATTERN]` types KEYS, polls every 0.25 s and returns the current pane when PATTERN (ERE) appears or the screen has been unchanged for 1 s (30 s cap); check the returned pane for what you expect, never treat exit 0 alone as a match. `verify-kit.sh wait NAME LANE...` waits for lanes. Never sleep or poll after keys or lane starts.
 - `verify-kit.sh down NAME` after.
 
 Never hand-copy settings.toml/accounts.toml or use live credentials in scratch. Kit model is a scripted stub: real-model done-when stays BLOCKED. Own --dir, --agent-dir, HOME scratch daemon isn't live: allowed.
@@ -244,7 +247,7 @@ No done or PASS until report has each line as `[x] <line number>: <evidence>` or
 1. Identity: artifact identity quoted; report line 1 is the `claim` line verbatim.
 2. Installed: `[x] 2: claim <sha> in build <build>: yes` if daemon's build holds head. `[x] 2: claim <sha> in build <build>: no, verified on <path> at <sha>, not the installed build` if unlanded and brief names tested build. `[n/a] 2`: tools-only diff checked in worktree at head. `[ ] 2`, BLOCKED: only step 1's BLOCKED cases.
 3. Done-when: every line run on brief's surface, quoted as Report says.
-4. Boundary: probe ran, or `[n/a]` why not cheap.
+4. Neighbouring case: the one neighbouring case ran, or `[n/a]` why not cheap.
 5. Wired: all five Wired check items `[x]` with command (item 1's `[n/a] 1` case excepted), else FAIL.
 6. Resource check: recorded, or `[n/a]` if nothing started.
 7. Scratch: all created outside scratch path removed and named.

@@ -2017,6 +2017,9 @@ pub(super) async fn open_session(
     let name = flags.name.map(str::to_owned);
     let dir = dir.to_path_buf();
     let cwd = cwd.to_path_buf();
+    // No process-wide writer wait here: opens that read no transcript never wait, and an open that
+    // reads one calls `flush_path` in `load_inner` / `fork_from_keep_lane` only when that path has
+    // queued writes, off the serve loop on this blocking thread.
     tokio::task::spawn_blocking(move || {
         let overrides = RunOverrides { print, ..Default::default() };
         let flags = SessionFlags {

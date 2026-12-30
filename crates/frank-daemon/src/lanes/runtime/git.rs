@@ -455,14 +455,26 @@ fn sha_on_ref_in(repo: &Path, sha: &str) -> bool {
     if full.is_empty() {
         return false;
     }
-    // Only whether any ref holds the commit is read, so git stops at the first one.
-    let refs = std::process::Command::new("git")
+    // Only whether any ref holds the commit is read. `for-each-ref --contains` walks every ref on
+    // its own (26k refs cost 22 CPU-s in the live repo); `rev-list --not --glob=refs/*` asks the
+    // same question in one walk and prints the commit only when no ref under `refs/` reaches it.
+    // `--ignore-missing` skips a ref whose object is gone, so one broken ref cannot make a commit
+    // on a valid ref read as on no ref, as `for-each-ref --contains` would not. HEAD is outside
+    // `refs/` and is not counted, as before.
+    let reachable = std::process::Command::new("git")
         .arg("-C")
         .arg(repo)
-        .args(["for-each-ref", "--count=1", "--contains", &full, "--format=%(refname)"])
+        .args([
+            "rev-list",
+            "--ignore-missing",
+            "--max-count=1",
+            &full,
+            "--not",
+            "--glob=refs/*",
+        ])
         .output();
-    let Ok(refs) = refs else {
+    let Ok(reachable) = reachable else {
         return false;
     };
-    refs.status.success() && !String::from_utf8_lossy(&refs.stdout).trim().is_empty()
+    reachable.status.success() && String::from_utf8_lossy(&reachable.stdout).trim().is_empty()
 }

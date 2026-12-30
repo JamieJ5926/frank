@@ -165,7 +165,8 @@ async fn drive(
         let exe = ready_exe
             .clone()
             .unwrap_or_else(|| watch.binary().to_path_buf());
-        let carry_machines = relay_carry_machines(&daemon, exe.clone()).await;
+        let carry = crate::transport::reload_gate::target_carry(&exe).await;
+        let carry_machines = relay_carry_machines(&daemon, carry.relay_carry);
         let handed = match crate::signal_drain::prepare_handover(
             &daemon,
             "new binary installed, exec'ing it",
@@ -187,7 +188,17 @@ async fn drive(
                 continue;
             }
         };
-        exec_handed(&daemon, &exe, &version_line, handed, argv, "install", None).await;
+        exec_handed(
+            &daemon,
+            &exe,
+            &version_line,
+            handed,
+            carry.takes_fd,
+            argv,
+            "install",
+            None,
+        )
+        .await;
     }
 }
 
@@ -242,14 +253,11 @@ async fn probe(exe: PathBuf) -> Option<String> {
     }
 }
 
-/// The target machines whose unchanged relay endpoints `exe` can carry across exec: `Some` when
-/// `exe` carries the relay handover marker and the reload settings load, `None` (the old restart
-/// behaviour) for an older target or settings that do not load.
-async fn relay_carry_machines(daemon: &Daemon, exe: PathBuf) -> Option<Vec<Machine>> {
-    let supports = tokio::task::spawn_blocking(move || crate::transport::takes_relay_carry(&exe))
-        .await
-        .unwrap_or(false);
-    if !supports {
+/// The target machines whose unchanged relay endpoints the image can carry across exec: `Some` when it
+/// carries the relay handover marker and the reload settings load, `None` (the old restart behaviour)
+/// for an older target or settings that do not load.
+fn relay_carry_machines(daemon: &Daemon, relay_carry: bool) -> Option<Vec<Machine>> {
+    if !relay_carry {
         return None;
     }
     load_reload_settings(daemon)
@@ -262,12 +270,14 @@ async fn relay_carry_machines(daemon: &Daemon, exe: PathBuf) -> Option<Vec<Machi
 /// The handover stopped every forward and listener not being carried; for a compatible target the
 /// unchanged live reverse `-R` leases and relay listeners stay open and are adopted by the next
 /// image. A failed exec removes the main socket and exits 1, and the kernel closing the carried
-/// lease descriptors on exit kills their ssh tunnels.
+/// lease descriptors on exit kills their ssh tunnels. A target that cannot take the open fd
+/// (`takes_fd` false) gets the socket parked at its rename path.
 pub(crate) async fn exec_handed(
     daemon: &Daemon,
     exe: &std::path::Path,
     version_line: &str,
     handed: crate::registry::Handed,
+    takes_fd: bool,
     argv: Vec<OsString>,
     why: &'static str,
     caller: Option<&str>,
@@ -290,14 +300,12 @@ pub(crate) async fn exec_handed(
             "frank daemon: restart row not written: {version_line:?} is not a build line"
         ),
     }
-    // A target that cannot take the open fd gets the socket parked at its rename path.
-    let takes_fd = crate::transport::reload_gate::target_takes_fd(exe).await;
     // A job start in flight is journaled before the exec, so the new image adopts it, and each running
     // `pty: true` command is ended and journaled as cut, because the exec closes its terminal. This must
     // stay the last await: a command started after it would lose its terminal without that.
     frank_tools::jobs::Jobs::settle_for_exec().await;
-    // The deadline counts from the exec, so it is stamped after the target scan above, which reads the whole
-    // image when it carries neither name. prepare_handover's earlier stamp only covers a crash before here.
+    // The target was scanned before `prepare_handover`, so the deadline counts from here: prepare_handover's
+    // earlier stamp only covers a crash before here.
     let ready_by_ms = frank_types::now_ms() + daemon.reload_ready_secs * 1000;
     daemon
         .activation()
@@ -534,7 +542,7 @@ pub(crate) async fn request_reload(
 /// readiness window and the lane-fact write wait `prepare_handover` ends with. The client waits on this
 /// number, so it is read from the same settings snapshot those waits use. The steps before those are
 /// bounded only by `daemon.startTimeoutMs`: the forward shutdown (`signal_drain::finish_handover`), the
-/// job-journal flush (`registry::shutdown`), the target-image scan (`reload_gate::target_takes_fd`) and
+/// job-journal flush (`registry::shutdown`), the target-image scan (`reload_gate::target_carry`) and
 /// the end of each running pty command (`Jobs::settle_for_exec`), so that timeout is counted for them.
 fn reload_wait_ms(daemon: &Daemon) -> u64 {
     let settings = daemon.lanes().settings();
@@ -603,7 +611,8 @@ async fn reloading(
     if daemon.is_draining() {
         return cancel_for_stop(&daemon, decided, "notice");
     }
-    let carry_machines = relay_carry_machines(&daemon, exe.clone()).await;
+    let carry = crate::transport::reload_gate::target_carry(&exe).await;
+    let carry_machines = relay_carry_machines(&daemon, carry.relay_carry);
     match crate::signal_drain::prepare_handover(
         &daemon,
         &how,
@@ -615,7 +624,17 @@ async fn reloading(
     {
         Ok(handed) => {
             let _ = decided.send(Ok(()));
-            exec_handed(&daemon, &exe, &line, handed, argv, "manual", caller.as_deref()).await;
+            exec_handed(
+                &daemon,
+                &exe,
+                &line,
+                handed,
+                carry.takes_fd,
+                argv,
+                "manual",
+                caller.as_deref(),
+            )
+            .await;
         }
         Err(error) => {
             if !daemon.is_draining() {

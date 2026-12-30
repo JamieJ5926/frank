@@ -251,8 +251,16 @@ impl SessionManager {
     /// A copy to read on another thread. No body is read, and a body the file holds is not copied
     /// unless its kind stays in memory.
     pub fn reader(&self) -> Result<SessionReader> {
-        // Queued lines must be in the file before their spans are read from it.
-        self.flush_transcript();
+        // Sample the writer's landed flags before opening the file: a slot whose line has not
+        // landed keeps its body in the snapshot, so a `WriteWhole` landing later cannot take away
+        // its bytes, and a slot counted landed had its bytes on disk before the open. No wait for
+        // the process writer.
+        let not_landed: HashSet<&str> = self
+            .unlanded
+            .iter()
+            .filter(|(_, landed)| !landed.load(Ordering::Acquire))
+            .map(|(id, _)| id.as_str())
+            .collect();
         let file = match self.file.as_deref() {
             Some(path) => match File::open(path) {
                 Ok(file) => Some(file),
@@ -265,15 +273,17 @@ impl SessionManager {
             },
             None => None,
         };
+        // Without a pinned file the open saw no queued line that landed after it, so keep the bodies
+        // of every id still tracked as queued, whatever its flag reads now. A compressed transcript
+        // has no queued writes, so its bodies are still read from the `.zst` sibling.
+        let queued: HashSet<&str> = if file.is_none() {
+            self.unlanded.iter().map(|(id, _)| id.as_str()).collect()
+        } else {
+            HashSet::new()
+        };
         let on_disk = self.flushed && self.file.is_some();
         // A line whose queued write failed or was refused never landed; main's invariant keeps its
         // body resident so it stays readable from the copy rather than from the file.
-        let not_landed: HashSet<&str> = self
-            .unlanded
-            .iter()
-            .filter(|(_, landed)| !landed.load(Ordering::Acquire))
-            .map(|(id, _)| id.as_str())
-            .collect();
         let slots = slots_of(
             self.slots.iter().map(|slot| Slot {
                 head: slot.head.clone(),
@@ -286,6 +296,7 @@ impl SessionManager {
                             || slot.span.is_none()
                             || slot.head.kind.keeps_body()
                             || not_landed.contains(&*slot.head.id)
+                            || queued.contains(&*slot.head.id)
                     })
                     .cloned(),
             }),

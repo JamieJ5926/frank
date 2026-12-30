@@ -4,8 +4,7 @@
 /// `Fixes|Closes|Resolves|Refs #N`, `Issue #N:` (text may follow) or `Issue #N` alone. A number
 /// mentioned elsewhere gives `None`.
 pub(crate) fn issue_of_brief(brief: &str) -> Option<i64> {
-    let asked = first_ask_line(brief).and_then(|rest| rest.split('#').skip(1).find_map(number));
-    if let Some((issue, _)) = asked {
+    if let Some(issue) = first_ask_line(brief).and_then(issue_on_ask_line) {
         return Some(issue);
     }
     let (mut fenced, mut under_goal, mut stated) = (false, false, None);
@@ -30,6 +29,11 @@ pub(crate) fn issue_of_brief(brief: &str) -> Option<i64> {
         stated = stated.or_else(|| stated_issue(line));
     }
     stated
+}
+
+/// The issue whose `#N` an `ask: ` line names: the first `#N` on the line's text after `ask: `.
+pub(crate) fn issue_on_ask_line(rest: &str) -> Option<i64> {
+    rest.split('#').skip(1).find_map(number).map(|(issue, _)| issue)
 }
 
 /// The ask a brief serves: the number after `ask: ` on its first line that starts with that prefix.

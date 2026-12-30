@@ -64,13 +64,15 @@ pub(super) fn parsed_decides(text: &str, reading: &Reading, wrappers: &[String])
 }
 
 /// Whether a command [`parsed_decides`] answers is refused: a parsed redirect whose target is not an allowed
-/// temp path, or a link maker beside one (see [`super::temp_output::allowed`]). A command with no parsed redirect
-/// is allowed, whatever quoted `>` the pattern matched. A `cd` in the command moves where a relative script word
-/// resolves, not whether a shell runs text from this command's words, so the script check here ignores `moves`.
+/// temp path, or a link maker that can send a write elsewhere (see [`super::temp_output::links_reach_writes`]).
+/// A command with no parsed redirect is allowed, whatever quoted `>` the pattern matched. A `cd` in the command
+/// moves where a relative script word resolves, not whether a shell runs text from this command's words, so the
+/// script check here ignores `moves`.
 pub(super) fn parsed_refuses(reading: &Reading, wrappers: &[String]) -> bool {
     reading.parsed.as_ref().is_some_and(|parsed| {
         let simples = parsed.all();
         let mut found = false;
+        let mut targets: Vec<String> = Vec::new();
         for simple in &simples {
             for target in &simple.writes {
                 let allowed = target.as_deref().is_some_and(|path| {
@@ -80,13 +82,12 @@ pub(super) fn parsed_refuses(reading: &Reading, wrappers: &[String]) -> bool {
                     return true;
                 }
                 found = true;
+                if let Some(path) = target {
+                    targets.push(path.clone());
+                }
             }
         }
-        found
-            && simples.iter().any(|simple| {
-                makes(simple, wrappers).is_some()
-                    && super::temp_output::makes_link(simple, wrappers)
-            })
+        found && super::temp_output::links_reach_writes(&simples, wrappers, &targets, &reading.raw)
     })
 }
 

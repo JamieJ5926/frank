@@ -27,7 +27,8 @@ impl LaneRuntime {
     /// or a parent in neither place, it is unset: no daemon's value leaks and no wrong root is named.
     /// It also exports `git_config`, the lane's own git settings file ([`Self::lane_gitconfig`]), as
     /// `GIT_CONFIG_GLOBAL`, and it unsets the agent-directory variable (`app.agentDirEnv`) so the lane
-    /// shell carries no `FRANK_CODING_AGENT_DIR`, and any `CARGO_TARGET_DIR` the daemon itself inherited.
+    /// shell inherits no `FRANK_CODING_AGENT_DIR` (a call's own `env` pair for it is kept), and any
+    /// `CARGO_TARGET_DIR` the daemon itself inherited.
     pub(in crate::lanes::runtime) fn lane_shell_with(
         &self,
         lane: &str,
@@ -69,11 +70,12 @@ impl LaneRuntime {
                 config.to_string_lossy().into_owned(),
             ));
         }
-        // The shell carries no FRANK_CODING_AGENT_DIR: a lane's `frank` and the tools find the agent
+        // The shell inherits no FRANK_CODING_AGENT_DIR: a lane's `frank` and the tools find the agent
         // dir from FRANK_LANE_DAEMON_SOCKET, and an agent's `rm -rf "$FRANK_CODING_AGENT_DIR"` must
-        // not name the live folder. A shell unsets before it sets, so a read-only lane keeps
-        // the target `LaneWorkspace::env` gives it, and a write lane has none, whatever target the
-        // shell this daemon was started from had.
+        // not name the live folder. A call's own `env` pair for it is kept, so a scratch call
+        // reaches its scratch agent dir. A shell unsets before it sets, so a read-only lane
+        // keeps the target `LaneWorkspace::env` gives it, and a write lane has none, whatever target
+        // the shell this daemon was started from had.
         let mut unset = vec![
             "GIT_INDEX_FILE".to_owned(),
             "CARGO_TARGET_DIR".to_owned(),

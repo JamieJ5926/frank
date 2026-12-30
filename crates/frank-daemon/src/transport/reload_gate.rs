@@ -1,5 +1,5 @@
 //! The reload steps around the listening socket's handover that `self_reload` runs: the exec gate read
-//! again after the exec notice, the scan of the target for the fd handover, the socket name put back as
+//! again after the exec notice, the scan of the target's handover markers, the socket name put back as
 //! the new image starts, and the cancel when a stop began during the notice.
 
 use std::os::unix::io::RawFd;
@@ -28,13 +28,14 @@ pub(crate) fn exec_gate_open(
     )
 }
 
-/// [`super::takes_open_socket`] off the runtime thread: a target that carries neither name is read whole.
-/// A failed read of the target counts as an image that cannot take the fd.
-pub(crate) async fn target_takes_fd(exe: &Path) -> bool {
+/// [`crate::transport::target_carry`] off the runtime thread: a reload reads the target once for both
+/// handover answers, and a target that carries none of the names is read whole. A failed read of the
+/// target counts as an image that carries none.
+pub(crate) async fn target_carry(exe: &Path) -> crate::transport::TargetCarry {
     let target = exe.to_path_buf();
-    tokio::task::spawn_blocking(move || super::takes_open_socket(&target))
+    tokio::task::spawn_blocking(move || crate::transport::target_carry(&target))
         .await
-        .unwrap_or(false)
+        .unwrap_or_default()
 }
 
 /// Puts the socket the previous image passed as `fd` back at its name, for the daemon directory this

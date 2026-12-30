@@ -47,7 +47,7 @@ const HEADER: [&str; 8] = ["id", "ask", "asked last", "state", "started", "lande
 /// The lines under the table: what its id, state and cost columns mean.
 const LEGEND: [&str; 3] = [
     "id: #N is a GitHub issue; a bare number is a chat ask's first `ask: N` row (a lane brief may name a later repeat); `-` when it has none.",
-    "state: done = closed as completed on GitHub, or a chat ask whose record is done or whose reply answered it; part landed = a lane landed and no newer branch work is outstanding; running; stuck, with the reason; not started = no lane; no job on record = a chat ask with no linked lane that no record or reply answers.",
+    "state: done = closed as completed on GitHub, or a chat ask whose record is done or whose reply answered it; part landed = a lane landed and no newer branch work is outstanding; running; stuck, with the reason (a lane stopped short, or a chat ask's record is waiting, paused or blocked/stopped even with no linked lane); not started = no lane; no job on record = a chat ask with no linked lane whose record is not done, waiting, paused or blocked and that no reply answers.",
     "cost: the spend of the row's lanes and their run trees, each transcript counted once; `-` when the row has no lane or the archive was not read.",
 ];
 

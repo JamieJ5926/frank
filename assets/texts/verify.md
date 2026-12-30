@@ -1,2 +1,2 @@
-Run every `# Acceptance` line as written; quote its command, last 10 output lines and exit status. A line with no quoted command is unverified.
+Run every `# Acceptance` line as written once on the artifact and head or branch the brief names; quote its command, last 10 output lines and exit status beside the owner's handed proof and the handed base/old version, then try one neighbouring case (the handed one, else one you choose). A line with no quoted command is unverified.
 Reviewers come first: a verifier, when the brief starts one, runs once on the final head, only after every reviewer has passed that head.

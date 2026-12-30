@@ -280,6 +280,14 @@ fn flush_pending() {
     }
 }
 
+/// Waits until the process writer has processed every queued command for `path`, so an open or a
+/// fork sees every line already queued for that transcript without waiting for other sessions' writes.
+fn flush_path(path: &Path) {
+    if TranscriptWriter::global().has_queued(path) {
+        TranscriptWriter::global().sync();
+    }
+}
+
 /// Waits until the process transcript writer has processed every queued command, so lines a
 /// caller reported as written are on disk before a process exit or self-reload exec that runs no
 /// destructors. Callable with no `SessionManager`.
@@ -1186,7 +1194,7 @@ impl SessionManager {
     /// `write_whole_file`.
     fn load(path: &Path, lease: Option<WriteLease>) -> Result<Self> { Self::load_inner(path, lease, WriteAccess::if_free) }
     fn load_inner(path: &Path, lease: Option<WriteLease>, access: fn(Option<WriteLease>) -> WriteAccess) -> Result<Self> {
-        flush_pending();
+        flush_path(path);
         // By the time a session is opened for writing, its plain file exists and holds every
         // earlier entry, or it does not exist at all. A compressed transcript is rehydrated here, under
         // the write lease, before the create-or-resume test below looks at it. No file means a new session.
@@ -1327,7 +1335,7 @@ impl SessionManager {
     /// The caller knows whether the chat opening the fork is a lane chat: a root chat passes
     /// `false`, so a fork of a lane-headed session stays a root session.
     pub fn fork_from_keep_lane(source: &Path, dir: &Path, keep_lane: bool) -> Result<Self> {
-        flush_pending();
+        flush_path(source);
         refuse_moved(source)?;
         if !source.is_file() {
             bail!("Cannot fork: source is not a file: {}", source.display());
@@ -3177,9 +3185,7 @@ impl SessionManager {
         let Some(path) = self.file.as_deref().map(plain_path) else {
             return;
         };
-        if TranscriptWriter::global().has_queued(&path) {
-            TranscriptWriter::global().sync();
-        }
+        flush_path(&path);
     }
 
     /// Tells the writer thread the file now ends at `start`, dropping any handle it cached for it,

@@ -741,7 +741,9 @@ impl GrepTool {
     /// whitespace-free address wins whole. Otherwise it is a `;`
     /// list, split as `read` splits one when an address is listed (or on plain `;` otherwise). Plain
     /// entries split on spaces when at most one word names no path, so `crates/a crates/b` searches
-    /// both; address entries split only when every word names a root.
+    /// both; address entries split only when every word names a root. A plain entry that does not
+    /// split on spaces splits on commas, and each comma part is split on spaces the same way, so
+    /// `x.rs,c d.txt` searches both while a real file named `a,b.rs` stays one path.
     fn pieces(&self, path: &str) -> Result<Vec<String>> {
         // A whitespace-containing address stays whole unless every word names a root; then the words
         // are a list, as in `skill://blast-radius plain.txt`. Classification itself does no scheme I/O.
@@ -804,10 +806,60 @@ impl GrepTool {
             } else {
                 unnamed <= 1
             };
-            if words.len() > 1 && enough_named {
+            // An address, or a plain entry with no comma, splits as origin/main does.
+            if address_entry || !entry.contains(',') {
+                if words.len() > 1 && enough_named {
+                    pieces.extend(words);
+                } else {
+                    pieces.push(entry);
+                }
+                continue;
+            }
+            // A plain entry with commas: when every space word names a path (`a,b.rs x.rs`), those words
+            // are the paths; otherwise each comma part is a path, or a list split on spaces as above.
+            if words.len() > 1 && unnamed == 0 {
                 pieces.extend(words);
-            } else {
-                pieces.push(entry);
+                continue;
+            }
+            let parts: Vec<&str> = entry
+                .split(',')
+                .map(str::trim)
+                .filter(|part| !part.is_empty())
+                .collect();
+            let mut next = 0;
+            while next < parts.len() {
+                // The longest run of comma parts that names one path: a real file name can hold a comma.
+                let mut run = None;
+                for end in (next..parts.len()).rev() {
+                    let candidate = parts[next..=end].join(",");
+                    if names_a_path(candidate.as_str())? {
+                        run = Some((end, candidate));
+                        break;
+                    }
+                }
+                if let Some((end, candidate)) = run {
+                    pieces.push(candidate);
+                    next = end + 1;
+                    continue;
+                }
+                let part = parts[next];
+                next += 1;
+                let part_words: Vec<String> = part.split_whitespace().map(str::to_owned).collect();
+                let mut part_unnamed = 0;
+                for word in &part_words {
+                    // Two words that name nothing read as one path holding spaces.
+                    if part_unnamed > 1 {
+                        break;
+                    }
+                    if !names_a_path(word.as_str())? {
+                        part_unnamed += 1;
+                    }
+                }
+                if part_words.len() > 1 && part_unnamed <= 1 {
+                    pieces.extend(part_words);
+                } else {
+                    pieces.push(part.to_owned());
+                }
             }
         }
         if pieces.is_empty() {

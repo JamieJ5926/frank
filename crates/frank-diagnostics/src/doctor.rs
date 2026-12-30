@@ -516,7 +516,8 @@ fn rss_check(setup: &Setup) -> Check {
 
 /// The daemon CPU median over the last 24 h of capacity.tsv's `daemon_cpu_avg` column, the average
 /// CPU over each sampler window, read the way `rss_check` reads `daemon_rss_mb`. The window peak
-/// (`daemon_cpu`) is printed beside it. It fails at or above `doctor.daemonCpuPercent`.
+/// (`daemon_cpu`) is printed beside it. It fails when the median is at or above
+/// `doctor.daemonCpuPercent`.
 fn cpu_check(setup: &Setup) -> Check {
     let threshold = setup
         .global_only
@@ -600,7 +601,7 @@ fn cpu_check(setup: &Setup) -> Check {
         return Check::fail(
             "cpu",
             format!(
-                "daemon cpu average median {median:.1}% of one core over {count} samples in the last 24 h, peak max {peak_max}, at or above doctor.daemonCpuPercent = {threshold}{note}"
+                "daemon cpu average median {median:.1}% of one core (at or above doctor.daemonCpuPercent = {threshold}) over {count} samples in the last 24 h; peak max {peak_max}{note}"
             ),
             "reduce the daemon's load, or raise doctor.daemonCpuPercent in settings.toml",
         );
@@ -608,7 +609,7 @@ fn cpu_check(setup: &Setup) -> Check {
     Check::pass(
         "cpu",
         format!(
-            "daemon cpu average median {median:.1}% of one core over {count} samples in the last 24 h, peak max {peak_max}, below doctor.daemonCpuPercent = {threshold}{note}"
+            "daemon cpu average median {median:.1}% of one core (below doctor.daemonCpuPercent = {threshold}) over {count} samples in the last 24 h; peak max {peak_max}{note}"
         ),
     )
 }

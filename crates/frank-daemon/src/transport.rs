@@ -204,7 +204,7 @@ fn check_listening_socket_generic(fd: RawFd, path: &Path, label: &str) -> io::Re
 }
 
 /// The name a handover-capable build carries. A reload reads it from the bytes of the image it execs
-/// (`takes_open_socket`); the target is never run to ask it.
+/// (`target_carry`); the target is never run to ask it.
 pub const HANDOVER_MARKER: &str = "frank-daemon listen-fd handover v1";
 
 /// The environment variable a reload passes the listening fd in (`self_reload::exec_self`).
@@ -247,11 +247,35 @@ pub(crate) struct RelayCarry {
     pub forwards: Vec<InheritedForward>,
 }
 
-/// Whether the image at `exe` adopts relay listeners and reverse relay forwards across an exec.
-pub fn takes_relay_carry(exe: &Path) -> bool {
-    match names_in_file(exe, &[RELAY_CARRY_MARKER.as_bytes()]) {
-        Ok(found) => found.into_iter().any(|hit| hit),
-        Err(_) => false,
+/// The handover markers the image at `exe` carries, read from its bytes in one pass: whether it takes
+/// the listening socket open across an exec ([`HANDOVER_MARKER`] or [`LISTEN_FD_ENV`]), and whether it
+/// adopts relay listeners and live reverse relay `-R` ssh leases across the exec
+/// ([`RELAY_CARRY_MARKER`]). One reload asks both questions about the same image, and the markers sit
+/// tens of megabytes into the file, so it is read and searched once rather than once per question.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct TargetCarry {
+    pub(crate) takes_fd: bool,
+    pub(crate) relay_carry: bool,
+}
+
+/// The markers the image at `exe` carries. It takes the listening socket open when it carries
+/// [`HANDOVER_MARKER`], or reads [`LISTEN_FD_ENV`] (the round-1 build, 5bdc62f7701, takes the fd and
+/// never renames the path back); a target that carries neither takes the rename path
+/// ([`handover_socket_path`]). A target that cannot be read counts as one that carries none.
+pub(crate) fn target_carry(exe: &Path) -> TargetCarry {
+    match names_in_file(
+        exe,
+        &[
+            HANDOVER_MARKER.as_bytes(),
+            LISTEN_FD_ENV.as_bytes(),
+            RELAY_CARRY_MARKER.as_bytes(),
+        ],
+    ) {
+        Ok(found) => TargetCarry {
+            takes_fd: found[0] || found[1],
+            relay_carry: found[2],
+        },
+        Err(_) => TargetCarry::default(),
     }
 }
 
@@ -299,20 +323,10 @@ pub(crate) fn adopt_relay_listener(
     UnixListener::from_std(std_listener)
 }
 
-/// Whether the image at `exe` takes the listening socket open across an exec, so the socket can stay at
-/// its path: it carries [`HANDOVER_MARKER`], or it reads [`LISTEN_FD_ENV`] (the round-1 build, 5bdc62f7701,
-/// takes the fd and never renames the path back). An image that cannot be read, or that carries neither,
-/// takes the rename path ([`handover_socket_path`]).
-pub fn takes_open_socket(exe: &Path) -> bool {
-    match names_in_file(exe, &[HANDOVER_MARKER.as_bytes(), LISTEN_FD_ENV.as_bytes()]) {
-        Ok(found) => found.into_iter().any(|hit| hit),
-        Err(_) => false,
-    }
-}
-
 /// Which of `names` occur in the file at `path`. The file is read in chunks; each chunk keeps the last
 /// `longest - 1` bytes of the one before, so a name split across two chunks is still found. The read stops
-/// at the first name found, so a name the file holds after that hit may still read false.
+/// once every name is found. Each name is searched by its first byte with `libc::memchr` and compared
+/// whole at the candidate, so a name the file lacks costs one pass at memory speed.
 fn names_in_file(path: &Path, names: &[&[u8]]) -> io::Result<Vec<bool>> {
     use std::io::Read;
     const CHUNK: u64 = 1 << 20;
@@ -326,16 +340,41 @@ fn names_in_file(path: &Path, names: &[&[u8]]) -> io::Result<Vec<bool>> {
         }
         for (hit, name) in found.iter_mut().zip(names) {
             if !*hit {
-                *hit = window.windows(name.len()).any(|bytes| bytes == *name);
+                *hit = contains_bytes(&window, name);
             }
         }
-        if found.iter().any(|&hit| hit) {
+        if found.iter().all(|&hit| hit) {
             break;
         }
         let keep = window.len().min(overlap);
         window.drain(..window.len() - keep);
     }
     Ok(found)
+}
+
+/// Whether `needle` occurs in `haystack`.
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    let Some(&first) = needle.first() else {
+        return true;
+    };
+    let mut rest = haystack;
+    while rest.len() >= needle.len() {
+        // SAFETY: `rest` is a valid slice and memchr reads at most `rest.len()` bytes of it.
+        let hit = unsafe { libc::memchr(rest.as_ptr().cast(), i32::from(first), rest.len()) };
+        if hit.is_null() {
+            return false;
+        }
+        // SAFETY: a non-null memchr hit points inside `rest`.
+        let tail = &rest[hit as usize - rest.as_ptr() as usize..];
+        if tail.len() < needle.len() {
+            return false;
+        }
+        if tail.starts_with(needle) {
+            return true;
+        }
+        rest = &tail[1..];
+    }
+    false
 }
 
 /// Where a reload parks the listening socket while its exec runs, for a target that cannot take the open

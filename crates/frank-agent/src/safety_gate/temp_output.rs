@@ -16,9 +16,10 @@ const RESERVED: [&str; 3] = [
 ];
 
 /// Whether a matched refuse rule of `kind` lets the call through. Only a redirect or tee rule may, and only
-/// when the text the command runs is a shell's literal script file (see [`script_files_only`]), the command
-/// makes no link or directory, and every write and every `tee` operand is an allowed temp-folder path or
-/// `/dev/null`. At least one such write must exist, so a wrapper with no recorded write stays refused.
+/// when the text the command runs is a shell's literal script file (see [`script_files_only`]), no link
+/// maker can send a write elsewhere (see [`links_reach_writes`]), and every write and every `tee` operand is
+/// an allowed temp-folder path or `/dev/null`. At least one such write must exist, so a wrapper with no
+/// recorded write stays refused.
 pub(super) fn allowed(kind: RefuseKind, reading: &Reading, wrappers: &[String]) -> bool {
     if kind == RefuseKind::Other {
         return false;
@@ -31,23 +32,16 @@ pub(super) fn allowed(kind: RefuseKind, reading: &Reading, wrappers: &[String]) 
         return false;
     };
     let simples = parsed.all();
-    // A link the command makes is not on disk when its targets are read, so a target under it would be read as
-    // the place it names now (`ln -s /etc /tmp/e && echo x > /tmp/e/hosts`). A directory is not refused: it is
-    // empty and no link can sit in it, so only a maker other than `mkdir` (see [`makes_link`]) disables the exception.
-    if simples
-        .iter()
-        .any(|simple| makes(simple, wrappers).is_some() && makes_link(simple, wrappers))
-    {
-        return false;
-    }
     let mut found = false;
+    let mut targets: Vec<String> = Vec::new();
     for simple in &simples {
         for target in &simple.writes {
             // The parser substitutes a variable's value, so a target the command reads from `$OUT` looks allowed.
             // Its text must appear as written in the command, or the target is refused.
             match target {
                 Some(path) if allowed_path(path) && reading.raw.contains(path.as_str()) => {
-                    found = true
+                    found = true;
+                    targets.push(path.clone());
                 }
                 _ => return false,
             }
@@ -86,9 +80,10 @@ pub(super) fn allowed(kind: RefuseKind, reading: &Reading, wrappers: &[String]) 
             {
                 return false;
             }
+            targets.push(word.clone());
         }
     }
-    found
+    found && !links_reach_writes(&simples, wrappers, &targets, &reading.raw)
 }
 
 /// Whether the text the command runs is only shell scripts run as literal files: every simple that runs text
@@ -176,22 +171,78 @@ fn tee_at(simple: &Simple, wrappers: &[String]) -> Option<usize> {
     }
 }
 
-/// Whether a simple runs a link maker other than `mkdir`: its first word is one, or a word behind a wrapper is
-/// one (`env ln`, `sudo cp`). `false` when it runs none, and for `mkdir` alone.
-pub(super) fn makes_link(simple: &Simple, wrappers: &[String]) -> bool {
+/// The link maker a simple runs, named as [`makes`] finds it: its first word when that is a maker, else the
+/// first maker word behind a wrapper (`env ln`, `sudo cp`). `None` when it runs none, and for `mkdir`, which
+/// makes no link.
+fn link_maker<'a>(simple: &'a Simple, wrappers: &[String]) -> Option<&'a str> {
     let words = simple.words.as_slice();
-    let Some(first) = words.first() else {
-        return false;
-    };
-    if LINK_MAKERS.contains(&basename(first)) {
-        basename(first) != "mkdir"
+    let first = words.first()?;
+    let maker = if LINK_MAKERS.contains(&basename(first)) {
+        basename(first)
     } else if wrappers.iter().any(|wrapper| wrapper == basename(first)) {
-        words[1..]
+        let word = words[1..]
             .iter()
-            .any(|word| LINK_MAKERS.contains(&basename(word)) && basename(word) != "mkdir")
+            .find(|word| LINK_MAKERS.contains(&basename(word)))?;
+        basename(word.as_str())
     } else {
-        false
+        return None;
+    };
+    (maker != "mkdir").then_some(maker)
+}
+
+/// Whether a link maker in `simples` can put a write somewhere other than where its text says. A link the
+/// command makes is not on disk when its targets are read, so a write at or under it would be read as the
+/// place it names now (`ln -s /etc /tmp/e && echo x > /tmp/e/hosts`). The exception stays safe when every
+/// maker is `cp`, `ditto`, `install` or `ln`, every destination is a plain allowed temp path written as
+/// itself in `raw`, and no write target or other destination is at or under a destination. Any other maker
+/// (`mv` removes its source, `tar`, `unzip` and `rsync` write where an archive or flags say), an unknown or
+/// relative destination, or an overlap refuses. Places are compared by their physical path, so `/tmp` and
+/// `/private/tmp` spellings of one place still overlap. `writes` are the command's allowed write targets.
+pub(super) fn links_reach_writes(
+    simples: &[&Simple],
+    wrappers: &[String],
+    writes: &[String],
+    raw: &str,
+) -> bool {
+    let mut dests = Vec::new();
+    for simple in simples {
+        let Some(maker) = link_maker(simple, wrappers) else {
+            continue;
+        };
+        if !matches!(maker, "cp" | "ditto" | "install" | "ln") {
+            return true;
+        }
+        let Some(made) = makes(simple, wrappers) else {
+            return true;
+        };
+        for dest in made {
+            let Some(dest) = dest else {
+                return true;
+            };
+            if !allowed_path(&dest) || !raw.contains(dest.as_str()) {
+                return true;
+            }
+            let Some(place) = physical(Path::new(&dest)) else {
+                return true;
+            };
+            dests.push(place);
+        }
     }
+    let mut places = Vec::new();
+    for write in writes {
+        let Some(place) = physical(Path::new(write)) else {
+            return true;
+        };
+        places.push(place);
+    }
+    dests.iter().enumerate().any(|(at, dest)| {
+        places
+            .iter()
+            .any(|write| write.starts_with(dest) || dest.starts_with(write))
+            || dests[at + 1..]
+                .iter()
+                .any(|other| other.starts_with(dest) || dest.starts_with(other))
+    })
 }
 
 /// Whether `target` is `/dev/null`, or a plain path under a temp root whose physical place is too. The

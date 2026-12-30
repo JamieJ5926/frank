@@ -287,7 +287,9 @@ impl BashTool {
         {
             set_env(&mut env, key, value);
         }
-        env.retain(|(name, _)| name != &self.config.agent_dir_env);
+        // The call's own pairs are kept, the agent-directory name included: a call that names a
+        // scratch agent dir must not silently reach the live daemon. The inherited name is
+        // still removed by `unset()` before the pairs are applied.
         let withheld = self.unset();
         // BSD grep -r blocks on a FIFO with no writer: skip devices unless GREP_OPTIONS is set.
         if cfg!(target_os = "macos")
@@ -526,8 +528,9 @@ fn definition(limits: ToolLimits, jobs_active: bool, can_release: bool) -> Tool 
             "Run a bash command in the working directory. Output keeps the \
              last {} lines or {}; longer output is saved to a file the result names, so never \
              redirect output to a scratch file. Never `pkill`, `kill` or `jobs` `cancel` work you \
-             did not start or the user did not name. Plain `grep` or `rg` on a named path is fine; \
-             `grep -r` or `rg` over a whole home folder or a huge program file is not fine. Never \
+             did not start or the user did not name. Plain `grep` on a named file is fine; search \
+             a folder only with the `grep` tool or `git grep` inside a repo, never shell `grep -r` \
+             or `rg` on a folder. Never \
              `cat`, `tail`, `head`, \
              `sed -n`/`-i`, `tee`, a shell redirect or a python file write (a shell redirect or `tee` to a \
              file in the temporary folder, e.g. `> /tmp/out.txt`, is allowed); use `git grep -n --untracked` \

@@ -741,7 +741,7 @@ pub fn update(
     };
     let mut failed = false;
     for row in &chosen {
-        match update_machine(row, &plan, &outgoing, settings, hold.as_ref()) {
+        match update_machine(row, &plan, &outgoing, &setup, hold.as_ref()) {
             Ok(line) => {
                 if daemon_out::line(line).is_err() {
                     failed = true;
@@ -822,9 +822,10 @@ fn update_machine(
     row: &Machine,
     plan: &UpdatePlan<'_>,
     outgoing: &Outgoing,
-    settings: &frank_settings::Settings,
+    setup: &Setup,
     after_land: Option<&Located>,
 ) -> Result<String, String> {
+    let settings = &setup.global_only.settings;
     // The build, or the send of this Mac's installed programs when the peer can take them, comes first: it takes
     // minutes, and a daemon still starting when the update began has finished by the time the daemon is read below.
     if send_ready(row, plan) {
@@ -848,12 +849,29 @@ fn update_machine(
         Some(located) if answering.is_some() => reload_hold(row, plan, located)?,
         _ => None,
     };
-    if let (Some(reason), Some((running, socket))) = (held, moving) {
+    if let (Some(reason), Some((running, socket, _))) = (held, moving) {
         return Err(format!(
             "built {} (version {}), not installed; peer daemon on {socket} still runs build {running}; reload deferred: {reason}; run this update again when the policy allows it",
             plan.sha, plan.version
         ));
     }
+    // Decide one owner for the move before install. When the peer's watcher is due and unheld, it owns
+    // the exec and this update sends no explicit request that could race it. Otherwise this update owns
+    // the move and sends one unforced explicit request after the install.
+    let policy = moving.as_ref().and_then(|_| peer_watcher_policy(row, plan));
+    let typed_hold = policy.and_then(|policy| typed_reload_hold(row, setup, policy.install));
+    let watcher_owned = policy.is_some_and(|policy| {
+        let due = policy.enabled
+            || answering
+                .as_ref()
+                .and_then(|answer| answer.2)
+                .is_some_and(|secs| secs >= policy.min_interval_secs);
+        let policy_hold = match after_land {
+            Some(_) => held,
+            None => typed_hold,
+        };
+        due && policy_hold.is_none()
+    });
     let build = match held {
         // The daemon already runs this build: a second install of it would only wake the watcher.
         Some(_) => run_remote(row, plan, &frank_command(row, plan, "--version"), None)?
@@ -879,8 +897,13 @@ fn update_machine(
     let agent = send_agent_folder(row, plan, outgoing, backup_folder.trim(), &source, &commit)?;
     // The reload execs at the daemon's own pid, so the service manager that runs it keeps the daemon,
     // and the exec hands its lanes to the new image. Nothing stops the daemon here. It is not forced:
-    // the peer daemon applies its own `update.install` policy and keeps serving when it defers.
-    if let Some((running, socket)) = moving {
+    // the peer daemon applies its own live `update.install` policy and keeps serving when it defers.
+    // A due, unheld watcher owns the move and this update sends no request; an unforced reload claims
+    // `reload_waiting` against the watcher when this update gets there first, and answers up to date
+    // when the watcher already moved, so either order makes one exec. An install-throttle refusal means
+    // another move was just recorded; the readiness wait below decides whether it was this move.
+    let explicit_reload = moving.filter(|_| !watcher_owned);
+    if let Some((running, socket, _)) = explicit_reload {
         let reload = run_remote(row, plan, &frank_command(row, plan, "daemon reload"), None);
         let deferred = match reload {
             // A daemon started from an install generation compares its own generation's file, so it answers up to
@@ -893,6 +916,7 @@ fn update_machine(
             Ok(_) => None,
             Err(error) => match reload_deferred(&error) {
                 Some(reason) => Some(reason.to_owned()),
+                None if install_throttled(&error) => None,
                 None => return Err(error),
             },
         };
@@ -949,6 +973,55 @@ fn update_machine(
         .join("\n"))
 }
 
+/// The peer policy that decides whether its binary watcher owns the move on install.
+#[derive(Clone, Copy)]
+struct WatcherPolicy {
+    enabled: bool,
+    min_interval_secs: u64,
+    install: InstallPolicy,
+}
+
+/// One value in `frank config show`, without its source annotation.
+fn config_value<'a>(shown: &'a str, prefix: &str) -> Option<&'a str> {
+    shown
+        .lines()
+        .find_map(|line| line.strip_prefix(prefix))
+        .and_then(|value| value.split_whitespace().next())
+}
+
+/// The peer's watcher and install policy before this update changes its agent folder. Missing or
+/// unrecognised watcher keys return `None`, leaving the explicit move in place.
+fn peer_watcher_policy(row: &Machine, plan: &UpdatePlan<'_>) -> Option<WatcherPolicy> {
+    let shown = run_remote(row, plan, &frank_command(row, plan, "config show"), None).ok()?;
+    Some(WatcherPolicy {
+        install: serde_json::from_value::<InstallPolicy>(
+            config_value(&shown, "update.install = ")?.into(),
+        )
+        .ok()?,
+        enabled: config_value(&shown, "reloadBinary = ")?.parse().ok()?,
+        min_interval_secs: config_value(&shown, "daemon.reloadMinIntervalSecs = ")?
+            .parse()
+            .ok()?,
+    })
+}
+
+/// Why the peer's `update.install` policy holds an unforced reload now, or `None` when it allows one.
+/// A failed quiet work-count read counts as work in flight, as the automatic update's hold does.
+fn typed_reload_hold(
+    row: &Machine,
+    setup: &Setup,
+    install: InstallPolicy,
+) -> Option<&'static str> {
+    let in_flight = match install {
+        InstallPolicy::Quiet => work_in_flight_from_setup(row, setup).unwrap_or_else(|error| {
+            eprintln!("frank: {}: {error}; counted as work in flight", row.name);
+            1
+        }),
+        InstallPolicy::EachLanding | InstallPolicy::Manual => 0,
+    };
+    install.reload_hold(in_flight)
+}
+
 /// Why the peer's `update.install` policy holds a non-forced reload now, or `None` when it allows one. The
 /// policy is the `update.install` line of the peer's `frank config show`. The work `quiet` waits for is read
 /// only under `quiet`, and a failed read of it counts as work in flight.
@@ -979,20 +1052,41 @@ fn reload_hold(
 /// session rows leave out a lane another machine placed on it. Asked over this machine's forward, as
 /// `probe_peers` asks.
 fn work_in_flight(row: &Machine, located: &Located) -> Result<usize, String> {
+    work_in_flight_at(
+        row,
+        local_socket(located.paths.dir(), &row.name),
+        located.call_timeout,
+        located.reply_max_bytes,
+    )
+}
+
+/// The same quiet work count for a typed update, which has no automatic-update `Located`.
+fn work_in_flight_from_setup(row: &Machine, setup: &Setup) -> Result<usize, String> {
+    let settings = &setup.global_only.settings;
+    let paths = DaemonPaths::resolve(&settings.get::<DaemonSettings>().dir, &setup.agent_dir)
+        .map_err(|error| format!("daemon.dir: {error}"))?;
+    work_in_flight_at(
+        row,
+        local_socket(paths.dir(), &row.name),
+        Duration::from_secs(settings.get::<LanesSettings>().call_timeout_secs),
+        settings.get::<RpcSettings>().reply_max_bytes,
+    )
+}
+
+fn work_in_flight_at(
+    row: &Machine,
+    socket: PathBuf,
+    call_timeout: Duration,
+    reply_max_bytes: usize,
+) -> Result<usize, String> {
     let connector = Connector::Peer {
         name: row.name.clone(),
-        socket: local_socket(located.paths.dir(), &row.name),
+        socket,
     };
     let op = Op::Awake(Awake {
         action: AwakeAction::Status,
     });
-    match call_within_if(
-        &connector,
-        op,
-        located.call_timeout,
-        located.reply_max_bytes,
-        AWAKE,
-    ) {
+    match call_within_if(&connector, op, call_timeout, reply_max_bytes, AWAKE) {
         Ok(Some(ServerMsg::Awake { state, .. })) => Ok(state.lanes as usize),
         Ok(Some(_)) => {
             Err("the peer answered the count of its work with another message".to_owned())
@@ -1013,11 +1107,19 @@ fn up_to_date_on_another(output: &str, sha: &str) -> bool {
 
 /// The reason a non-forced `frank daemon reload` was deferred by the peer's `update.install` policy,
 /// from the line the CLI printed; `None` for any other failure, which stays an error.
+///
+/// An install-throttle refusal is not a deferral: it means a move was just recorded, so the readiness
+/// wait below decides whether the daemon reached this build.
 fn reload_deferred(error: &str) -> Option<&str> {
     error
         .strip_prefix("frank: ")
         .unwrap_or(error)
         .strip_prefix(RELOAD_DEFERRED_PREFIX)
+}
+
+/// Whether the peer refused a non-forced reload because of its install throttle.
+fn install_throttled(error: &str) -> bool {
+    error.contains("reload refused, still serving: install throttle:")
 }
 
 /// The build and socket of the peer's daemon once it answers this build. A daemon that is still
@@ -1027,7 +1129,9 @@ fn await_answering(row: &Machine, plan: &UpdatePlan<'_>) -> Result<(String, Stri
     let deadline = Instant::now() + plan.ready_wait;
     loop {
         let last_error = match peer_daemon(row, plan) {
-            Ok(Some(answer)) if answer.0 == plan.sha && !answer.1.is_empty() => return Ok(answer),
+            Ok(Some((build, socket, _))) if build == plan.sha && !socket.is_empty() => {
+                return Ok((build, socket));
+            }
             Ok(_) => None,
             Err(error) => Some(error),
         };
@@ -1144,9 +1248,12 @@ fn install_built(row: &Machine, plan: &UpdatePlan<'_>) -> Result<String, String>
     Ok(output.trim().to_owned())
 }
 
-/// The build and socket of the daemon answering on the peer, or `None` when none answers. An ssh
-/// failure (the peer is unreachable) is an error, not an absence.
-fn peer_daemon(row: &Machine, plan: &UpdatePlan<'_>) -> Result<Option<(String, String)>, String> {
+/// The build, socket and uptime seconds of the daemon answering on the peer, or `None` when none
+/// answers. An ssh failure (the peer is unreachable) is an error, not an absence.
+fn peer_daemon(
+    row: &Machine,
+    plan: &UpdatePlan<'_>,
+) -> Result<Option<(String, String, Option<u64>)>, String> {
     let script = format!("{}; echo \"exit $?\"", frank_command(row, plan, "daemon status"));
     let mut command = remote_command(row, plan, &script);
     let output = command
@@ -1169,14 +1276,17 @@ fn peer_daemon(row: &Machine, plan: &UpdatePlan<'_>) -> Result<Option<(String, S
         // A daemon that holds the lock but answers no client names its build on stderr, so the build
         // decides reload or start. It names no socket: `await_answering` reads the socket once it answers.
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-        return Ok(holder_build(&stderr).map(|build| (build, String::new())));
+        return Ok(holder_build(&stderr).map(|build| (build, String::new(), None)));
     }
     let field = |key: &str| {
         text.lines()
             .find_map(|line| line.strip_prefix(key).map(|value| value.trim().to_owned()))
             .unwrap_or_default()
     };
-    Ok(Some((field("build "), field("socket "))))
+    let uptime = field("uptime ")
+        .strip_suffix('s')
+        .and_then(|seconds| seconds.parse::<u64>().ok());
+    Ok(Some((field("build "), field("socket "), uptime)))
 }
 
 /// The build of the daemon `report_unanswering` names on stderr as running but not answering, `daemon pid N
