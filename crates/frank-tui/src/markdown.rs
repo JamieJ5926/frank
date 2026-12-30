@@ -1231,20 +1231,41 @@ fn bare_url_end(chars: &[char], start: usize) -> Option<usize> {
     (end > start + scheme.len()).then_some(end)
 }
 
-/// A marker opens only where a space-delimited word begins: at the start of the line or after
-/// a space or a line break.
+/// Whether a marker at `i` opens at a word start: the start of the line, after a space or
+/// line break, or after another marker, as the inner `_` of `**_both_**`. After a quote it opens
+/// only when the marker run is followed by a letter or digit, as in `"**bold**"` and `'*italic*'`.
+/// Any other glued position, as in `un**believ**able` or `src/**/*.rs`, stays literal.
 fn starts_word(chars: &[char], i: usize) -> bool {
-    i == 0 || matches!(chars[i - 1], ' ' | '\n')
+    let quote = |c: char| matches!(c, '"' | '\'' | '\u{201c}' | '\u{2018}');
+    match chars[..i].last() {
+        None | Some(' ' | '\n' | '*') => true,
+        Some(&c) if quote(c) => {
+            let marker = chars[i];
+            let run = chars[i..].iter().take_while(|&&n| n == marker).count();
+            run >= 2 && matches!(marker, '*' | '_' | '~')
+                && chars.get(i + run).is_some_and(|n| n.is_alphanumeric())
+        }
+        _ => false,
+    }
 }
 
-/// Whether the text after a marker ends a word: the end of the line or a space, optionally
-/// after one of `,.;:`.
+/// Whether the text after a marker ends a word: the end of the text, a space or line break,
+/// optionally after a run of sentence punctuation (`, . ; : ? ! " ' ’ ”`), as in `*italic*?` and
+/// `**bold**"`. An em or en dash ends a word by itself, as in `*dash*—done`.
 fn ends_word(rest: &[char]) -> bool {
-    let rest = match rest.first() {
-        Some(',' | '.' | ';' | ':') => &rest[1..],
-        _ => rest,
-    };
-    rest.is_empty() || matches!(rest[0], ' ' | '\n')
+    if matches!(rest.first(), Some('—' | '–')) {
+        return true;
+    }
+    let run = rest
+        .iter()
+        .take_while(|&&c| {
+            matches!(
+                c,
+                ',' | '.' | ';' | ':' | '?' | '!' | '"' | '\'' | '\u{2019}' | '\u{201d}'
+            )
+        })
+        .count();
+    rest.get(run).is_none_or(|c| c.is_whitespace())
 }
 
 /// A single underscore can mark italic, but not an underscore in a run such as `__name__`.
