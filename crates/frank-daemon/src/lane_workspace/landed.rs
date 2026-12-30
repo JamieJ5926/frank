@@ -34,6 +34,13 @@ type Flight = Arc<OnceLock<Option<(Instant, String)>>>;
 static FETCHES: std::sync::Mutex<BTreeMap<(PathBuf, String), (Instant, Flight)>> =
     std::sync::Mutex::new(BTreeMap::new());
 
+/// The full commit a short hex sha names in `repo`, when it names exactly one. `None` for anything
+/// else, so the caller's full-sha check still refuses it.
+fn short_commit(repo: &Path, base: &str) -> Option<String> {
+    let short = (4..40).contains(&base.len()) && base.bytes().all(|byte| byte.is_ascii_hexdigit());
+    short.then(|| commit_of(repo, base).ok()).flatten()
+}
+
 /// The commit `rev` names in `repo`. `--quiet` prints nothing for a name with no commit, such as
 /// `HEAD` in a new repository, so the reason is said here.
 pub(super) fn commit_of(repo: &Path, rev: &str) -> Result<String, String> {
@@ -390,6 +397,9 @@ pub(super) fn resolve_base(
         }
         return landed_base(repo, timeout).start(repo).map_err(AllocError::Git);
     };
+    if let Some(found) = short_commit(repo, base) {
+        return Ok((found, None));
+    }
     if !is_commit_sha(base) {
         return Err(AllocError::BaseMissing {
             base: base.to_owned(),
