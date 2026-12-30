@@ -117,6 +117,15 @@ pub(crate) fn archive_sections(
     busy_timeout_ms: u32,
     keep_all: bool,
 ) -> (Result<Tracked, String>, Result<ProgressSummary, String>) {
+    // A fresh install has no archive yet: no asks and no progress, not a database error.
+    if session_archive::archive_path(agent_dir, archive_path).is_ok_and(|path| matches!(path.try_exists(), Ok(false))) {
+        let asks = Tracked { asks: Vec::new(), no_source: 0 };
+        let progress = ProgressSummary {
+            counts: ProgressClass::ALL.map(|class| (class, 0)),
+            requests: Vec::new(),
+        };
+        return (Ok(asks), Ok(progress));
+    }
     let asks = read_archive(agent_dir, archive_path, busy_timeout_ms, session_archive::tracked_asks::tracked);
     let progress = read_archive(agent_dir, archive_path, busy_timeout_ms, |conn| {
         requests(conn, &lane_classes(agent_dir), keep_all)

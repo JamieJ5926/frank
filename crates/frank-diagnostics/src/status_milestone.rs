@@ -477,7 +477,7 @@ fn read_records(chats: &[ChatAsk]) -> Vec<(String, std::thread::JoinHandle<Resul
 /// The daemon's lane rows, or the reason it gave no answer.
 async fn daemon_rows(paths: &DaemonPaths) -> Result<Vec<LaneRow>, String> {
     if frank_daemon_control::daemon_spawn::probe(&paths.socket()).await.is_none() {
-        return Err(not_answering());
+        return Err(not_answering(paths));
     }
     // The same bound `frank status` reads the lanes under; a timeout at that bound is no answer.
     let limit = lane_read_limit(frank_daemon_control::awake::call_limit());

@@ -156,7 +156,7 @@ pub async fn run<T: Table>(
             Some(error.clone()),
         ),
         _ => {
-            let text = not_answering();
+            let text = not_answering(&paths);
             (text.clone(), Some(text))
         }
     };
@@ -402,29 +402,17 @@ pub(crate) fn pretty_on(flag: bool) -> bool {
     flag || std::env::var("FRANK_PRETTY").is_ok_and(|value| value == "1")
 }
 
-/// The daemon does not answer: say whether a `frank-daemon` process is still alive. It reads the
-/// process table natively, so `frank status` never waits on a subprocess. A process counts when
-/// either its OS process name or its argv0 basename is `frank-daemon`, so no renaming or wrapper
-/// hides a real daemon. Every match counts, ancestors included: a lane's shell runs under its daemon.
-pub(crate) fn not_answering() -> String {
-    let mut pids: Vec<i32> = frank_proc::process_table::process_table()
-        .into_iter()
-        .filter(|entry| {
-            entry.comm == "frank-daemon"
-                || frank_proc::process_table::arg0(entry.pid).as_deref() == Some("frank-daemon")
-        })
-        .map(|entry| entry.pid)
-        .collect();
-    if pids.is_empty() {
-        return "daemon not answering; no frank-daemon process (gone)".to_string();
+/// The daemon does not answer: say whether this agent folder's daemon is still alive. It is the
+/// same decision `frank doctor` makes (the lifetime lock and the activation record), so another
+/// folder's daemon never counts.
+pub(crate) fn not_answering(paths: &DaemonPaths) -> String {
+    match frank_daemon_control::daemon_spawn::holder(paths) {
+        Some(holder) => format!(
+            "daemon not answering; a frank-daemon process is alive (pid {})",
+            holder.pid
+        ),
+        None => "daemon not answering; no frank-daemon process in this agent folder (gone)".to_string(),
     }
-    pids.sort_unstable();
-    let pids = pids
-        .iter()
-        .map(i32::to_string)
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!("daemon not answering; a frank-daemon process is alive (pid {pids})")
 }
 
 /// A settings path: `~` expands, and a relative path joins onto `base` when one is given.
@@ -933,14 +921,19 @@ fn top_improvements<T: Table>(settings: &frank_settings::Settings, json: bool) -
             return Value::Null;
         }
     };
-    let Ok(text) = std::fs::read_to_string(&file) else {
-        if !json {
-            println!(
-                "top improvements: none (ledger {} unreadable)",
-                file.display()
-            );
+    let text = match std::fs::read_to_string(&file) {
+        Ok(text) => text,
+        // A ledger that does not exist yet (a fresh install) has no rows.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(_) => {
+            if !json {
+                println!(
+                    "top improvements: none (ledger {} unreadable)",
+                    file.display()
+                );
+            }
+            return Value::Null;
         }
-        return Value::Null;
     };
     // Columns: 0 lane, 1 label, 2 seat, 3 minutes, ..., 15 improvement, 16 trigger, 17 save_s.
     // Rows borrow from `text`; the trigger is cut to 60 chars only for the rows shown.

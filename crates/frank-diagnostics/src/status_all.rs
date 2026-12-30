@@ -98,7 +98,7 @@ pub async fn run<T: Table>(trust_override: Option<bool>, pretty: bool) -> Result
             "daemon pid {} ({}): lane list failed ({error})",
             s.pid, s.build
         ),
-        _ => status::not_answering(),
+        _ => status::not_answering(&paths),
     };
     println!("{headline}");
     println!("{}", install_line(update, &setup.agent_dir));
