@@ -92,7 +92,10 @@ pub async fn run<T: Table>(
         })
     };
 
-    let status = frank_daemon_control::daemon_spawn::probe(&paths.socket()).await;
+    // The same wait `frank daemon status` and `frank doctor` give their probe (`daemon.startTimeoutMs`),
+    // so a loaded daemon that answers late is still answering.
+    let start_wait = Duration::from_millis(settings.get::<DaemonSettings>().start_timeout_ms);
+    let status = frank_daemon_control::daemon_probe::probe_within(&paths, start_wait).await;
     // #249 (status-local): `frank status` is called every turn, so its lane read is bounded at
     // 5s whatever `rpc.callTimeoutSecs` reads, and a timeout at that bound is no answer. The
     // bound rides `lanes_with_hello`'s limit, which `within_call` runs under tokio's timeout.

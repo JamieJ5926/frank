@@ -27,7 +27,7 @@ fn reloading(paths: &DaemonPaths) -> bool {
 
 /// The daemon's status, or `None` when nothing answers on `paths.socket()` within `wait`. A
 /// refused or missing socket, an error reply, or a protocol mismatch is `None` at once; a late
-/// reply is asked again on a new connection until `wait` expires, so a lagging loop still answers.
+/// reply is waited for on the same connection until `wait` expires, so a slow daemon still answers.
 /// A connection cut is also retried after `daemon_spawn::POLL` while a reload is in flight or a
 /// non-draining holder is alive, so a status probe rides out an in-place reload's exec; a draining
 /// or absent daemon still answers `None` at once.
@@ -35,15 +35,12 @@ pub async fn probe_within(paths: &DaemonPaths, wait: Duration) -> Option<DaemonS
     let socket = paths.socket();
     let deadline = Instant::now() + wait;
     loop {
-        let window = deadline
-            .saturating_duration_since(Instant::now())
-            .min(daemon_spawn::PROBE_TIMEOUT);
+        let window = deadline.saturating_duration_since(Instant::now());
         let attempt = async {
             let mut client = UnixClient::connect(&socket).await?;
             client.status().await
         };
         match tokio::time::timeout(window, attempt).await {
-            Err(_) if Instant::now() < deadline => {}
             Ok(Err(error))
                 if Instant::now() < deadline && connection_cut(&error) && reloading(paths) =>
             {

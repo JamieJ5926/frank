@@ -14,7 +14,7 @@ use chrono::{DateTime, Local, NaiveDateTime, Utc};
 use frank_archive::accounts;
 use frank_archive::metrics::cost_split::{self, ProviderKind};
 use frank_daemon_control::host::probe_peers;
-use frank_daemon_control::{awake, daemon_spawn};
+use frank_daemon_control::{awake, daemon_probe, daemon_spawn};
 use frank_loader::Seats;
 use frank_loadbalance::disk::disk_floor;
 use frank_rpc::client::UnixClient;
@@ -100,9 +100,12 @@ pub async fn run<U: UpdateTarget, F: ReplyFailure>(trust_override: Option<bool>,
     };
     let update = U::resolve(settings, &setup.agent_dir);
 
-    let probe = daemon_spawn::probe(&paths.socket()).await;
+    // The same wait `frank daemon status` gives its probe (`daemon.startTimeoutMs`): a loaded daemon
+    // that answers late is still answering, so only a daemon that stays silent for that long is no answer.
+    let wait = Duration::from_millis(daemon.start_timeout_ms);
+    let probe = daemon_probe::probe_within(&paths, wait).await;
     let lane_probe = if lanes_elsewhere {
-        daemon_spawn::probe(&lane_paths.socket()).await
+        daemon_probe::probe_within(&lane_paths, wait).await
     } else {
         probe.clone()
     };
