@@ -1069,6 +1069,8 @@ async fn answer_item(
     } else {
         text.to_owned()
     };
+    // The call's answers, once this answer completes it: delivered to the chat after the answer is recorded.
+    let mut delivery = None;
     if let Some(ask) = ask {
         // Every question of the call must have an answer: this one's, and each other one's stored answer.
         let items = call_items(&ask.session, &ask.call);
@@ -1085,11 +1087,18 @@ async fn answer_item(
                 .iter()
                 .map(|sibling| question_of(sibling, &ask.call))
                 .collect();
-            let entry = daemon
-                .registry()
-                .session(&ask.session)
-                .ok_or_else(|| format!("session {} is not loaded", ask.session))?;
-            deliver_ask_answer(daemon.registry(), &entry, &ask.call, &questions, answers).await?;
+            delivery = Some((ask.session, ask.call, questions, answers));
+        }
+    }
+    // A loaded chat takes its answer before the item settles, as its waiting ask needs. A chat that is not
+    // loaded cannot take it: the answer is still recorded, below, so the question leaves NEEDS YOU.
+    let mut undelivered = None;
+    if let Some((session, call, questions, answers)) = delivery {
+        match daemon.registry().session(&session) {
+            Some(entry) => {
+                deliver_ask_answer(daemon.registry(), &entry, &call, &questions, answers).await?;
+            }
+            None => undelivered = Some(session),
         }
     }
     // A lane's answer is sent before the item settles. For its BLOCKED stop report, a lane that
@@ -1147,6 +1156,9 @@ async fn answer_item(
         }
         Err(error) => return Err(format!("inbox task did not finish: {error}")),
     };
+    if let Some(session) = undelivered {
+        return Err(format!("session {session} is not loaded: the answer is recorded, not delivered"));
+    }
     if item.kind != InboxKind::Question && !matches!(item.from, Source::Lane(_)) {
         notify_poster(daemon.registry(), &answered).await;
     }
