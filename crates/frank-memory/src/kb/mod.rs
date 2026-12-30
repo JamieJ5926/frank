@@ -323,7 +323,7 @@ pub fn map(words: &[String], location: &KbLocation) -> Result<String> {
     Ok(out)
 }
 
-/// Writes one entry as `<kb dir>/<id>.md`, then refreshes the archive's `doc` table so the new note
+/// Writes one entry as `<kb dir>/<id>.md`, then indexes it in the archive's `doc` table so the new note
 /// is searchable at once. The id is the topic's slug, `-`, and the UTC time to the second; a second
 /// entry in the same second gets a `-2`, `-3`, ... suffix.
 pub fn add(
@@ -451,7 +451,7 @@ pub fn add(
     }
 }
 
-/// Re-indexes `docs/` and the kb dir into the archive's `doc` table. `docs/` goes first: a document
+/// Indexes `docs/` and the new note into the archive's `doc` table. `docs/` goes first: a document
 /// under both folders is labelled `docs`, whichever folder the knowledge base is set to. The note at
 /// `note` is already on disk when this runs; a failure here leaves it there and says so.
 fn refresh_index(
@@ -462,8 +462,7 @@ fn refresh_index(
 ) -> Result<(), KbError> {
     let refresh = || -> Result<()> {
         let conn = session_archive::open(archive, location.archive_busy_timeout_ms)?;
-        session_archive::archive_doc_root(&conn, &location.docs_dir, now_ms)?;
-        session_archive::archive_doc_root(&conn, &location.dir, now_ms)?;
+        session_archive::archive_kb_note(&conn, &location.docs_dir, &location.dir, note, now_ms)?;
         Ok(())
     };
     refresh().map_err(|error| {

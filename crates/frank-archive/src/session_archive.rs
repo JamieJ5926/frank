@@ -2488,15 +2488,24 @@ fn archive_docs(
     if !root.is_dir() {
         return Ok(());
     }
-    let owns_source = claimed.is_some();
     let root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    let source = root
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let source = source_name(&root);
     let mut files = Vec::new();
     walk_docs(&root, &mut files, &mut report.warnings);
     files.sort();
+    store_docs(conn, files, claimed, &source, now_ms, report)
+}
+
+/// Stores each of `files` in `doc` under `source`, as `archive_docs` describes.
+fn store_docs(
+    conn: &Connection,
+    files: Vec<PathBuf>,
+    claimed: Option<&mut HashSet<String>>,
+    source: &str,
+    now_ms: i64,
+    report: &mut Report,
+) -> anyhow::Result<()> {
+    let owns_source = claimed.is_some();
     report.docs_seen += files.len();
     let mut taken = Vec::new();
     let mut writes = Vec::new();
@@ -2566,18 +2575,40 @@ fn archive_docs(
     Ok(())
 }
 
-/// Stores the markdown files under one `root` in `doc`, as `archive` does for `docRoots`, for a
-/// caller that indexes its own folder (the knowledge base). The caller does not own the `source` of
-/// a row it finds, so a document `docRoots` labels keeps that label. The new and changed documents get
-/// their tags. The report's warnings are the files it could not read.
-pub fn archive_doc_root(conn: &Connection, root: &Path, now_ms: i64) -> anyhow::Result<Report> {
+/// A `doc` row's `source`: the name of the folder its file was indexed under.
+fn source_name(root: &Path) -> String {
+    root.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// What `frank kb add` indexes: the markdown files under `docs`, then the one `note` it wrote in
+/// `note_dir`, as `archive` stores them. The rest of `note_dir` is left to the archive passes: a
+/// shared vault holds tens of thousands of files. It does not own the `source` of a row it finds, so
+/// a document `docRoots` labels keeps that label. The new and changed documents get their tags. The
+/// report's warnings are the files it could not read.
+pub fn archive_kb_note(
+    conn: &Connection,
+    docs: &Path,
+    note_dir: &Path,
+    note: &Path,
+    now_ms: i64,
+) -> anyhow::Result<Report> {
     let mut report = Report::default();
-    archive_docs(conn, root, None, now_ms, &mut report)?;
+    archive_docs(conn, docs, None, now_ms, &mut report)?;
+    // Canonical, as the walk of a canonical root spells them.
+    let note = fs::canonicalize(note)?;
+    let note_dir = fs::canonicalize(note_dir)?;
+    // A note under `docs` was stored by the walk above and keeps its label.
+    store_docs(
+        conn,
+        vec![note],
+        None,
+        &source_name(&note_dir),
+        now_ms,
+        &mut report,
+    )?;
     doc_tags::refresh(conn)?;
-    // The documents are stored by now, so a lane that cannot be tagged does not fail them.
-    if let Err(error) = lane_tags::refresh(conn) {
-        lose_or_warn(&mut report, "lane tags", &error);
-    }
     Ok(report)
 }
 
@@ -3929,7 +3960,7 @@ pub fn run(env: &RunEnv<'_>, flags: &Flags, now_ms: i64) -> anyhow::Result<RunOu
     if let Some(line) = report.lane_repair.line() {
         eprintln!("frank: {line}");
     }
-    // The project's `docs/` and then `kb.dir` are indexed after the `docRoots` roots, as `kb add` indexes them.
+    // The project's `docs/` and then `kb.dir` are indexed after the `docRoots` roots.
     // They claim nothing, so they never relabel a row a `docRoots` root owns. An empty `kb.dir` (the default)
     // names no kb folder, so only `docs/` is added.
     let mut kb_roots = vec![env.cwd.join(KB_DOCS_DIR)];

@@ -514,7 +514,7 @@ WHERE s.owner_table = 'lane_tagged' AND s.tag LIKE 'seat-%' AND o.tag LIKE 'outc
 GROUP BY 1, 2 ORDER BY 3 DESC;
 ```
 
-`frank sessions archive` and `frank kb add` derive the tags from the stored rows, so lanes archived by an older build get theirs on the first run. `lane_tagged.tags` holds what was last derived for a lane. Only a lane whose tags came out different is written again, with its old tags replaced, so a second run writes nothing. A lane that has left `lane_runs` loses its tags. An older build stored the bake-off tags under `owner_table` `lane_runs`; the first run drops those rows.
+`frank sessions archive` derives the tags from the stored rows, so lanes archived by an older build get theirs on the first run. `lane_tagged.tags` holds what was last derived for a lane. Only a lane whose tags came out different is written again, with its old tags replaced, so a second run writes nothing. A lane that has left `lane_runs` loses its tags. An older build stored the bake-off tags under `owner_table` `lane_runs`; the first run drops those rows.
 
 `frank sessions tags --tag outcome-landed` prints the lanes with that tag by name, and after them the root chats that started such a lane.
 
