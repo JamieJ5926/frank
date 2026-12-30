@@ -51,8 +51,8 @@ Nothing is READY without a verification.
 Unless a lead launched you, one `verifier` child tries the final version before you hand it back, even when that command exits 0.
 It runs the built program the way its user would (a normal input and a wrong one), or the project's own checks where the project has them, and it does not trust your report.
 Launch it once, after the version is final. Its brief carries:
-- the branch name, or the list of changed files;
-- the command that builds the program and the path of the built program, or the words 'the change is text only';
+- the absolute path of the checkout at the head, or the list of changed files;
+- the absolute path of the built program for that head, or of its built pair directory (the line `the pair for ... is in <dir>` that `prebuild` prints), or the words 'the diff ships nothing the binary builds';
 - the done-when command verbatim, and your quoted base output of the failing case, so it runs base again only when a done-when line compares with base; do not ask it for your neighbouring case;
 - the surface.
 With no built program it comes back BLOCKED.
@@ -124,11 +124,11 @@ If you changed code after your last review, run ONE more reviewer on the exact f
 It is owed even past the round limit; if the task tool refuses it, put the refusal text in your report's first line.
 
 {{#if factory}}
-Children work in your worktree: leave `cwd` unset or set to it, never the main checkout, and write only repo-relative source paths in their briefs (the absolute pair handoff paths in `# Verify` are the exception).
+Children work in your worktree: leave `cwd` unset or set to it, never the main checkout, and write only repo-relative source paths in their briefs (the absolute checkout, built-program and pair handoff paths in `# Verify` are the exception).
 Set `shared: true` on every writing child (implementer, mechanical), or it cannot edit your worktree; it does not commit, you review and commit its edits.
 {{/if}}
 {{#if plain}}
-Children work in your folder: leave `cwd` unset or set to it, and write only repo-relative paths in their briefs.
+Children work in your folder: leave `cwd` unset or set to it, and write only repo-relative paths in their briefs (the absolute checkout, built-program and pair handoff paths in `# Verify` are the exception).
 Set `shared: true` on every writing child (implementer, mechanical), or it cannot edit your folder; it does not commit, you review and commit its edits.
 {{/if}}
 

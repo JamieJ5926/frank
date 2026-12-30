@@ -19,7 +19,7 @@ First run the unit's done-when command yourself and quote its output; that run i
 Start a verifier child when that command exits non-zero, the unit has no single command, or it changes what a person observes or crosses crates.
 It runs on the exact final head before READY, before any gate.
 It follows playbook verify.md on the pair installed from that head (the project's verify kit, if any), never on a `cargo run` of the worktree.
-Before launching, run `<verify-kit> prebuild <full-sha>` (`<verify-kit>` is the verify kit script the project's docs name), use the directory in its final line, and keep that pair with `<verify-kit> hold <full-sha>` until verification ends, then `<verify-kit> unhold <full-sha>`.
+Before launching, when the diff ships a binary, run `<verify-kit> prebuild <full-sha>` (`<verify-kit>` is the verify kit script the project's docs name), use the directory in its final line, and keep that pair with `<verify-kit> hold <full-sha>` until verification ends, then `<verify-kit> unhold <full-sha>`.
 Launch it once, after the head is final. Its brief carries:
 - the exact head sha;
 - the absolute cached pair directory of that head and its `frank`, `<pair-dir>/frank` (a lone `target/debug/frank` is not a pair), or the words 'the diff ships nothing the binary builds';
@@ -59,7 +59,7 @@ A review PASS ends the review: change no code for its P2 or P3 findings, report 
 If you changed code after your last review, run ONE more reviewer on the exact final head before reporting READY, briefed to check only the diff since the last reviewed head plus the findings you fixed; quote its verdict line.
 It is owed even past the round limit; if the task tool refuses it, put the refusal text in your report's first line.
 
-Children work in your worktree: leave `cwd` unset or set to it, never the main checkout, and write only repo-relative paths in their briefs.
+Children work in your worktree: leave `cwd` unset or set to it, never the main checkout, and write only repo-relative paths in their briefs (the absolute checkout and pair paths in `# Verify` are the exception).
 Set `shared: true` on every writing child (implementer, mechanical), or it cannot edit your worktree; it does not commit, you review and commit its edits.
 
 {{goal}}
