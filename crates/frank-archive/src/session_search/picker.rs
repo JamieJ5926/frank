@@ -59,10 +59,12 @@ pub struct PreviewLine {
 }
 
 /// The paths of the root chats in `listings` that match `query`, under `dir` when it is set. A term
-/// matches a session when it is a case-insensitive substring of the session's name, id, project or
-/// first message, or when one of its archived messages whose role is in `roles` holds it as whole words
-/// (`match_term`). Different terms may match in different entries. A term shorter than
-/// `MIN_INDEXED_CHARS` matches the metadata only. Without `conn` only the metadata is matched.
+/// matches a session when it is a case-insensitive substring of the session's name or first message,
+/// or when one of its archived messages whose role is in `roles` holds it as whole words
+/// (`match_term`). The project name is matched only when `dir` is `None` (all projects), where the
+/// picker row shows it; the id is never read. Different terms may match in different entries. A term
+/// shorter than `MIN_INDEXED_CHARS` matches the metadata only. Without `conn` only the metadata is
+/// matched.
 pub fn matching_paths(
     conn: Option<&Connection>,
     query: &Query,
@@ -78,10 +80,11 @@ pub fn matching_paths(
         if dir.is_some_and(|dir| !path.starts_with(dir)) {
             continue;
         }
+        let project = dir.is_none().then_some(listing.project.as_str());
         let unmatched: Vec<&String> = query
             .terms
             .iter()
-            .filter(|term| !metadata_matches(listing, term))
+            .filter(|term| !metadata_matches(listing, project, term))
             .collect();
         if unmatched.is_empty() {
             found.insert(path);
@@ -114,14 +117,13 @@ pub fn matching_paths(
     Ok(found)
 }
 
-fn metadata_matches(listing: &SessionListing, term: &str) -> bool {
+fn metadata_matches(listing: &SessionListing, project: Option<&str>, term: &str) -> bool {
     [
         listing.name.as_deref().unwrap_or_default(),
-        listing.id.as_str(),
-        listing.project.as_str(),
         listing.first_message.as_str(),
     ]
-    .iter()
+    .into_iter()
+    .chain(project)
     .any(|field| field.to_lowercase().contains(term))
 }
 

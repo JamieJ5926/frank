@@ -734,12 +734,9 @@ fn session_rows(
                     .name
                     .iter()
                     .map(String::as_str)
-                    .chain([
-                        frank_runtime::own_text(&session.first_message),
-                        kind,
-                        session.project.as_str(),
-                        busy.unwrap_or_default(),
-                    ])
+                    .chain([frank_runtime::own_text(&session.first_message), kind])
+                    .chain(all_projects.then_some(session.project.as_str()))
+                    .chain([busy.unwrap_or_default()])
                     .collect::<Vec<_>>()
                     .join(" "),
                 default: false,
