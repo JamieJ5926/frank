@@ -1,12 +1,7 @@
-use std::fs;
-use std::path::Path;
-
-use anyhow::ensure;
-use frank_archive::index;
 use frank_archive::metrics::{self, Filter, GroupBy};
 use frank_runtime::runtime::setup::Setup;
 
-use super::super::{Ctx, Part, Row, Unit};
+use super::super::{Part, Row, Unit};
 use super::{TUI_COLS, TUI_ROWS, TuiSample, median};
 
 pub(super) fn tui_rows(found: &[TuiSample]) -> Vec<Row> {
@@ -59,36 +54,19 @@ pub(super) fn tui_rows(found: &[TuiSample]) -> Vec<Row> {
     rows
 }
 
-/// Reads a copy of the user's metrics index, so the real file is never opened for writing and no
+/// Reads the user's metrics index read-only, so the real file is never opened for writing and no
 /// catch-up runs: the numbers are the calls the index held at the last `frank usage` or `frank ttft`.
-pub(super) fn provider_rows(ctx: &Ctx, setup: &Setup) -> anyhow::Result<Vec<Row>> {
-    let source = setup.index_location().path()?;
-    ensure!(source.exists(), "no metrics index at {}", source.display());
-    let dir = ctx.scratch.join("model-calls");
-    fs::create_dir_all(&dir)?;
-    let copy = dir.join("metrics.sqlite");
-    fs::copy(&source, &copy)?;
-    for suffix in ["-wal", "-shm"] {
-        let mut from = source.clone().into_os_string();
-        from.push(suffix);
-        let mut to = copy.clone().into_os_string();
-        to.push(suffix);
-        if Path::new(&from).exists() {
-            fs::copy(&from, &to)?;
-        }
-    }
-    let busy_timeout_ms = setup
-        .loaded
-        .settings
-        .get::<frank_settings::metrics::MetricsSettings>()
-        .busy_timeout_ms;
-    let conn = index::open(&copy, busy_timeout_ms)?;
-    metrics::ensure_generation(&conn)?;
+pub(super) fn provider_rows(setup: &Setup) -> anyhow::Result<Vec<Row>> {
+    let location = setup.index_location();
+    let source = location.path()?;
+    let Some(store) = location.open_read_only()? else {
+        anyhow::bail!("no metrics index at {}", source.display());
+    };
     let filter = Filter {
         outcome: Some("ok".to_owned()),
         ..Filter::default()
     };
-    let report = metrics::report(&conn, &filter, Some(GroupBy::Provider), true)?;
+    let report = metrics::report(&store.conn, &filter, Some(GroupBy::Provider), true)?;
     let mut rows = Vec::new();
     for group in report.groups {
         let provider = group.key.unwrap_or_else(|| "?".to_owned());

@@ -6,8 +6,8 @@
 //! dir. Every tool row carries a raw-OS floor measured beside it, and its limiter is picked from
 //! the tool-to-floor ratio.
 //!
-//! Subagents and recorded rows: read from a scratch copy of the real metrics index, so the real one
-//! is never opened for write.
+//! Subagents and recorded rows: read the real metrics index read-only, never a copy of it and never
+//! opened for write.
 
 use std::io::{Read as _, Write as _};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -41,7 +41,7 @@ const SPAN_PART: Part = Part::Subagents;
 pub fn measure(ctx: &Ctx) -> Vec<Row> {
     let mut rows = tool_rows(ctx);
     rows.extend(lane_rows(ctx));
-    rows.extend(recorded_rows(ctx));
+    rows.extend(recorded_rows());
     rows
 }
 
@@ -745,67 +745,27 @@ fn recorded_skips(why: &str) -> Vec<Row> {
     ]
 }
 
-fn recorded_rows(ctx: &Ctx) -> Vec<Row> {
+fn recorded_rows() -> Vec<Row> {
     let setup = match Setup::load(Some(false)) {
         Ok(setup) => setup,
         Err(error) => return recorded_skips(&format!("Setup::load: {error:#}")),
     };
-    let copy = ctx.scratch.join("metrics-copy.sqlite");
-    let source = match setup.index_location().path() {
+    let location = setup.index_location();
+    let source = match location.path() {
         Ok(path) => path,
         Err(error) => return recorded_skips(&format!("index path: {error:#}")),
     };
     if !source.is_file() {
         return recorded_skips(&format!("no metrics index at {}", source.display()));
     }
-    let mut wal = source.clone().into_os_string();
-    wal.push("-wal");
-    let wal = std::path::PathBuf::from(wal);
-    let mut copy_wal = copy.clone().into_os_string();
-    copy_wal.push("-wal");
-    let copied = std::fs::copy(&source, &copy).and_then(|_| {
-        if wal.is_file() {
-            std::fs::copy(&wal, &copy_wal).map(drop)
-        } else {
-            Ok(())
-        }
-    });
-    if let Err(error) = copied {
-        return recorded_skips(&format!("copying the metrics index: {error}"));
-    }
-    let location = frank_archive::index::Location {
-        agent_dir: ctx.scratch.clone(),
-        metrics_db: Some(std::path::PathBuf::from("metrics-copy.sqlite")),
-        legacy_search_db: None,
-        busy_timeout_ms: setup
-            .loaded
-            .settings
-            .get::<frank_settings::metrics::MetricsSettings>()
-            .busy_timeout_ms,
-    };
-    let store = match location.open() {
-        Ok(store) => store,
-        Err(error) => return recorded_skips(&format!("opening the index copy: {error:#}")),
+    // Read the live index as it stands: catching it up from the session files writes to it, and
+    // copying it first is the whole-file copy this part used to make.
+    let store = match location.open_read_only() {
+        Ok(Some(store)) => store,
+        Ok(None) => return recorded_skips(&format!("no metrics index at {}", source.display())),
+        Err(error) => return recorded_skips(&format!("opening the metrics index: {error:#}")),
     };
     let now_ms = i64::try_from(frank_types::now_ms()).unwrap_or(i64::MAX);
-    if let Ok(root) = setup.sessions_root(None) {
-        let parts = frank_archive::index::Parts {
-            metrics: true,
-            search_live_secs: None,
-            error_text_max_bytes: setup
-                .loaded
-                .settings
-                .get::<frank_settings::metrics::MetricsSettings>()
-                .error_text_max_bytes,
-        };
-        let _ = frank_archive::index::catch_up(
-            &store.conn,
-            &root,
-            parts,
-            now_ms,
-            frank_archive::index::UNBOUNDED,
-        );
-    }
     let since = now_ms - RECORDED_WINDOW_DAYS * 86_400_000;
     let mut rows = Vec::new();
     for part in [

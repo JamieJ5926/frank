@@ -46,7 +46,7 @@ pub fn measure(ctx: &Ctx) -> Vec<Row> {
     let mut rows = Vec::new();
     rows.extend(sessions(ctx, &work, setup.as_ref().ok()));
     rows.extend(tui(ctx, setup.as_ref().ok()));
-    rows.extend(model_calls(ctx, setup.as_ref().ok()));
+    rows.extend(model_calls(setup.as_ref().ok()));
     rows
 }
 
@@ -713,7 +713,7 @@ fn tui_samples(ctx: &Ctx, setup: &Setup) -> anyhow::Result<Vec<TuiSample>> {
     Ok(found)
 }
 
-fn model_calls(ctx: &Ctx, setup: Option<&Setup>) -> Vec<Row> {
+fn model_calls(setup: Option<&Setup>) -> Vec<Row> {
     const NAMES: [&str; 3] = [
         "time to first token p50",
         "total latency p50",
@@ -722,7 +722,7 @@ fn model_calls(ctx: &Ctx, setup: Option<&Setup>) -> Vec<Row> {
     let Some(setup) = setup else {
         return no_setup(Part::ModelCalls, &NAMES);
     };
-    match provider_rows(ctx, setup) {
+    match provider_rows(setup) {
         Ok(rows) if rows.is_empty() => NAMES
             .iter()
             .map(|name| {
