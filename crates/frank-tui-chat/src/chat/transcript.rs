@@ -3057,7 +3057,9 @@ pub(super) fn wrapped_rows(
                 )
             };
             spans.extend(runs(&row, look, ink));
-            Row::text(Line::from(spans), start, join).with_links(link_runs(&row, text_at, look))
+            Row::text(Line::from(spans), start, join)
+                .with_links(link_runs(&row, text_at, look))
+                .with_verbatim(literal)
         })
         .collect()
 }
@@ -3160,6 +3162,7 @@ fn paragraph_rows(paragraphs: &[PlanParagraph], look: &Look, ink: Ink, width: us
                     spans.extend(runs(&row, look, ink));
                     Row::text(Line::from(spans), start, join)
                         .with_links(link_runs(&row, text_at, look))
+                        .with_verbatim(paragraph.literal)
                 })
                 .collect::<Vec<Row>>()
         })
@@ -3291,7 +3294,7 @@ fn pack_cells(cells: &[Cell], width: usize, literal: bool, mut emit: impl FnMut(
                 && used + cells_width(gap) + word_w > width;
             if overflows {
                 rows += 1;
-                emit(Emit::Row(Join::Space));
+                emit(Emit::Row(Join::Space(gap.len())));
                 used = 0;
                 row_empty = true;
             } else {
@@ -3318,7 +3321,7 @@ fn pack_cells(cells: &[Cell], width: usize, literal: bool, mut emit: impl FnMut(
             let word_w = cells_width(&cells[word_start..index]);
             if !row_empty && used + 1 + word_w > width {
                 rows += 1;
-                emit(Emit::Row(Join::Space));
+                emit(Emit::Row(Join::Space(1)));
                 used = 0;
                 row_empty = true;
             }

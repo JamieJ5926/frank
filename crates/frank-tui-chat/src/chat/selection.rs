@@ -28,8 +28,8 @@ pub enum Join {
     Skip,
     /// The row starts a new logical line.
     Line,
-    /// The row continues the line above after a wrap that dropped a space.
-    Space,
+    /// The row continues the line above after a wrap that dropped this many source spaces.
+    Space(usize),
     /// The row continues the line above after a word broken in the middle.
     Glue,
 }
@@ -40,6 +40,9 @@ pub struct RowMap {
     pub start: u16,
     pub end: u16,
     pub join: Join,
+    /// The text keeps every space it painted (a user's literal text): copy keeps the spaces at
+    /// the row's end and a row of only spaces, instead of trimming them.
+    pub verbatim: bool,
 }
 
 impl RowMap {
@@ -48,12 +51,14 @@ impl RowMap {
         start: 0,
         end: 0,
         join: Join::Line,
+        verbatim: false,
     };
     /// A row that is all border or hint.
     pub const SKIP: RowMap = RowMap {
         start: 0,
         end: 0,
         join: Join::Skip,
+        verbatim: false,
     };
 }
 
@@ -96,6 +101,7 @@ impl Row {
                 start: clamp_col(start),
                 end: clamp_col(end.max(start)),
                 join,
+                verbatim: false,
             },
             line,
             links: Vec::new(),
@@ -118,6 +124,12 @@ impl Row {
     /// This row with the hyperlinks its cells carry.
     pub fn with_links(mut self, links: Vec<LinkRun>) -> Self {
         self.links = links;
+        self
+    }
+
+    /// This row with its text kept verbatim (see [`RowMap::verbatim`]).
+    pub fn with_verbatim(mut self, verbatim: bool) -> Self {
+        self.map.verbatim = verbatim;
         self
     }
 
@@ -163,7 +175,7 @@ pub fn soft_joins(text: &str, pieces: &[String]) -> Vec<Join> {
         } else if gap.is_empty() {
             Join::Glue
         } else {
-            Join::Space
+            Join::Space(1)
         };
         match body.strip_prefix(piece.as_str()) {
             Some(after) => {
@@ -174,7 +186,7 @@ pub fn soft_joins(text: &str, pieces: &[String]) -> Vec<Join> {
                 joins.push(if join == Join::Line {
                     Join::Line
                 } else {
-                    Join::Space
+                    Join::Space(1)
                 });
                 rest = "";
             }
@@ -520,12 +532,18 @@ pub fn copy_text<'a>(
         }
         let (lo, hi) = columns(selection, row, map);
         let text = slice(line, map, lo, hi);
-        let text = text.trim_end();
+        let text = if map.verbatim {
+            text.as_str()
+        } else {
+            text.trim_end()
+        };
         if started {
             match map.join {
                 Join::Line => out.push('\n'),
-                Join::Space if !text.is_empty() => out.push(' '),
-                Join::Skip | Join::Space | Join::Glue => {}
+                Join::Space(gap) if !text.is_empty() => {
+                    out.extend(std::iter::repeat_n(' ', gap));
+                }
+                Join::Skip | Join::Space(_) | Join::Glue => {}
             }
         }
         started = true;
