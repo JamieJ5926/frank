@@ -309,7 +309,6 @@ const ROUTABLE_CMDS: &[&str] = &[
     "cargo_test",
     "cargo_nextest",
     "cargo_run",
-    "cargo_metadata",
 ];
 
 /// Places one job: with figures, the figures decision; without, the route of `build.remote` for
