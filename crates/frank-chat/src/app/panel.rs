@@ -2968,9 +2968,10 @@ impl super::Ui<'_> {
     /// same row selected. With the column focused the view owns the keys: its composer owns the text,
     /// so the chat's root input is not consulted. Send goes to the view, which sends the composer's
     /// text or closes itself when the composer is empty. Unfocused, a list open on the main input takes
-    /// Esc before the view does. While an ask picker is open the view's focused key handling yields, so
-    /// the picker takes the keys; the view's Interrupt key still closes it and alt+j and alt+k still
-    /// scroll it, and the focused swallow does not run. Says whether it took the key.
+    /// Esc before the view does; a file scan
+    /// still running has drawn no list, so it does not. While an ask picker is open the view's focused
+    /// key handling yields, so the picker takes the keys; the view's Interrupt key still closes it and
+    /// alt+j and alt+k still scroll it, and the focused swallow does not run. Says whether it took the key.
     pub(super) fn lane_view_key(&mut self, key: &KeyEvent) -> bool {
         if !frank_sidebar::lane_detail::is_open() {
             return false;
@@ -2999,7 +3000,7 @@ impl super::Ui<'_> {
             // closes under one.
             let list_takes = match self.state.overlay {
                 Overlay::Settings(_) => true,
-                Overlay::Complete { drawer: false, .. } | Overlay::Scanning { drawer: false, .. } => {
+                Overlay::Complete { drawer: false, .. } => {
                     !self.state.side.focus
                         && self.state.ask.is_none()
                         && self.state.approval_view().is_none()

@@ -1846,6 +1846,12 @@ impl AgentDetail for LaneSessions {
             self.start_paste();
             return true;
         }
+        // Only what is on screen takes Escape from the view. A file scan still running has drawn no
+        // list, so it stops here and the key goes on.
+        let back = self.keys.matches(Action::Interrupt, id);
+        if back {
+            self.tiles[focus].chat.cancel_scan();
+        }
         let popped = id.and_then(|name| {
             self.tiles[focus].chat.with_popup_input(false, |state, buf| {
                 popup_key(state, buf, &self.keys, &self.provider, name, false)
@@ -1856,7 +1862,9 @@ impl AgentDetail for LaneSessions {
             Some(Flow::Send) => {}
             Some(_) => return true,
             None => {
-                if keys::vim_key(vim_mode, &mut self.tiles[focus].chat.input, key) {
+                // Vim keeps Escape for a draft. An empty composer has nothing for Normal mode to edit.
+                let empty = self.tiles[focus].chat.input.lines().iter().all(String::is_empty);
+                if !(back && empty) && keys::vim_key(vim_mode, &mut self.tiles[focus].chat.input, key) {
                     self.refresh_popup(false);
                     return true;
                 }
