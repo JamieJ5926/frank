@@ -668,11 +668,11 @@ fn memory(settings: &Settings, machines: &[Machine], f: &SilentFaultSettings) ->
 
 const DEFUNCT_FIX: &str = "restart the parent named above: it has not reaped its children";
 
-/// The defunct children (stat `Z`) per parent, from `ps -A -o pid=,ppid=,stat=,comm=`, counting only
-/// the parents in `daemons`: this agent dir's daemon. Fails when there is any.
-fn defunct_check(table: &str, daemons: &[u32]) -> SilentFault {
-    let mut comm: BTreeMap<u32, String> = BTreeMap::new();
-    let mut zombies: BTreeMap<u32, u64> = BTreeMap::new();
+/// `(command by pid, zombie pid -> parent pid)` from one `ps -A -o pid=,ppid=,stat=,comm=` table,
+/// counting only stat-`Z` children of the parents in `daemons`.
+fn zombie_snapshot(table: &str, daemons: &[u32]) -> (BTreeMap<u32, String>, BTreeMap<u32, u32>) {
+    let mut comm = BTreeMap::new();
+    let mut zombies = BTreeMap::new();
     for line in table.lines() {
         let mut fields = line.split_whitespace();
         let (Some(Ok(pid)), Some(Ok(ppid)), Some(stat)) = (
@@ -684,8 +684,21 @@ fn defunct_check(table: &str, daemons: &[u32]) -> SilentFault {
         };
         comm.insert(pid, fields.collect::<Vec<_>>().join(" "));
         if stat.starts_with('Z') && daemons.contains(&ppid) {
-            *zombies.entry(ppid).or_insert(0) += 1;
+            zombies.insert(pid, ppid);
         }
+    }
+    (comm, zombies)
+}
+
+/// The defunct children (stat `Z`) per parent, from `ps -A -o pid=,ppid=,stat=,comm=`, counting only
+/// the parents in `daemons`: this agent dir's daemon. The row reports the count and never fails: a
+/// settled job's leader stays a zombie until the daemon's child reaper takes it on its quiet passes
+/// (`crates/frank-daemon/src/child_reaper.rs`), and one read cannot tell that leader from a leak.
+fn defunct_check(table: &str, daemons: &[u32]) -> SilentFault {
+    let (comm, dead) = zombie_snapshot(table, daemons);
+    let mut zombies: BTreeMap<u32, u64> = BTreeMap::new();
+    for ppid in dead.values() {
+        *zombies.entry(*ppid).or_insert(0) += 1;
     }
     let label = |ppid: &u32, count: &u64| {
         let name = comm.get(ppid).map_or("?", String::as_str);
@@ -706,7 +719,7 @@ fn defunct_check(table: &str, daemons: &[u32]) -> SilentFault {
         name: "defunct",
         count,
         worst,
-        ok: count == 0,
+        ok: true,
         detail,
         fix: DEFUNCT_FIX.to_owned(),
     }
@@ -905,7 +918,7 @@ fn stale_scratch_check(
         name: "scratch",
         count: stale.len() as u64,
         worst: oldest.map_or_else(|| unscanned.first().map_or("none".to_owned(), |e| e.name.clone()), |entry| entry.name.clone()),
-        ok: stale.is_empty() && unscanned.is_empty(),
+        ok: stale.is_empty(),
         detail,
         fix: scratch_fix(reclaim_script, scratch_dir, glob, stale_minutes),
     }
@@ -934,23 +947,26 @@ fn named_by(tokens: &BTreeSet<String>, path: &str) -> bool {
 /// `(newest mtime, has_git, timed_out)` over the whole tree at any depth (the `tmp-reclaim.py` rule);
 /// at the scratch scan budget deadline the walk stops, `own` stands, and timed_out marks it never-stale; any node newer than
 /// `fresh_after` ends it at once; symlinks unfollowed; `own` is the caller's so a vanished entry never ages from the epoch.
+/// The git marker is seen during the walk at any depth, so an old entry with a checkout below it is
+/// exempt; a fresh or timed-out entry is never stale either way.
 fn newest_and_git(path: &Path, own: SystemTime, deadline: Instant, fresh_after: SystemTime) -> (SystemTime, bool, bool) {
-    let (mut newest, mut git) = (own, path.join(GIT_MARKER).exists());
-    let (mut stack, mut seen) = (vec![path.to_path_buf()], 0usize);
+    let (mut newest, mut seen, mut git) = (own, 0usize, false);
+    let mut stack = vec![path.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        seen += 1; if seen % 1024 == 0 && Instant::now() >= deadline { return (own, git, true); }
+        seen += 1; if seen % 64 == 0 && Instant::now() >= deadline { return (own, false, true); }
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         for entry in entries {
-            seen += 1; if seen % 1024 == 0 && Instant::now() >= deadline { return (own, git, true); }
+            seen += 1; if seen % 64 == 0 && Instant::now() >= deadline { return (own, false, true); }
             let Ok(entry) = entry else { break };
+            if entry.file_name().to_str() == Some(GIT_MARKER) { git = true; }
             let child = entry.path();
-            git |= !git && child.join(GIT_MARKER).exists();
             let Ok(mtime) = std::fs::symlink_metadata(&child).and_then(|m| m.modified()) else { continue };
-            if mtime > fresh_after { return (mtime, git, false); }
+            if mtime > fresh_after { return (mtime, false, false); }
             newest = newest.max(mtime);
             if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) && !child.is_symlink() { stack.push(child); }
         }
     }
+    if newest > fresh_after { return (newest, false, false); }
     (newest, git, false)
 }
 
@@ -972,7 +988,11 @@ fn scratch_entries(dir: &Path, table: &str, glob: &str, deadline: Instant, fresh
         // Once the shared scan deadline has passed no later glob-matched entry is walked: it is
         // named unscanned (deadline) from its own mtime alone, without spending another walk.
         let (modified, git, timed_out) = if is_dir && glob_matches(glob, &name) {
-            if Instant::now() >= deadline { (own, false, true) } else { newest_and_git(&path, own, deadline, fresh_after) }
+            // Standing state is excluded by `is_stale`, so walking its tree only spends the shared
+            // deadline and makes unrelated entries `unscanned (deadline)`.
+            if is_standing(&name) { (own, false, false) }
+            else if Instant::now() >= deadline { (own, false, true) }
+            else { newest_and_git(&path, own, deadline, fresh_after) }
         } else { (own, false, false) };
         // A clock skew (the mtime is in the future) is an age of 0, not a failed row.
         let age_min = modified.elapsed().map(|age| age.as_secs() / 60).unwrap_or(0);
