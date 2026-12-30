@@ -15,7 +15,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const SETTLE_POLL: Duration = Duration::from_millis(500);
+/// The pause between two looks at the errors a server pushes.
+const PUSH_POLL: Duration = Duration::from_millis(100);
 const CONTENT_MODIFIED: i32 = -32801;
+const METHOD_NOT_FOUND: i32 = -32601;
 /// The protocol's DiagnosticSeverity of an error.
 const ERROR_SEVERITY: u64 = 1;
 
@@ -85,18 +88,27 @@ pub struct Problem {
 pub struct FileErrors {
     /// Relative to the working directory inside it, absolute outside.
     pub path: String,
+    /// The text the server answered for.
+    pub text: String,
     pub errors: Vec<Problem>,
     /// The text of the last different version of the file the server answered for, and its errors then.
     pub before: Option<(String, Vec<Problem>)>,
 }
 
-/// The errors of a pull diagnostics reply; None when it carries no `items`.
-fn problems(reply: &Value) -> Option<Vec<Problem>> {
+/// What one ask about a file's errors came to.
+enum Asked {
+    Answered(FileErrors),
+    /// The server pushes its errors, and those for the current text are not settled yet.
+    Later,
+}
+
+/// The errors in a list of protocol diagnostics; None when `items` is not a list.
+pub(super) fn problems(items: &Value) -> Option<Vec<Problem>> {
     let one_based =
         |value: &Value| -> Option<u32> { u32::try_from(value.as_u64()?).ok()?.checked_add(1) };
-    let items = reply.get("items")?.as_array()?;
     Some(
         items
+            .as_array()?
             .iter()
             .filter(|item| item["severity"].as_u64() == Some(ERROR_SEVERITY))
             .filter_map(|item| {
@@ -130,7 +142,9 @@ struct Server {
     globs: Vec<Pattern>,
     /// Sent as `initializationOptions` in the `initialize` request, when the row sets it.
     initialization_options: Option<Value>,
-    /// One slot per checkout root. Each is taken on the first call for that root, not when the tool
+    /// Whether an edit of one of its files starts it.
+    start_on_edit: bool,
+    /// One slot per checkout root. Each is taken on the first use for that root, not when the tool
     /// set is built: a tool set that never calls this server holds no slot, so it cannot keep a
     /// server alive after the lane that started it ends.
     slots: Mutex<HashMap<PathBuf, Arc<Mutex<Slot>>>>,
@@ -195,6 +209,7 @@ impl Server {
             globs,
             command: server.command.clone(),
             initialization_options: server.initialization_options.clone(),
+            start_on_edit: server.start_on_edit,
             slots: Mutex::default(),
         })
     }
@@ -204,6 +219,8 @@ pub(super) struct Session {
     transport: Transport,
     documents: HashMap<PathBuf, Document>,
     settle_until: Instant,
+    /// Whether it may answer pull diagnostics; false once it refused the method.
+    pulls: bool,
 }
 
 struct Document {
@@ -239,7 +256,9 @@ impl Session {
                     "definition": {"linkSupport": true},
                     "references": {},
                     "hover": {"contentFormat": ["markdown", "plaintext"]},
-                    "documentSymbol": {"hierarchicalDocumentSymbolSupport": true}
+                    "documentSymbol": {"hierarchicalDocumentSymbolSupport": true},
+                    // typescript-language-server pushes nothing to a client that does not name this.
+                    "publishDiagnostics": {"versionSupport": true}
                 }
             }
         });
@@ -256,6 +275,7 @@ impl Session {
             transport,
             documents: HashMap::new(),
             settle_until: Instant::now() + startup_wait,
+            pulls: true,
         })
     }
 
@@ -271,6 +291,7 @@ impl Session {
             None => 1,
         };
         let uri = navigation::file_uri(path);
+        self.transport.expect_pushes(path, version);
         if version == 1 {
             self.transport.notify(
                 "textDocument/didOpen",
@@ -304,13 +325,45 @@ impl Session {
         Ok(())
     }
 
-    /// Keeps a diagnostics reply on the document. An answer from a loading server is not trusted.
-    fn record_errors(&mut self, path: &Path, reply: &Value) -> Option<&Document> {
+    /// The errors the server has for the text of `path` last sent: pulled where it answers that, else
+    /// pushed. None when they are pushed and not settled yet.
+    fn current_errors(
+        &mut self,
+        path: &Path,
+        clean_wait: Duration,
+        until: Instant,
+        stop: &AtomicBool,
+    ) -> Result<Option<Vec<Problem>>, LspError> {
+        if self.pulls {
+            let params = json!({"textDocument": {"uri": navigation::file_uri(path)}});
+            let left = until.saturating_duration_since(Instant::now());
+            let method = Action::Diagnostics.method();
+            match self.settled(method, &params, left, left, until, stop) {
+                Ok(reply) => {
+                    return problems(&reply["items"])
+                        .map(Some)
+                        .ok_or_else(|| LspError::Protocol {
+                            code: None,
+                            message: "the diagnostics answer has no items".to_owned(),
+                        });
+                }
+                Err(LspError::Protocol {
+                    code: Some(METHOD_NOT_FOUND),
+                    ..
+                }) => self.pulls = false,
+                Err(error) => return Err(error),
+            }
+        }
+        self.transport.pushed_errors(path, clean_wait)
+    }
+
+    /// Keeps a diagnostics answer on the document. An answer from a loading server is not trusted.
+    fn record_errors(&mut self, path: &Path, errors: Option<Vec<Problem>>) -> Option<&Document> {
         if self.transport.server_status() == ServerStatus::Busy {
             return None;
         }
         let document = self.documents.get_mut(path)?;
-        document.errors = problems(reply);
+        document.errors = errors;
         Some(document)
     }
 
@@ -455,14 +508,102 @@ impl LspService {
         })
     }
 
-    /// None when no running server covers the file or it gave no usable answer by `until`.
-    /// Never starts a server, and leaves its idle time alone.
-    pub fn running_errors(
+    /// Whether an edit of `file` starts its server (`startOnEdit`).
+    pub fn starts_on_edit(&self, file: &str) -> bool {
+        self.edit_target(file).is_some()
+    }
+
+    /// The canonical path of `file`, its root and its server, when that server is one an edit starts.
+    fn edit_target(&self, file: &str) -> Option<(PathBuf, PathBuf, &Server)> {
+        let (path, root) = self.resolve_file(file).ok()?;
+        let server = self.server_for(&path, &root).ok()?;
+        server.start_on_edit.then_some((path, root, server))
+    }
+
+    /// Starts the server of `file` when an edit starts it and it is not running, and sends it the file's
+    /// text, so its analysis is under way before the first question. Says nothing when it cannot start:
+    /// the program may not be installed.
+    pub fn start_for_edit(&self, file: &str, stop: &AtomicBool) {
+        let Some((path, root, server)) = self.edit_target(file) else {
+            return;
+        };
+        let shared = self.slot(server, &root);
+        // A held lock means another call is starting the server or using it.
+        let Some(mut slot) = try_lock(&shared) else {
+            return;
+        };
+        // Read under the lock, so a slower thread cannot send an older text after a newer one.
+        let Ok(text) = fs::read_to_string(&path) else {
+            return;
+        };
+        let language_id = language_id_for(&server.key, &path);
+        if let Some(session) = slot.session.as_mut() {
+            if session.sync_document(&path, &language_id, &text).is_err() {
+                slot.session = None;
+            }
+            return;
+        }
+        let Ok(mut session) = Session::start(
+            server,
+            &root,
+            self.startup_wait,
+            self.request_timeout,
+            SETTLE_POLL,
+            stop,
+            self.max_payload,
+        ) else {
+            return;
+        };
+        if session.sync_document(&path, &language_id, &text).is_err() {
+            return;
+        }
+        slot.session = Some(session);
+        slot.last_used = Instant::now();
+        slot.idle_stop = self.idle_stop;
+        pool::arm(&shared, &mut slot);
+    }
+
+    /// Asks the running servers about `files` and hands `tell` each file's answer: None when no running
+    /// server covers the file or it gave no usable answer in time. `open` is called just before the first
+    /// ask about a file and returns its deadline. A file whose pushed errors are not settled is looked at
+    /// again after the others, with its server free for other calls meanwhile. Ends early when `tell`
+    /// returns false. Never starts a server, and leaves its idle time alone.
+    pub fn running_errors<'a>(
         &self,
-        file: &str,
-        until: Instant,
+        files: impl Iterator<Item = &'a Path>,
         stop: &AtomicBool,
-    ) -> Option<FileErrors> {
+        mut open: impl FnMut(&str) -> Instant,
+        mut tell: impl FnMut(&'a Path, Option<FileErrors>) -> bool,
+    ) {
+        let mut waiting: Vec<(&'a Path, Option<Instant>)> =
+            files.map(|path| (path, None)).collect();
+        loop {
+            let mut later = Vec::new();
+            for (path, until) in waiting {
+                let file = path.to_string_lossy();
+                let until = until.unwrap_or_else(|| open(&file));
+                let answer = match self.ask_errors(&file, until, stop) {
+                    Some(Asked::Answered(answer)) => Some(answer),
+                    None => None,
+                    Some(Asked::Later) => {
+                        later.push((path, Some(until)));
+                        continue;
+                    }
+                };
+                if !tell(path, answer) {
+                    return;
+                }
+            }
+            if later.is_empty() {
+                return;
+            }
+            waiting = later;
+            thread::sleep(PUSH_POLL);
+        }
+    }
+
+    /// One ask about `file`; None when there is no answer to wait for.
+    fn ask_errors(&self, file: &str, until: Instant, stop: &AtomicBool) -> Option<Asked> {
         let (path, root) = self.resolve_file(file).ok()?;
         let server = self.server_for(&path, &root).ok()?;
         let shared = pool::running(
@@ -487,22 +628,19 @@ impl LspService {
         };
         let session = slot.session.as_mut()?;
         let text = fs::read_to_string(&path).ok()?;
-        let method = Action::Diagnostics.method();
-        let params = json!({"textDocument": {"uri": navigation::file_uri(&path)}});
         let result = session
             .sync_document(&path, &language_id_for(&server.key, &path), &text)
-            .and_then(|()| {
-                let left = until.saturating_duration_since(Instant::now());
-                session.settled(method, &params, left, left, until, stop)
-            });
+            .and_then(|()| session.current_errors(&path, self.startup_wait, until, stop));
         match result {
-            Ok(reply) => {
-                let document = session.record_errors(&path, &reply)?;
-                Some(FileErrors {
+            Ok(None) => Some(Asked::Later),
+            Ok(errors) => {
+                let document = session.record_errors(&path, errors)?;
+                Some(Asked::Answered(FileErrors {
                     path: navigation::display_path(&path, &self.root),
                     errors: document.errors.clone()?,
                     before: document.before.clone(),
-                })
+                    text,
+                }))
             }
             Err(error) => {
                 if error.is_fatal() {
@@ -558,6 +696,24 @@ impl LspService {
             })
     }
 
+    /// The slot of `server` for `root`, held by this service from its first use on. The map lock ends
+    /// with the call: waiting for one checkout's slot must not block a call to another.
+    fn slot(&self, server: &Server, root: &Path) -> Arc<Mutex<Slot>> {
+        Arc::clone(
+            lock(&server.slots)
+                .entry(root.to_path_buf())
+                .or_insert_with(|| {
+                    pool::shared(
+                        root,
+                        &server.key,
+                        &server.command,
+                        server.initialization_options.as_ref().map(Value::to_string),
+                        self.max_payload,
+                    )
+                }),
+        )
+    }
+
     fn round_trip(
         &self,
         server: &Server,
@@ -570,21 +726,7 @@ impl LspService {
     ) -> anyhow::Result<Value> {
         let ready_until = Instant::now() + self.ready_wait;
         let language_id = language_id_for(&server.key, path);
-        // The map lock ends with this statement: waiting for one checkout's slot must not block a
-        // call to another.
-        let shared = Arc::clone(
-            lock(&server.slots)
-                .entry(root.to_path_buf())
-                .or_insert_with(|| {
-                    pool::shared(
-                        root,
-                        &server.key,
-                        &server.command,
-                        server.initialization_options.as_ref().map(Value::to_string),
-                        self.max_payload,
-                    )
-                }),
-        );
+        let shared = self.slot(server, root);
         // Admission is part of the call's budget: the slot is shared with every other live holder,
         // so a call that cannot reach the server inside `ready_wait` reports the bound instead of
         // queueing past it, and a call whose caller gave up stops waiting.
@@ -633,7 +775,7 @@ impl LspService {
         match result {
             Ok(value) => {
                 if method == Action::Diagnostics.method() {
-                    session.record_errors(path, &value);
+                    session.record_errors(path, problems(&value["items"]));
                 }
                 slot.session = Some(session);
                 Ok(value)

@@ -32,10 +32,13 @@ pub struct LspServer {
     pub globs: Vec<String>,
     /// Sent as `initializationOptions` in the server's `initialize` request. Its keys are the server's own settings.
     pub initialization_options: Option<serde_json::Value>,
+    /// Starts the server in the background at the first `edit` or `write` of one of its files in an interactive chat.
+    #[serde(default)]
+    pub start_on_edit: bool,
 }
 
 /// The keys one `[lsp.servers.<name>]` row holds, spelled as the settings file spells them.
-pub const SERVER_FIELDS: &[&str] = &["command", "globs", "initializationOptions"];
+pub const SERVER_FIELDS: &[&str] = &["command", "globs", "initializationOptions", "startOnEdit"];
 
 /// The pattern below stops compiling when a field is added to `LspServer` or renamed.
 const _: fn(&LspServer) = |row| {
@@ -43,6 +46,7 @@ const _: fn(&LspServer) = |row| {
         command: _,
         globs: _,
         initialization_options: _,
+        start_on_edit: _,
     } = row;
 };
 
@@ -51,8 +55,8 @@ pub const ROWS: &[SettingMeta] = &[
         id: "lsp.servers",
         category: Category::Tools,
         ty: SettingTy::Table("server"),
-        default: r#"{go = {command = ["gopls"], globs = ["*.go"]}, python = {command = ["pyright-langserver", "--stdio"], globs = ["*.py", "*.pyi"]}, rust = {command = ["rust-analyzer"], globs = ["*.rs"], initializationOptions = {checkOnSave = false, cargo = {buildScripts = {enable = false}}, procMacro = {enable = false}, cachePriming = {enable = false}}}, typescript = {command = ["typescript-language-server", "--stdio"], globs = ["*.ts", "*.tsx"]}}"#,
-        doc: "The language servers the `lsp` tool drives, by language name. Each row has `command`, the argv that starts the server, and `globs`, the file globs it answers for. An optional `initializationOptions` table is sent in the server's `initialize` request; the Rust row turns off rust-analyzer's save-time `cargo check`, its build-script and proc-macro build, and its cache priming, so the `lsp` tool does not compile the workspace. Rust diagnostics come from rust-analyzer's own analysis, so a compiler-only error such as a borrow-check error may not appear in `diagnostics`, and symbols defined by a proc macro or a build script, such as derive-generated impls, do not resolve. The defaults cover Go, Python, Rust, and TypeScript. A project file may override one language's command and keep the other languages.",
+        default: r#"{go = {command = ["gopls"], globs = ["*.go"], startOnEdit = true}, python = {command = ["pyright-langserver", "--stdio"], globs = ["*.py", "*.pyi"], startOnEdit = true}, rust = {command = ["rust-analyzer"], globs = ["*.rs"], initializationOptions = {checkOnSave = false, cargo = {buildScripts = {enable = false}}, procMacro = {enable = false}, cachePriming = {enable = false}}, startOnEdit = false}, typescript = {command = ["typescript-language-server", "--stdio"], globs = ["*.ts", "*.tsx"], startOnEdit = true}}"#,
+        doc: "The language servers the `lsp` tool drives, by language name. Each row has `command`, the argv that starts the server, and `globs`, the file globs it answers for. An optional `initializationOptions` table is sent in the server's `initialize` request; the Rust row turns off rust-analyzer's save-time `cargo check`, its build-script and proc-macro build, and its cache priming, so the `lsp` tool does not compile the workspace. Rust diagnostics come from rust-analyzer's own analysis, so a compiler-only error such as a borrow-check error may not appear in `diagnostics`, and symbols defined by a proc macro or a build script, such as derive-generated impls, do not resolve. `startOnEdit = true` starts the server in the background at the first successful `edit` or `write` of one of its files in an interactive chat, so the turn-end check (`lsp.turnEndNotes`) has a server to ask; a program that is not installed is skipped without a message. It is on for Go, Python and TypeScript, and off for Rust, because rust-analyzer takes about 3 GB per worktree. A row without the key counts as off. The defaults cover Go, Python, Rust, and TypeScript. A project file may override one language's command and keep the other languages.",
         project_settable: true,
         apply: Apply::NextTurn,
         scope: Scope::Machine,
@@ -72,7 +76,7 @@ pub const ROWS: &[SettingMeta] = &[
         category: Category::Tools,
         ty: SettingTy::Int,
         default: "15000",
-        doc: "Milliseconds after initialize during which an empty answer from a server that has not reported `experimental/serverStatus` is retried. 0 counts as 1. Servers start on the first lsp call, not at frank startup.",
+        doc: "Milliseconds after initialize during which an empty answer from a server that has not reported `experimental/serverStatus` is retried. 0 counts as 1. Servers start on the first `lsp` call, or at the first edit of one of their files when their `lsp.servers` row sets `startOnEdit`, not at frank startup. Also how long a server that only pushes its errors must push nothing before the turn-end check takes a file as clean.",
         project_settable: true,
         apply: Apply::NextTurn,
         scope: Scope::Agent,
@@ -112,7 +116,7 @@ pub const ROWS: &[SettingMeta] = &[
         category: Category::Tools,
         ty: SettingTy::Int,
         default: "3",
-        doc: "Most new language-server errors an interactive chat turn is told about before it ends, once per prompt, for the files it changed with `edit` or `write`. Only a server that is already running is asked; none is started. Never in lanes or `frank -p`. 0 turns it off.",
+        doc: "Most new language-server errors an interactive chat turn is told about before it ends, once per prompt, for the files it changed with `edit` or `write`. A server whose `lsp.servers` row sets `startOnEdit` is started when it is not running; any other server is asked only when it is already running. A server without pull diagnostics (`textDocument/diagnostic`), such as typescript-language-server, is read from the errors it pushes. Never in lanes or `frank -p`. 0 turns it off.",
         project_settable: true,
         apply: Apply::NextTurn,
         scope: Scope::Agent,
@@ -122,7 +126,7 @@ pub const ROWS: &[SettingMeta] = &[
         category: Category::Tools,
         ty: SettingTy::Int,
         default: "1500",
-        doc: "Milliseconds the end of a turn may wait for those errors, over all its files together. With no running server there is no wait; at the bound the turn ends with the errors received so far. 0 turns the check off.",
+        doc: "Milliseconds the end of a turn may wait for those errors, over all its files together. At the bound the turn ends with the errors received so far; a `startOnEdit` server goes on in the background, at most `lsp.readyWaitMs` per file, and its errors come at the end of the next turn. With no running or starting server there is no wait. 0 turns the check off.",
         project_settable: true,
         apply: Apply::NextTurn,
         scope: Scope::Agent,
@@ -133,7 +137,8 @@ impl Group for LspSettings {
     type Doc = Settings;
     const KEY: &'static str = "lsp";
     const ROWS: &'static [SettingMeta] = ROWS;
-    const DEFAULTS: &'static str = r#"# Language servers the `lsp` tool drives, by language name. A server starts on the first `lsp` call.
+    const DEFAULTS: &'static str = r#"# Language servers the `lsp` tool drives, by language name. A server starts on the first `lsp` call, or at
+# the first edit of one of its files when its row sets `startOnEdit`.
 requestTimeoutMs = 10000
 startupWaitMs = 15000
 readyWaitMs = 300000
@@ -145,6 +150,7 @@ turnEndWaitMs = 1500
 [servers.rust]
 command = ["rust-analyzer"]
 globs = ["*.rs"]
+startOnEdit = false
 
 [servers.rust.initializationOptions]
 checkOnSave = false
@@ -157,14 +163,17 @@ enable = false
 [servers.typescript]
 command = ["typescript-language-server", "--stdio"]
 globs = ["*.ts", "*.tsx"]
+startOnEdit = true
 
 [servers.go]
 command = ["gopls"]
 globs = ["*.go"]
+startOnEdit = true
 
 [servers.python]
 command = ["pyright-langserver", "--stdio"]
 globs = ["*.py", "*.pyi"]
+startOnEdit = true
 "#;
 }
 
@@ -176,7 +185,7 @@ pub fn value(settings: &Settings, id: &str) -> Option<String> {
                 .servers
                 .iter()
                 .map(|(name, server)| {
-                    let mut row = serde_json::json!({ "command": server.command, "globs": server.globs });
+                    let mut row = serde_json::json!({ "command": server.command, "globs": server.globs, "startOnEdit": server.start_on_edit });
                     if let Some(options) = &server.initialization_options {
                         row["initializationOptions"] = options.clone();
                     }

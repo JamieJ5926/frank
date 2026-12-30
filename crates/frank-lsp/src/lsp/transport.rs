@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,7 +12,13 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::navigation;
+use super::service::{Problem, problems};
+
 const MAX_HEADER_LINE: usize = 8 * 1024;
+/// How long pushed errors must stand before they are believed. A server can push the result of a check
+/// it began before the last change, or its syntax errors before its type errors; the next push corrects it.
+const PUSH_QUIET: Duration = Duration::from_secs(1);
 
 /// What the server last reported in `experimental/serverStatus`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -109,12 +115,26 @@ impl From<io::Error> for LspError {
 
 type Waiter = Sender<Result<Value, LspError>>;
 
+/// What the server pushed for one open file.
+struct Pushed {
+    /// The version of the text last sent.
+    version: i64,
+    /// The newest errors pushed for that text.
+    errors: Option<Vec<Problem>>,
+    /// Whether the server has pushed anything for the file since it was opened.
+    heard: bool,
+    /// When the text last changed or errors last came.
+    at: Instant,
+}
+
 struct State {
     next_id: u64,
     closed: bool,
     pending: HashMap<u64, Waiter>,
     status: ServerStatus,
     status_changes: u64,
+    /// One entry per open file; a push for any other file is dropped.
+    pushed: HashMap<PathBuf, Pushed>,
 }
 
 pub(super) struct Transport {
@@ -165,6 +185,7 @@ impl Transport {
             pending: HashMap::new(),
             status: ServerStatus::Unknown,
             status_changes: 0,
+            pushed: HashMap::new(),
         }));
         let (frames, frame_rx) = mpsc::channel();
 
@@ -187,6 +208,44 @@ impl Transport {
 
     pub(super) fn status_changes(&self) -> u64 {
         lock(&self.state).status_changes
+    }
+
+    /// Forgets what was pushed for `path`, whose text is about to be sent as `version`, and keeps what
+    /// is pushed from now on.
+    pub(super) fn expect_pushes(&self, path: &Path, version: i64) {
+        let mut state = lock(&self.state);
+        let heard = state.pushed.get(path).is_some_and(|pushed| pushed.heard);
+        state.pushed.insert(
+            path.to_path_buf(),
+            Pushed {
+                version,
+                errors: None,
+                heard,
+                at: Instant::now(),
+            },
+        );
+    }
+
+    /// The errors pushed for the current text of `path`; None while they can still change. A server
+    /// need not push again for a file that stays clean, and can push an empty list before it has checked
+    /// everything, so "no errors" is believed only after `clean_wait` without a push.
+    pub(super) fn pushed_errors(
+        &self,
+        path: &Path,
+        clean_wait: Duration,
+    ) -> Result<Option<Vec<Problem>>, LspError> {
+        let state = lock(&self.state);
+        if state.closed {
+            return Err(LspError::ServerExit(None));
+        }
+        let Some(pushed) = state.pushed.get(path) else {
+            return Ok(None);
+        };
+        let quiet = pushed.at.elapsed();
+        Ok(match &pushed.errors {
+            Some(errors) if !errors.is_empty() => (quiet >= PUSH_QUIET).then(|| errors.clone()),
+            _ => (pushed.heard && quiet >= clean_wait).then(Vec::new),
+        })
     }
 
     pub(super) fn request(
@@ -332,6 +391,7 @@ fn route(state: &Mutex<State>, frames: &Sender<Vec<u8>>, message: Value) {
                 }
             }
         }
+        (Some("textDocument/publishDiagnostics"), None) => keep_pushed(state, &message["params"]),
         (Some(_), None) => {}
         (None, Some(id)) => {
             let Some(id) = id.as_u64() else { return };
@@ -341,6 +401,28 @@ fn route(state: &Mutex<State>, frames: &Sender<Vec<u8>>, message: Value) {
             }
         }
         (None, None) => {}
+    }
+}
+
+/// Keeps the errors of a push for an open file, unless it names another version than the one last sent.
+fn keep_pushed(state: &Mutex<State>, params: &Value) {
+    let Some(path) = params["uri"].as_str().and_then(navigation::uri_to_path) else {
+        return;
+    };
+    let Some(errors) = problems(&params["diagnostics"]) else {
+        return;
+    };
+    let mut state = lock(state);
+    let Some(pushed) = state.pushed.get_mut(&path) else {
+        return;
+    };
+    pushed.heard = true;
+    if params["version"]
+        .as_i64()
+        .is_none_or(|version| version == pushed.version)
+    {
+        pushed.errors = Some(errors);
+        pushed.at = Instant::now();
     }
 }
 

@@ -1231,7 +1231,9 @@ refused, naming the column and the line length), `query`
 
 Before an interactive chat turn ends normally, frank asks a language server about the files that successful `edit` and `write` calls changed during this prompt, once per prompt. This runs after the verify and finish checks. Lanes and `frank -p` never run it.
 
-It asks with `textDocument/diagnostic`, and only a server already running for that checkout: one that an earlier `lsp` call started and `lsp.idleStopSecs` has not yet stopped. It never starts a server, and it does not count as use, so it does not keep a server alive.
+A server whose `lsp.servers` row sets `startOnEdit` (`python`, `typescript` and `go` by default) is started in the background by the first successful `edit` or `write` of one of its files. Errors that are not in when the turn ends come at the end of the next turn. Any other server is asked only when it is already running for that checkout: an earlier `lsp` call started it and `lsp.idleStopSecs` has not yet stopped it. The check does not count as use, so it does not keep a server alive.
+
+The question is `textDocument/diagnostic`. A server that does not know it, such as typescript-language-server, is read from the errors it pushes (`textDocument/publishDiagnostics`) instead. Only errors for the file's current text count: those pushed with its version, or, from a server that sends no version, those that came after the last change. They count once no newer push has come for 1 s. Such a server never says that it is done, so a file counts as clean only after `lsp.startupWaitMs` without a push, and a turn that ends before then waits the whole `lsp.turnEndWaitMs`.
 
 The model gets one message with errors only, at most `lsp.turnEndNotes` of them. Its text is `assets/texts/lsp_notes.md`; a copy under the agent directory's `texts/` wins. The wait is at most `lsp.turnEndWaitMs` over all files together, and Esc ends it.
 
@@ -1239,7 +1241,7 @@ An error that existed before the edit is left out if that is known: the server h
 
 Not covered: files changed by `bash` or other tools, errors your edit caused in files you did not edit, and warnings.
 
-The check says nothing on a timeout, a stopped server, a server still loading (it reports busy), or a server without pull diagnostics (it only pushes them). For Rust, compiler-only errors such as borrow-check errors may be missing, as the `lsp.servers` row says.
+The check says nothing on a timeout, a stopped server or a server still loading (it reports busy). For Rust, compiler-only errors such as borrow-check errors may be missing, as the `lsp.servers` row says.
 
 ## What the Rust row costs
 
