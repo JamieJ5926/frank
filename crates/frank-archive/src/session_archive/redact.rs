@@ -93,9 +93,10 @@ pub fn redact_row(conn: &Connection, id: i64) -> anyhow::Result<()> {
         "UPDATE session_messages SET text = ?2 WHERE id = ?1",
         params![id, MARKER],
     )?;
-    // `relay_word_link` names the rows a relay repeats; drop the links where this row is either end.
+    // `relay_word_link` holds one row per relayed message; drop it when this row is the relay. A typed row's links
+    // stay: a relay that also quotes another typed message keeps its only row.
     tx.execute_batch(relay_links::RELAY_LINK_DDL)?;
-    tx.execute("DELETE FROM relay_word_link WHERE relay_id = ?1 OR typed_id = ?1", params![id])?;
+    tx.execute("DELETE FROM relay_word_link WHERE relay_id = ?1", params![id])?;
     tx.commit()?;
     Ok(())
 }

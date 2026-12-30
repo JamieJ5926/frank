@@ -2,8 +2,8 @@
 //! `frank status --asks` reads a small table and not the text of every message sent to a lane. A relayed message
 //! (`provenance` injected) is one sent to a lane after its file's first user message, which is the kickoff.
 //! `issue_lanes::word_lanes` reads the table and joins the rows to `session_messages` for their current text, file
-//! and time. The table holds no message text: only the ids of the relayed row and the typed rows it repeats, so a
-//! redaction of either row leaves no copy of the words here.
+//! and time. The table holds no message text: only the ids of the relayed row and of the first typed row it repeats, so
+//! a redaction of either row leaves no copy of the words here.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::Instant;
@@ -15,7 +15,8 @@ use super::chat_asks::chat_words;
 use super::commit_then_leave_gap;
 use super::issue_lanes::{WORD_LINK_MIN, quoted_spans};
 
-/// One row per relayed message and typed message it repeats. `relay_entry` and `typed_entry` are the
+/// One row per relayed message: the first typed message it repeats. Older builds wrote a row per pair, which the
+/// reader reads the same way. `relay_entry` and `typed_entry` are the
 /// `session_messages.entry_id` of those rows, so an id the archive later reuses for another message is not the row
 /// that was linked. `relay_word_fill.done` is the highest `relay_id` the fill has looked at. The names are new: an
 /// older build writes its own tables under the old names, which nothing here reads.
@@ -96,10 +97,8 @@ pub(super) fn fill(conn: &Connection, started_ms: i64) -> anyhow::Result<()> {
                 "INSERT OR IGNORE INTO relay_word_link (relay_id, relay_entry, typed_id, typed_entry)
                  VALUES (?1, ?2, ?3, ?4)",
             )?;
-            for (relay, sources) in found {
-                for source in sources {
-                    insert.execute(params![relay.id, relay.entry, source.id, source.entry])?;
-                }
+            for (relay, source) in found {
+                insert.execute(params![relay.id, relay.entry, source.id, source.entry])?;
             }
         }
         tx.execute(
@@ -195,9 +194,9 @@ pub(super) fn holders<'a, 'b>(
     holders
 }
 
-/// For each relay, the typed messages that had one of the relay's quotes before it was sent. A relay with none is
-/// left out.
-fn links<'a>(relays: &'a [Relay], typed: &'a [Typed]) -> anyhow::Result<Vec<(&'a Relay, Vec<&'a Typed>)>> {
+/// For each relay, the first typed message that had one of the relay's quotes before it was sent. The reader needs one
+/// row per relay, so the search stops at the first match. A relay with none is left out.
+fn links<'a>(relays: &'a [Relay], typed: &'a [Typed]) -> anyhow::Result<Vec<(&'a Relay, &'a Typed)>> {
     let spans: Vec<BTreeSet<&str>> = relays
         .iter()
         .map(|relay| {
@@ -205,21 +204,13 @@ fn links<'a>(relays: &'a [Relay], typed: &'a [Typed]) -> anyhow::Result<Vec<(&'a
         })
         .collect();
     let held = holders(spans.iter().flatten().copied(), typed.iter().map(|message| message.words.as_str()));
-    let mut links: Vec<(&Relay, Vec<&Typed>)> = Vec::new();
+    let mut links: Vec<(&Relay, &Typed)> = Vec::new();
     for (relay, spans) in relays.iter().zip(&spans) {
-        let mut sources: Vec<&Typed> = Vec::new();
-        for span in spans {
-            let Some(places) = held.get(span) else {
-                continue;
-            };
-            for &at in places {
-                if typed[at].asked_ms < relay.sent_ms && !sources.iter().any(|source| source.id == typed[at].id) {
-                    sources.push(&typed[at]);
-                }
-            }
-        }
-        if !sources.is_empty() {
-            links.push((relay, sources));
+        let source = spans.iter().find_map(|span| {
+            held.get(span)?.iter().map(|&at| &typed[at]).find(|source| source.asked_ms < relay.sent_ms)
+        });
+        if let Some(source) = source {
+            links.push((relay, source));
         }
     }
     Ok(links)
