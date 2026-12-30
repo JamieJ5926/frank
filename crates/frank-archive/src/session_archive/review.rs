@@ -555,16 +555,17 @@ fn prune_orphan_review_aliases(conn: &Connection) -> anyhow::Result<usize> {
 /// The lanes whose lane record grants a write, the grant `lane_run` reads. `lanes.keepResultDays`
 /// drops a settled lane's record, so the row alone names the grant no more; `seat_write` cannot
 /// stand in for it, since it is set for any seat whose tools name write, a reviewer's scoped
-/// `write(research/**)` included. A row that already holds a `claimed_head` keeps the grant: a
-/// write-granted lane is the only one `lane_run` gives one (see `granted`).
+/// `write(research/**)` included. A row that already holds a `head` or a `claimed_head` keeps the grant:
+/// both are set only for a write-granted lane (see `granted`).
 pub(super) fn write_granted_ids(lanes: &[super::LaneRecord]) -> HashSet<String> {
     lanes.iter().filter(|record| record.write).map(|record| record.id.clone()).collect()
 }
 
-/// Whether `lane` held a write grant: its record grants one, or its row already carries the
-/// `claimed_head` only a write-granted lane gets.
-fn granted(write_granted: &HashSet<String>, lane: &str, claimed_head: Option<&str>) -> bool {
-    write_granted.contains(lane) || claimed_head.is_some()
+/// Whether `lane` held a write grant: its record grants one, or its row already carries a `head` or a
+/// `claimed_head`, which only a write-granted lane gets. `head` outlives the record: `lanes.keepResultDays`
+/// drops the record, and the row keeps the head it stored.
+fn granted(write_granted: &HashSet<String>, lane: &str, claimed_head: Option<&str>, head: Option<&str>) -> bool {
+    write_granted.contains(lane) || claimed_head.is_some() || head.is_some_and(|h| !h.is_empty())
 }
 
 /// Writes the `report` column of every settled lane whose report is NULL: the text `frank lane show
@@ -582,7 +583,7 @@ fn granted(write_granted: &HashSet<String>, lane: &str, claimed_head: Option<&st
 pub fn backfill_lane_reports(conn: &Connection, report_page_bytes: usize, write_granted: &HashSet<String>, only_lane: Option<&str>) -> anyhow::Result<usize> {
     let pending = conn
         .prepare(
-            "SELECT lane, transcript, claimed_head, ready_sha FROM lane_runs \
+            "SELECT lane, transcript, claimed_head, ready_sha, head FROM lane_runs \
              WHERE COALESCE(state, '') <> 'running' AND report IS NULL AND transcript IS NOT NULL \
              AND (?1 IS NULL OR lane = ?1) \
              ORDER BY COALESCE(started_ms, 0) + COALESCE(wall_ms, 0) DESC",
@@ -593,11 +594,12 @@ pub fn backfill_lane_reports(conn: &Connection, report_page_bytes: usize, write_
                 row.get::<_, String>(1)?,
                 row.get::<_, Option<String>>(2)?,
                 row.get::<_, Option<String>>(3)?,
+                row.get::<_, Option<String>>(4)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut written = 0;
-    for (lane, transcript, claimed_head, stored_sha) in pending {
+    for (lane, transcript, claimed_head, stored_sha, head) in pending {
         if written == BACKFILL_PASS_LIMIT {
             break;
         }
@@ -615,7 +617,7 @@ pub fn backfill_lane_reports(conn: &Connection, report_page_bytes: usize, write_
         let report = report.map_or_else(String::new, |text| {
             bound_report(&text, report_page_bytes, &transcript)
         });
-        let ready_sha = if granted(write_granted, &lane, claimed_head.as_deref()) {
+        let ready_sha = if granted(write_granted, &lane, claimed_head.as_deref(), head.as_deref()) {
             super::lane_run::ready_sha_of_report(&report, true)
         } else {
             None
@@ -638,20 +640,31 @@ pub fn backfill_lane_reports(conn: &Connection, report_page_bytes: usize, write_
 /// backfilled from `shown_report`: only lanes that held a write grant (`granted`), and never an
 /// existing value. A row that gains a sha also gets `ready_at_ms` from its transcript; an unreadable
 /// transcript leaves it NULL. `seat_write = 1` narrows the scan: a write-granted lane always has it, since
-/// `lane_run` derives it and `claimed_head` from the same grant. Returns the rows written.
+/// `lane_run` derives it, `head` and `claimed_head` from the same grant. Returns the rows written.
 /// Then derives the review counts ([`super::lane_facts::count_reviews`]), which are keyed by `ready_sha`.
 pub fn backfill_ready_shas(conn: &Connection, write_granted: &HashSet<String>) -> anyhow::Result<usize> {
+    // A row with no `claimed_head` is scanned only when its report names READY in its first 200 bytes, so a
+    // pass reads the reports that can carry a landing sha rather than every write-seat report.
     let pending = conn
         .prepare(
-            "SELECT lane, claimed_head FROM lane_runs \
-             WHERE ready_sha IS NULL AND seat_write = 1 AND report IS NOT NULL AND report <> ''",
+            "SELECT lane, claimed_head, head FROM lane_runs \
+             WHERE ready_sha IS NULL AND seat_write = 1 AND report IS NOT NULL AND report <> '' \
+             AND (COALESCE(claimed_head, '') != '' OR instr(substr(report, 1, 200), 'READY') != 0)",
         )?
-        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)))?
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let granted_lanes: Vec<String> = pending
         .into_iter()
-        .filter(|(lane, claimed_head)| granted(write_granted, lane, claimed_head.as_deref()))
-        .map(|(lane, _)| lane)
+        .filter(|(lane, claimed_head, head)| {
+            granted(write_granted, lane, claimed_head.as_deref(), head.as_deref())
+        })
+        .map(|(lane, _, _)| lane)
         .collect();
     let mut written = 0;
     for lane in granted_lanes {

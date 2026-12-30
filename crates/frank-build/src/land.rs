@@ -503,10 +503,11 @@ pub fn landed_lanes(repo: &Path, settings: &Settings, landed: &Landed, gated: Op
     if distinct.is_empty() { "-".to_string() } else { distinct.join(",") }
 }
 
-/// One `bash` process runs `lane_of_sha` for every sha, so the spawn budget `lane_of_sha` keeps is shared. It prints one
-/// lane per sha, `-` for an unknown one. `None` when the process fails, expires or prints the wrong number of lines.
+/// One `bash` process runs `lanes_of_shas` for every sha: one roster read and one archive query for the batch, with any
+/// per-sha failure already printed to stderr. It prints one lane per sha, `-` for an unknown one. `None` when the process
+/// fails, expires or prints the wrong number of lines.
 fn lane_lookup(repo: &Path, notice: &Path, shas: &[String]) -> Option<Vec<String>> {
-    const SCRIPT: &str = r#". "$lane_notice" || exit 1; for sha; do lane=$(lane_of_sha "$sha") || { echo "land: the lane lookup for $sha failed" >&2; lane=; }; printf '%s\n' "${lane:--}"; done"#;
+    const SCRIPT: &str = r#". "$lane_notice" || exit 1; lanes_of_shas "$@""#;
     let mut cmd = Command::new("bash");
     cmd.arg("-c").arg(SCRIPT).arg("lane-lookup").args(shas).current_dir(repo).env("repo", repo).env("lane_notice", notice);
     let out = match bounded::run(&mut cmd, None, LANE_LOOKUP_SECS, "the lane lookup") {
