@@ -5,7 +5,7 @@
 //! Source: none (new code)
 
 use super::*;
-use queued::{Queued, QueuedStart, WaitingStart};
+use queued::QueuedStart;
 
 /// Whether this spawn is a new job. A revive or a resume has its own queue (`revival.rs`).
 pub(super) fn may_wait(request: &LaneSpawn) -> bool {
@@ -111,28 +111,17 @@ impl LaneRuntime {
         Some(format!("waits for provider {provider}: it is down"))
     }
 
-    /// Lists the lane as waiting for `why`, saves what a restart needs to go on waiting, and returns
-    /// after one retry delay. A lane settled meanwhile is refused.
-    pub(super) async fn wait_for_room(
-        &self,
-        lane: &str,
-        why: String,
-        saved: impl FnOnce() -> WaitingStart,
-    ) -> Result<(), SpawnFailure> {
+    /// Lists the lane as waiting for `why` and returns after one retry delay. The saved start
+    /// written before the admission's first await is what a restart goes on from. A lane settled
+    /// meanwhile is refused.
+    pub(super) async fn wait_for_room(&self, lane: &str, why: String) -> Result<(), SpawnFailure> {
         // A cancel that landed during the placement has already ended the lane.
         if !self.is_running(lane) {
             return Err(self.settled_refusal(lane));
         }
-        // Reserved as waiting, the lane has no saved start yet.
-        if self.load_queued(lane).is_none() {
+        // Say why once, when the wait begins, not on every retry.
+        if !self.orch.borrow().is_waiting(lane) {
             eprintln!("frank-daemon: lane {lane} {why}");
-            self.store_queued(
-                lane,
-                &Queued {
-                    group: None,
-                    start: QueuedStart::Waiting(Box::new(saved())),
-                },
-            );
         }
         self.orch.borrow_mut().wait_for(lane, why);
         let delay = refill::retry_delay(self.cached_held_generation().settings().get::<LanesSettings>());
@@ -149,20 +138,20 @@ impl LaneRuntime {
         Ok(())
     }
 
-    /// The lane has room: it counts against the places again and its saved wait is dropped.
+    /// The lane has room: it counts against the places again. Its saved Waiting start stays until
+    /// the Local start replaces it once the lane is live, so a handover or crash during the
+    /// folder checkout still has the request to run again.
     pub(super) fn end_room_wait(&self, lane: &str) {
         let max_total = self.cached_held_generation().settings().get::<LanesSettings>().max_total;
         let mut orch = self.orch.borrow_mut();
         // A limit raised while the lane waited counts when its worker claims it.
         orch.set_max_total(max_total);
-        let waited = orch.stop_waiting(lane);
-        drop(orch);
-        if waited {
-            self.remove_queued(lane);
-        }
+        orch.stop_waiting(lane);
     }
 
-    /// Goes on waiting with a lane the last daemon left waiting for room. `false` for any other row.
+    /// Goes on with a lane the last daemon left waiting for room or still admitting (placement or
+    /// folder checkout): its saved Waiting start carries the request, so the whole admission runs
+    /// again with the brief and any resume file. `false` for any other row.
     pub(in crate::lanes::runtime) fn resume_room_wait(self: &Rc<Self>, row: &crate::orch::registry::Lane) -> bool {
         if row.remote.is_some() || row.transcript.is_some() {
             return false;
@@ -198,7 +187,7 @@ impl LaneRuntime {
             written: Box::pin(async { Ok(()) }),
             fell_back: None,
             waits: None,
-            may_wait: true,
+            may_wait: saved.may_wait,
         };
         let runtime = Rc::clone(self);
         crate::slow_step::spawn_named("spawn_settle_admission", async move {

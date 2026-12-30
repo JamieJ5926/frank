@@ -50,6 +50,15 @@ pub(super) struct WaitingStart {
     pub for_load: bool,
     pub worktree_from: Option<String>,
     pub disk_floor_exempt: bool,
+    /// Whether this admission may wait for room. A file an older daemon wrote has none: it was
+    /// written only for a lane waiting for room, which never reached its start because it was
+    /// waiting, so it reads true.
+    #[serde(default = "may_wait_default")]
+    pub may_wait: bool,
+}
+
+fn may_wait_default() -> bool {
+    true
 }
 
 /// The parts of a local lane's job its row does not hold.
@@ -322,16 +331,6 @@ impl LaneRuntime {
             eprintln!(
                 "frank-daemon: lane {lane} still names its group in its saved start: the lane files writer is gone"
             );
-        }
-    }
-
-    /// Drops the saved start of a lane that goes on to start.
-    pub(super) fn remove_queued(&self, lane: &str) {
-        let path = self.queued_file(lane);
-        if let Err(error) = std::fs::remove_file(&path)
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            eprintln!("frank-daemon: {} not removed: {error}", path.display());
         }
     }
 

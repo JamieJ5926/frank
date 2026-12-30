@@ -1249,6 +1249,31 @@ fn allocate_write(
         let _ = made_lane_dir.then(|| std::fs::remove_dir_all(&lane_dir));
         return Err(AllocError::Io(error));
     }
+    // A handover or crash during an earlier admission of this lane can leave the branch `add -b`
+    // made and the checkout it registered, with no lane work in either (the lane never went
+    // live). Clear that half-made checkout and reuse the branch at the same base, so the retry
+    // checks the folder out again instead of failing on a branch or path it already made.
+    let mut reuse_branch = false;
+    if !detached {
+        let branch = crate::lanes::git_peer::lane_branch(lane_id);
+        if let (Ok(tip), Ok(at)) = (
+            commit_of(&parent_repo, &format!("refs/heads/{branch}")),
+            commit_of(&parent_repo, &base),
+        ) && tip == at
+        {
+            reuse_branch = true;
+        }
+    }
+    if reuse_branch || (detached && wt.exists()) {
+        let _ = parent_git(&parent_repo)
+            .args(["worktree", "remove", "--force"])
+            .arg(&wt)
+            .output();
+        if wt.exists() {
+            let _ = std::fs::remove_dir_all(&wt);
+        }
+        let _ = parent_git(&parent_repo).args(["worktree", "prune"]).output();
+    }
     // A detached worktree creates no branch: `--detach` names the base commit itself, so no
     // `frank/lane/<lane>` ref exists to push. The `reset --hard` below materialises it.
     let mut worktree_add = parent_git(&parent_repo);
@@ -1262,13 +1287,19 @@ fn allocate_write(
         "--no-checkout",
     ]);
     if detached {
-        worktree_add.arg("--detach");
+        worktree_add.arg("--detach").arg(&wt).arg(&base);
+    } else if reuse_branch {
+        // An existing branch is its own commit: `worktree add <path> <branch>` takes no base.
+        worktree_add
+            .arg(&wt)
+            .arg(crate::lanes::git_peer::lane_branch(lane_id));
     } else {
         worktree_add
             .arg("-b")
-            .arg(crate::lanes::git_peer::lane_branch(lane_id));
+            .arg(crate::lanes::git_peer::lane_branch(lane_id))
+            .arg(&wt)
+            .arg(&base);
     }
-    worktree_add.arg(&wt).arg(&base);
     let out = run_worktree_add(&parent_repo, &mut worktree_add)?;
     if !out.status.success() {
         let _ = made_lane_dir.then(|| std::fs::remove_dir_all(&lane_dir));

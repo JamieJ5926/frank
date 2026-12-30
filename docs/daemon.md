@@ -107,7 +107,7 @@ call gets the output it had printed so far and a line that says so. A `bash` cal
 shell, or a call cut before its command started) is answered that the command may still be running, and must not be
 run again.
 If the reload is refused, the stopped turns go on in the running daemon.
-Lanes are handed over without a wait. `daemon.log` gets
+Lanes are handed over without a wait. A lane still being admitted — waiting to be placed or for its folder — keeps its saved start, and the next start runs its admission again with its brief and resume file (`docs/lanes.md`, Queued resumes after a restart). `daemon.log` gets
 `frank-daemon: reload drain ended in <ms> ms with <n> turns parked at a request boundary`. A stop is unchanged.
 
 A plain `frank daemon reload` (not `--installed`) whose connection closes before the report is read as the daemon having exec'd first, when it reads the request after the exec. The client then polls the status every `daemon.reloadPollMs` for the build it asked for, for the reload's own wait budget (the drain, exec notice, readiness window and lane-fact write wait the reload reply states), and prints `daemon pid <pid> now runs build <build>` when that build answers. When none answers in time, the error names the close and the build that does answer, or that nothing answers. `frank host update` on a peer waits for the new build in its own way, bounded by `update.readyWaitSecs` (docs/update.md, `frank host update`), not by this reload budget.

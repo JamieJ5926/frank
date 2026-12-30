@@ -57,6 +57,15 @@ impl LaneRuntime {
         self.place_and_start(admission)
             .await
             .inspect_err(|failure| {
+                // A handover that wrote its lane list already refused this lane's admission; its
+                // row is left Running with the Waiting start saved before the first await, so the
+                // next daemon runs the admission again instead of settling the lane as lost.
+                if self.is_stopping()
+                    && failure.message == Self::stopping_refusal().message
+                    && self.daemon_dir.join(super::resume_handover::HANDOVER_LANES).exists()
+                {
+                    return;
+                }
                 let park = failure.refused && self.is_review_seat(&seat);
                 // A parked lane revives only with task text or a saved transcript
                 // (`spawn_revive`); parking either-less lane would drop the work. The saved
@@ -107,6 +116,8 @@ impl LaneRuntime {
                         format!("provider {provider} is down: {}", crate::lanes::revive::LANE_PAUSED),
                     );
                 }
+                // The failed admission leaves no saved start behind for a later start to notice.
+                self.forget_queued(&lane);
             })
     }
 

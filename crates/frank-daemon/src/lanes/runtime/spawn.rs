@@ -892,6 +892,30 @@ impl LaneRuntime {
             waits: _,
             may_wait,
         } = admission;
+        // Saved before the first await, so a handover or crash while the lane is still admitting
+        // (placement, folder checkout) leaves the next start the request to run again with its
+        // brief and any resume file: `resume_room_wait` re-runs this admission from it. A Placed
+        // start left on a lane an auto-placed machine refused is replaced here too: this admission
+        // is local now. The Local start replaces it once the lane is live, and a settle removes it.
+        let group = self.load_queued(&lane).and_then(|queued| queued.group);
+        self.store_queued(
+            &lane,
+            &queued::Queued {
+                group,
+                start: queued::QueuedStart::Waiting(Box::new(queued::WaitingStart {
+                    request: request.clone(),
+                    pin: pin.as_ref().map(|pin| pin.base.clone()),
+                    replay_key: replay_key.clone(),
+                    named: named.clone(),
+                    not_auto: not_auto.map(str::to_owned),
+                    parent_machine: parent_machine.clone(),
+                    for_load,
+                    worktree_from: worktree_from.clone(),
+                    disk_floor_exempt,
+                    may_wait,
+                })),
+            },
+        );
         // The reservation's write is stored before the lane is placed or started; a write error fails the admission.
         written
             .await
@@ -965,26 +989,14 @@ impl LaneRuntime {
         // A lane that falls back from its machine set its group's limit when it was first placed.
         let fallback = fell_back.is_some();
         let mut listed = None;
-        let saved_pin = pin.as_ref().map(|pin| pin.base.clone());
         // Round again after each wait for room, so a machine that has it by then is taken.
         let (placed, pinned_here) = 'room: loop {
-        let saved = || queued::WaitingStart {
-            request: request.clone(),
-            pin: saved_pin.clone(),
-            replay_key: replay_key.clone(),
-            named: named.clone(),
-            not_auto: not_auto.or(gave_way).map(str::to_owned),
-            parent_machine: parent_machine.clone(),
-            for_load,
-            worktree_from: worktree_from.clone(),
-            disk_floor_exempt,
-        };
         if may_wait && self.orch.borrow().is_waiting(&lane) {
             let generation = self.cached_held_generation();
             let lanes = generation.settings().get::<LanesSettings>();
             if let Some(why) = self.places_shortage(&request, self.cpu_sample.get(), lanes) {
                 listed.get_or_insert_with(|| AdmissionWait::begin(self, &lane, false));
-                self.wait_for_room(&lane, why, &saved).await?;
+                self.wait_for_room(&lane, why).await?;
                 continue;
             }
         }
@@ -1143,7 +1155,7 @@ impl LaneRuntime {
                 Err(failure) if may_wait && failure.refused && failure.code == Some(ErrorCode::Busy) => {
                     let why = format!("waits for {machine}: {}", failure.message);
                     listed.get_or_insert_with(|| AdmissionWait::begin(self, &lane, false));
-                    self.wait_for_room(&lane, why, &saved).await?;
+                    self.wait_for_room(&lane, why).await?;
                     continue 'room;
                 }
                 Err(failure) => return Err(failure),
@@ -1153,7 +1165,7 @@ impl LaneRuntime {
             && let Some(why) = self.room_shortage(request.model.as_deref(), &request.chain, &seat, disk_floor_exempt)
         {
             listed.get_or_insert_with(|| AdmissionWait::begin(self, &lane, false));
-            self.wait_for_room(&lane, why, &saved).await?;
+            self.wait_for_room(&lane, why).await?;
             continue 'room;
         }
         break (placed, pin_here);

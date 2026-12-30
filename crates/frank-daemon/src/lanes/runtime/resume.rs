@@ -177,7 +177,8 @@ impl LaneRuntime {
         // A lane whose cancel never arrived is cancelled here, so it is neither resumed nor settled below.
         self.apply_owed_cancels(dir);
         rows.retain(|row| self.orch.borrow().lane(&row.id).is_some_and(|lane| lane.state == LaneState::Running));
-        // A lane waiting for room started nothing, so it goes on waiting whatever holds the other rows.
+        // A lane still waiting for room, placement or its folder started nothing, so its saved
+        // request runs its admission again whatever holds the other rows.
         if !paused(dir) && !frank_settings::safe::active() {
             rows.retain(|row| !self.resume_room_wait(row));
         }
