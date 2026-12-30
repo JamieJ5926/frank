@@ -3126,6 +3126,13 @@ impl SafetyGate {
         asker: Option<&ApprovalSender>,
         cancel: &CancellationToken,
     ) -> HookVerdict {
+        // The caller may race this wait against the run's cancel and drop it before the cancel arm below
+        // runs. Then the ticket is released here, as cancelled; a ticket already settled is left as it is.
+        let _release = CancelledRelease {
+            gate: self,
+            ticket_id: ticket.id.clone(),
+            cancel: cancel.clone(),
+        };
         // Registered before the notice goes out, so a fast answer cannot miss the waiter.
         let mut verdict = pending_approval::insert(&self.session_id, &call.id);
         let notice = ApprovalNotice {
@@ -3202,6 +3209,26 @@ impl SafetyGate {
                 ticket.id
             )),
             Err(error) => block(format!("approval ticket not recorded: {error}")),
+        }
+    }
+}
+
+/// Releases a parked ticket as cancelled when its wait is dropped after the run was cancelled.
+struct CancelledRelease<'a> {
+    gate: &'a SafetyGate,
+    ticket_id: String,
+    cancel: CancellationToken,
+}
+
+impl Drop for CancelledRelease<'_> {
+    fn drop(&mut self) {
+        if self.cancel.is_cancelled() {
+            let _ = self.gate.lock_store().release(
+                &self.ticket_id,
+                &self.gate.ticket_session,
+                TicketSource::Cancelled,
+                Some(&self.gate.session_id),
+            );
         }
     }
 }

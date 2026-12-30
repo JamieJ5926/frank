@@ -59,6 +59,17 @@ pub(super) async fn shutdown(
     registry
         .lanes()
         .cancel_in_flight(crate::orch::CANCELLED_BY_DRAIN);
+    // A turn parked on an approval card that no interactive client is attached to can never get its
+    // verdict: cancel it now, so its ticket is released as cancelled, never approved, and the stop does not
+    // sit out the drain budget on it. A card an attached client can still answer keeps the drain's wait.
+    for entry in registry.entries() {
+        let parked = entry
+            .chat()
+            .is_some_and(|chat| frank_extensions::hooks::approvals_waiting(&chat.approval_session()) > 0);
+        if parked && entry.attached_interactive() == 0 && let Some(token) = entry.cancel_token() {
+            token.cancel();
+        }
+    }
     let outcome = stop_observe::watch_turns(registry, cap).await;
     if outcome != Settled::Settled {
         for entry in registry.entries() {
