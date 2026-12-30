@@ -4891,7 +4891,14 @@ impl Chat {
     /// it at the request boundary, an idle chat at its next request.
     pub fn stage_fallbacks(&self, models: &[String]) -> Result<()> {
         let generation = self.shared.generation();
-        let current = self.row_for_route(self.row.borrow().clone());
+        // The route that sends the next request says which model and account that is: `self.row` follows a
+        // failover only when the run ends, so mid-run it still names the model that failed.
+        let (current, account) = {
+            let pending = self.pending_route.borrow();
+            let live = self.route.borrow();
+            let (row, account) = pending.as_ref().map_or_else(|| live.current(), |next| next.route.current());
+            (self.row_for_route(row.clone()), account.map(|account| account.label.clone()))
+        };
         // What a failure walks to is the list after the current model; a model the list does not name is
         // followed by the whole list.
         let mut after = 0;
@@ -4907,15 +4914,6 @@ impl Chat {
                 rows.push(row);
             }
         }
-        // The account the live route uses, when that route serves the current model: a switch's new model has
-        // none of the old route's accounts, so the new route starts on its own.
-        let account = {
-            let route = self.route.borrow();
-            let (row, account) = route.current();
-            (row.model.key() == current.model.key())
-                .then(|| account.map(|account| account.label.clone()))
-                .flatten()
-        };
         let route = accounts::route_for_rows(
             &rows,
             &self.accounts.borrow(),
