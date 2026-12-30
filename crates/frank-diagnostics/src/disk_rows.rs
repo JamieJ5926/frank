@@ -154,8 +154,8 @@ fn child_dirs(dir: &Path) -> Vec<PathBuf> {
     };
     entries
         .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
         .map(|entry| entry.path())
-        .filter(|path| path.symlink_metadata().is_ok_and(|meta| meta.file_type().is_dir()))
         .collect()
 }
 
@@ -263,34 +263,23 @@ fn running_lanes(setup: &Setup) -> HashSet<String> {
     dirs
 }
 
-/// The `lane-tmp` row: `<lane>/tmp` of every lane under the lanes root, each walked under its own
-/// entry cap. Only lanes that are not running (a folder with no record included) are held to
-/// `doctor.lane_tmp_max_gb`; the running lanes' total and largest lane are information only.
+/// The `lane-tmp` row: `<lane>/tmp` of every settled lane under the lanes root, each walked under its
+/// own entry cap, held to `doctor.lane_tmp_max_gb`. A running lane's tmp is not walked: its bytes are
+/// not bounded, and walking it cost most of doctor's disk time.
 fn lane_tmp_row(running: &HashSet<String>, root: &Path, bound_gib: u64) -> Check {
     let mut settled = Measured { bytes: 0, capped: false };
-    let mut live = Measured { bytes: 0, capped: false };
-    let mut largest: Option<(u64, OsString)> = None;
     for lane in child_dirs(root) {
-        let measured = measure(std::slice::from_ref(&lane.join("tmp")));
         let name = lane.file_name().unwrap_or_default();
-        let is_running = name.to_str().is_some_and(|id| running.contains(id));
-        if is_running && measured.bytes > largest.as_ref().map_or(0, |(bytes, _)| *bytes) {
-            largest = Some((measured.bytes, name.to_owned()));
+        if name.to_str().is_some_and(|id| running.contains(id)) {
+            continue;
         }
-        let total = if is_running { &mut live } else { &mut settled };
-        total.bytes = total.bytes.saturating_add(measured.bytes);
-        total.capped |= measured.capped;
-    }
-    let mut info = format!("running lanes {:.1} GiB", gib(live.bytes));
-    if live.capped {
-        info.push_str(" (entry cap)");
-    }
-    if let Some((bytes, name)) = largest {
-        info.push_str(&format!(", largest {} {:.1} GiB", name.to_string_lossy(), gib(bytes)));
+        let measured = measure(std::slice::from_ref(&lane.join("tmp")));
+        settled.bytes = settled.bytes.saturating_add(measured.bytes);
+        settled.capped |= measured.capped;
     }
     bound_row(
         "lane-tmp",
-        format!("{} */tmp ({info}; not bounded) settled", root.display()),
+        format!("{} */tmp (running lanes not measured; not bounded) settled", root.display()),
         settled,
         bound_gib,
         true,
