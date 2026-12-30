@@ -151,6 +151,20 @@ fn prune(dir: &Path) {
     }
 }
 
+/// Removes the images under an install root that no name and no process keeps. `prune` otherwise runs only when
+/// a process starts from that directory, so a binary a reload replaced stayed on disk until the next start.
+pub fn prune_installed(install_root: &std::path::Path) {
+    #[cfg(target_os = "macos")]
+    {
+        let dir = install_root.join(HELPER_DIR);
+        if dir.is_dir() {
+            prune(&dir);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = install_root;
+}
+
 /// The helper run: sets this process up and replaces it with the command.
 #[cfg(unix)]
 fn run(mut args: std::env::ArgsOs) -> ! {

@@ -24,7 +24,7 @@ const INIT_OPTIONS: &[&str] = &["-q", "--quiet", "--bare"];
 /// The flag options `git clone` may take here.
 const CLONE_FLAGS: &[&str] = &[
     "-q", "--quiet", "-n", "--no-checkout", "--bare", "--single-branch", "--no-single-branch",
-    "--no-tags", "--local", "--shared", "--no-hardlinks",
+    "--no-tags", "--local", "--shared",
 ];
 
 /// The value options `git clone` may take here; each value is a branch, depth or remote name.

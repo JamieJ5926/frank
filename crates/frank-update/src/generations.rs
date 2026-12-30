@@ -402,4 +402,5 @@ fn prune_generations(bin_dir: &Path, keep: &[Option<String>], staged: &[&Path]) 
             );
         }
     }
+    frank_proc::exec_helper::prune_installed(&bin_dir.join(INSTALL_ROOT));
 }
