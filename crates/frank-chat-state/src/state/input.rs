@@ -313,8 +313,20 @@ impl ChatState {
         }
         let message = self.input.take_message();
         let text = message.text();
-        let trimmed = text.trim();
-        (!trimmed.is_empty()).then(|| (trimmed.to_owned(), message.into_images()))
+        if text.trim().is_empty() {
+            return None;
+        }
+        // A command (the first non-blank character is `/`) is trimmed whole so a leading space does
+        // not stop it expanding. Other text only loses the blank lines above it and its trailing
+        // whitespace: the first line keeps its indentation.
+        let trimmed = if text.trim_start().starts_with('/') {
+            text.trim()
+        } else {
+            let lead = text.len() - text.trim_start().len();
+            let start = text[..lead].rfind('\n').map_or(0, |at| at + 1);
+            text[start..].trim_end()
+        };
+        Some((trimmed.to_owned(), message.into_images()))
     }
 
     /// `take_message` for an input that takes no pictures, such as a label.
