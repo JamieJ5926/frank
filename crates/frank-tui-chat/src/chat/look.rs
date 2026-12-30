@@ -63,6 +63,10 @@ pub struct Look {
     pub ask_preview_help: String,
     /// `ask_preview_help` with the theme's `askHelpTwice`, drawn while the interrupt key would stop a running reply.
     pub ask_preview_help_twice: String,
+    /// `ask_preview_help` while a draft holds the input box: no hint for a printable approve or deny key.
+    pub ask_preview_draft_help: String,
+    /// `ask_preview_draft_help` with the theme's `askHelpTwice`.
+    pub ask_preview_draft_help_twice: String,
     /// Modifiers on the input box while the ask picker owns the keys.
     pub ask_input_style: Modifier,
     pub bold_style: Modifier,

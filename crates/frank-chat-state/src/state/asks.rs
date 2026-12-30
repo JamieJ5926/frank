@@ -309,6 +309,7 @@ impl ChatState {
                 .as_ref()
                 .map(|buffer| (buffer.lines(), buffer.cursor())),
             preview: prompt.request.preview.as_deref(),
+            draft: !self.input.lines().iter().all(String::is_empty),
             stops_reply: self.stops_reply(),
         })
     }

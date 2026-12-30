@@ -52,14 +52,13 @@ impl super::Ui<'_> {
     }
 
     /// The answer an approve or deny key gives the open ask's preview card: `approved` or `rejected`.
-    /// `None` when the open ask shows no preview, the chat box holds a draft (its keys are text), or the key is neither.
+    /// `None` when the open ask shows no preview or the key is neither. A printable y or n answers
+    /// only while the chat box is empty: with a draft it is text. A key with an id (a chord) answers either way.
     fn preview_verdict(&self, key: &KeyEvent, id: Option<&str>) -> Option<&'static str> {
         let prompt = self.state.ask.as_ref()?;
         prompt.request.preview.as_ref()?;
-        if !self.state.input.lines().iter().all(String::is_empty) {
-            return None;
-        }
-        let data = crate::keys::key_data(key);
+        let draft_empty = self.state.input.lines().iter().all(String::is_empty);
+        let data = crate::keys::key_data(key).filter(|_| draft_empty);
         let pressed = |action| {
             self.prefs.keys.matches(action, id)
                 || self

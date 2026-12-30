@@ -288,11 +288,13 @@ fn rows(view: &AskView<'_>, width: u16, max_rows: u16, name: Option<&str>, look:
             muted,
         ));
     }
-    let help = match (view.preview.is_some(), view.stops_reply) {
-        (true, true) => &look.ask_preview_help_twice,
-        (true, false) => &look.ask_preview_help,
-        (false, true) => &look.theme.ask_help_twice,
-        (false, false) => &look.ask_help,
+    let help = match (view.preview.is_some(), view.stops_reply, view.draft) {
+        (true, true, false) => &look.ask_preview_help_twice,
+        (true, false, false) => &look.ask_preview_help,
+        (true, true, true) => &look.ask_preview_draft_help_twice,
+        (true, false, true) => &look.ask_preview_draft_help,
+        (false, true, _) => &look.theme.ask_help_twice,
+        (false, false, _) => &look.ask_help,
     };
     lines.push(help_row(help, width, look));
     if !view.batch.is_empty() {

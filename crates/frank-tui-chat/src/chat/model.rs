@@ -435,6 +435,8 @@ pub struct AskView<'a> {
     pub preview: Option<&'a str>,
     /// Whether the interrupt key would stop a running reply, so the help row draws `askHelpTwice`.
     pub stops_reply: bool,
+    /// The chat box holds a draft, so a printable key types into it and the help row names no printable verdict key.
+    pub draft: bool,
 }
 
 /// The startup wordmark's leading transcript rows: its header text and colours.

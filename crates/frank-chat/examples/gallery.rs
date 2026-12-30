@@ -1594,6 +1594,7 @@ fn sample_ask() -> AskView<'static> {
         editor: None,
         preview: None,
         stops_reply: false,
+        draft: false,
     }
 }
 

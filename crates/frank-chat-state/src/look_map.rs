@@ -124,15 +124,23 @@ fn key_template(template: &str, prefs: &ChatPrefs) -> String {
 }
 
 /// The help line over a preview card's options: the approve and deny keys, then `ask_help`, the
-/// theme's `askHelp` or `askHelpTwice`. An unbound action names nothing.
-fn preview_help(theme: &chat_theme::Look, ask_help: &str, prefs: &ChatPrefs) -> String {
+/// theme's `askHelp` or `askHelpTwice`. An unbound action names nothing. While `draft` holds the
+/// chat box, a printable key types into it, so a one-character key names nothing either; a chord
+/// still answers and keeps its hint.
+fn preview_help(
+    theme: &chat_theme::Look,
+    ask_help: &str,
+    prefs: &ChatPrefs,
+    draft: bool,
+) -> String {
     let mut help = String::new();
     for (template, action) in [
         (&theme.ask_approve_help, Action::ApprovalApprove),
         (&theme.ask_deny_help, Action::ApprovalDeny),
     ] {
         let key = prefs.keys.label(action);
-        if !key.is_empty() {
+        let typed = draft && key.chars().count() == 1;
+        if !key.is_empty() && !typed {
             help.push_str(&template.replace("{key}", &key));
         }
     }
@@ -144,8 +152,10 @@ fn look(theme: &chat_theme::Look, prefs: &ChatPrefs, text: &TextTable) -> Look {
     Look {
         theme: theme.clone(),
         ask_help: key_template(&theme.ask_help, prefs),
-        ask_preview_help: preview_help(theme, &theme.ask_help, prefs),
-        ask_preview_help_twice: preview_help(theme, &theme.ask_help_twice, prefs),
+        ask_preview_help: preview_help(theme, &theme.ask_help, prefs, false),
+        ask_preview_help_twice: preview_help(theme, &theme.ask_help_twice, prefs, false),
+        ask_preview_draft_help: preview_help(theme, &theme.ask_help, prefs, true),
+        ask_preview_draft_help_twice: preview_help(theme, &theme.ask_help_twice, prefs, true),
         ask_editor_help: key_template(&theme.ask_editor_help, prefs),
         input_prompt_colour: theme.input_prompt_colour.index(),
         user_bg: theme.user_bg.index(),
