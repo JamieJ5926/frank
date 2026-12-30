@@ -89,14 +89,41 @@ pub(super) async fn spawn_shell(
 /// The job's command with its exit code recorded by the job's own shell when the shell ends. The
 /// supervisor writes the same file while the daemon lives, but a handover ends the daemon and so the
 /// supervisor; the job's shell is then reparented, no process can reap it, and the next daemon would
-/// settle the job as unknown (an earlier issue). An EXIT trap is a shell builtin, so the job stays one
-/// process.
+/// settle the job as unknown (an earlier issue). Traps are shell builtins, so the job stays one process.
+///
+/// The EXIT trap alone reads a signalled shell wrong: sh and bash run it with `$?` 0, and dash and
+/// zsh do not run it. So each signal in `RECORDED_SIGNALS` has a trap that records 128 + its number
+/// as a signalled end and then ends the shell by that signal. A command's own trap for a signal
+/// replaces ours, so it keeps the status it exits with. A shell waiting on a foreground child runs
+/// the trap after the child ends. The traps share the command's preamble line, so its line numbers
+/// do not move.
 fn exit_recording(command: &str, exit_file: &Path) -> String {
     let quoted = format!("'{}'", exit_file.to_string_lossy().replace('\'', r"'\''"));
+    let traps = RECORDED_SIGNALS
+        .map(|(name, number)| format!("trap '__frank_signal {name} {}' {name}; ", 128 + number))
+        .concat();
     format!(
-        "__frank_exit={quoted}; trap 'printf \"%s\\n\" \"$?\" > \"$__frank_exit\"' EXIT\n{command}"
+        "__frank_exit={quoted}; __frank_end=; \
+         __frank_signal() {{ __frank_end=\"$2 s\"; printf '%s\\n' \"$__frank_end\" > \"$__frank_exit\"; trap - \"$1\"; kill -s \"$1\" $$; }}; \
+         trap 'printf \"%s\\n\" \"${{__frank_end:-$?}}\" > \"$__frank_exit\"' EXIT; \
+         {traps}\n{command}"
     )
 }
+
+/// The signals sent to end a process that a shell can trap. The crash signals (SEGV, ABRT and the
+/// like) are left out, since a trap on a real fault returns into the fault.
+const RECORDED_SIGNALS: [(&str, i32); 10] = [
+    ("HUP", libc::SIGHUP),
+    ("INT", libc::SIGINT),
+    ("PIPE", libc::SIGPIPE),
+    ("ALRM", libc::SIGALRM),
+    ("TERM", libc::SIGTERM),
+    ("USR1", libc::SIGUSR1),
+    ("USR2", libc::SIGUSR2),
+    ("XCPU", libc::SIGXCPU),
+    ("XFSZ", libc::SIGXFSZ),
+    ("VTALRM", libc::SIGVTALRM),
+];
 
 /// The file the supervisor writes a command's exit code to: the capture path with `.exit` appended.
 pub(super) fn exit_path(output: &Path) -> PathBuf {
@@ -422,7 +449,7 @@ impl Run {
             }
             None => None,
         };
-        (stop.map_or(End::Exited(code), |end| end(code)), reply)
+        (stop.map_or_else(|| End::of_shell(code, normal_exit), |end| end(code)), reply)
     }
 }
 
@@ -496,6 +523,6 @@ impl Adopted {
         {
             frank_proc::process_groups::register_pending_leader(pgid);
         }
-        stop.map_or(End::Exited(code), |end| end(code))
+        stop.map_or_else(|| End::of_shell(code, normal_exit), |end| end(code))
     }
 }

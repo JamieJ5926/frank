@@ -527,7 +527,7 @@ fn head(summary: &JobSummary, outcome: &JobOutcome) -> String {
 }
 
 fn outcome_state(outcome: &JobOutcome) -> String {
-    state_word(outcome.timed_out, outcome.cancelled, outcome.exit_code)
+    state_word(outcome.timed_out, outcome.cancelled, outcome.signalled, outcome.exit_code)
 }
 
 /// The message a settled entry delivers to the agent: its id, how it ended, and its output. The

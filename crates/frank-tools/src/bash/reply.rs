@@ -18,6 +18,8 @@ pub(crate) enum Stop {
     /// The shell exited before the deadline and a background child kept the output pipes open, so
     /// the deadline ended the drain. The shell's exit status stands.
     CutAtDeadline,
+    /// A signal Frank did not send for this call ended the shell, so the command did not finish.
+    Signalled,
 }
 
 fn append_status(text: String, status: &str) -> String {
@@ -165,7 +167,7 @@ impl BashTool {
                 );
                 bail!("{}", network_hint(status, offline))
             }
-            Some(Stop::CutAtDeadline) | None => {}
+            Some(Stop::CutAtDeadline | Stop::Signalled) | None => {}
         }
         let mut details = json!({
             "truncated": output.truncated,
@@ -184,6 +186,13 @@ impl BashTool {
                 &format!(
                     "Command exited with code {code}; output cut at the deadline because a background process kept the pipe open."
                 ),
+            );
+        } else if matches!(stop, Some(Stop::Signalled)) {
+            let signal = crate::jobs::signal_name(code)
+                .map_or_else(|| format!("signal {}", code - 128), |name| format!("signal {name}"));
+            text = append_status(
+                text,
+                &format!("Command was ended by {signal} and did not finish (exit code {code})"),
             );
         } else if is_error {
             text = append_status(text, &format!("Command exited with code {code}"));

@@ -220,6 +220,8 @@ pub struct JobOutcome {
     pub exit_code: Option<i32>,
     pub timed_out: bool,
     pub cancelled: bool,
+    /// A signal ended the shell, so the command did not finish.
+    pub signalled: bool,
     pub wall_secs: f64,
     pub output: String,
     /// A read cut the tail of the capture to the line and byte limits.
@@ -251,6 +253,8 @@ pub struct JobSummary {
     pub exit_code: Option<i32>,
     pub timed_out: bool,
     pub cancelled: bool,
+    /// A signal ended the shell, so the command did not finish.
+    pub signalled: bool,
     pub output_path: PathBuf,
     pub wall_secs: f64,
     /// When the job started in this process, the key the daemon sorts running jobs by. `None` for a summary read
@@ -313,20 +317,72 @@ fn kind_marker(summary: &JobSummary) -> String {
 }
 
 fn summary_state(summary: &JobSummary) -> String {
-    state_word(summary.timed_out, summary.cancelled, summary.exit_code)
+    state_word(summary.timed_out, summary.cancelled, summary.signalled, summary.exit_code)
 }
 
 /// How a job ended, in the words the tools print. A job with no exit code is still running.
-fn state_word(timed_out: bool, cancelled: bool, exit_code: Option<i32>) -> String {
+fn state_word(timed_out: bool, cancelled: bool, signalled: bool, exit_code: Option<i32>) -> String {
     if timed_out {
         "timed out".to_owned()
     } else if cancelled {
         "cancelled".to_owned()
     } else if let Some(code) = exit_code {
-        format!("exited {code}")
+        if signalled {
+            match signal_name(code) {
+                Some(name) => {
+                    format!("was ended by signal {name} and did not finish (exit code {code})")
+                }
+                None => format!(
+                    "was ended by signal {} and did not finish (exit code {code})",
+                    code - 128
+                ),
+            }
+        } else if code == -1 {
+            "ended with no exit status and may not have finished".to_owned()
+        } else {
+            format!("exited {code}")
+        }
     } else {
         "running".to_owned()
     }
+}
+
+/// The name of the signal in an exit code of 128 + signal, or `None` for another code.
+pub(crate) fn signal_name(code: i32) -> Option<&'static str> {
+    const SIGNALS: [(i32, &str); 28] = [
+        (libc::SIGHUP, "SIGHUP"),
+        (libc::SIGINT, "SIGINT"),
+        (libc::SIGQUIT, "SIGQUIT"),
+        (libc::SIGILL, "SIGILL"),
+        (libc::SIGTRAP, "SIGTRAP"),
+        (libc::SIGABRT, "SIGABRT"),
+        (libc::SIGBUS, "SIGBUS"),
+        (libc::SIGFPE, "SIGFPE"),
+        (libc::SIGKILL, "SIGKILL"),
+        (libc::SIGUSR1, "SIGUSR1"),
+        (libc::SIGSEGV, "SIGSEGV"),
+        (libc::SIGUSR2, "SIGUSR2"),
+        (libc::SIGPIPE, "SIGPIPE"),
+        (libc::SIGALRM, "SIGALRM"),
+        (libc::SIGTERM, "SIGTERM"),
+        (libc::SIGCHLD, "SIGCHLD"),
+        (libc::SIGCONT, "SIGCONT"),
+        (libc::SIGSTOP, "SIGSTOP"),
+        (libc::SIGTSTP, "SIGTSTP"),
+        (libc::SIGTTIN, "SIGTTIN"),
+        (libc::SIGTTOU, "SIGTTOU"),
+        (libc::SIGURG, "SIGURG"),
+        (libc::SIGXCPU, "SIGXCPU"),
+        (libc::SIGXFSZ, "SIGXFSZ"),
+        (libc::SIGVTALRM, "SIGVTALRM"),
+        (libc::SIGPROF, "SIGPROF"),
+        (libc::SIGWINCH, "SIGWINCH"),
+        (libc::SIGSYS, "SIGSYS"),
+    ];
+    SIGNALS
+        .iter()
+        .find(|(number, _)| *number == code - 128)
+        .map(|(_, name)| *name)
 }
 
 pub fn job_views(jobs: &[JobSummary]) -> Vec<JobInfo> {

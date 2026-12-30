@@ -142,6 +142,8 @@ impl BashTool {
             Some(Stop::Aborted)
         } else if outcome.timed_out {
             Some(Stop::TimedOut)
+        } else if outcome.signalled {
+            Some(Stop::Signalled)
         } else {
             None
         };

@@ -61,11 +61,17 @@ pub(super) struct Record {
 }
 
 /// A settled job's end as the journal writes it: `{"kind": "exited", "code": N}`, or `timedOut`,
-/// `cancelled` or `cut` in place of `exited`.
+/// `cancelled` or `cut` in place of `exited`. A signalled end keeps the `exited` kind with
+/// `signalled: true`, so a journal from before the flag existed still reads as a plain exit.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(super) enum EndRecord {
-    Exited { code: i32 },
+    Exited {
+        code: i32,
+        /// Absent in a journal from before it was recorded, and for a command that exited.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        signalled: bool,
+    },
     TimedOut { code: i32 },
     Cancelled { code: i32 },
     Cut { code: i32 },
@@ -74,7 +80,8 @@ pub(super) enum EndRecord {
 impl From<End> for EndRecord {
     fn from(end: End) -> Self {
         match end {
-            End::Exited(code) => EndRecord::Exited { code },
+            End::Exited(code) => EndRecord::Exited { code, signalled: false },
+            End::Signalled(code) => EndRecord::Exited { code, signalled: true },
             End::TimedOut(code) => EndRecord::TimedOut { code },
             End::Cancelled(code) => EndRecord::Cancelled { code },
             End::Cut(code) => EndRecord::Cut { code },
@@ -85,7 +92,8 @@ impl From<End> for EndRecord {
 impl From<EndRecord> for End {
     fn from(end: EndRecord) -> Self {
         match end {
-            EndRecord::Exited { code } => End::Exited(code),
+            EndRecord::Exited { code, signalled: false } => End::Exited(code),
+            EndRecord::Exited { code, signalled: true } => End::Signalled(code),
             EndRecord::TimedOut { code } => End::TimedOut(code),
             EndRecord::Cancelled { code } => End::Cancelled(code),
             EndRecord::Cut { code } => End::Cut(code),

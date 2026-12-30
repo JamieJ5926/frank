@@ -133,20 +133,40 @@ pub(super) enum End {
     Exited(i32),
     TimedOut(i32),
     Cancelled(i32),
+    /// A signal ended the shell, so the command did not finish; the code is `128 + signal`.
+    Signalled(i32),
     /// A `pty: true` command that ended with the process that held its terminal. It reads as
     /// cancelled everywhere but in the answer to its call, which says what cut it.
     Cut(i32),
 }
 
 impl End {
+    /// The end of a shell nothing here stopped. `normal` is false for a signalled shell and for
+    /// one whose end is unknown (code -1).
+    pub(super) fn of_shell(code: i32, normal: bool) -> Self {
+        if !normal && code > 128 {
+            End::Signalled(code)
+        } else {
+            End::Exited(code)
+        }
+    }
+
     fn code(self) -> i32 {
         match self {
-            End::Exited(code) | End::TimedOut(code) | End::Cancelled(code) | End::Cut(code) => code,
+            End::Exited(code)
+            | End::TimedOut(code)
+            | End::Cancelled(code)
+            | End::Signalled(code)
+            | End::Cut(code) => code,
         }
     }
 
     fn cancelled(self) -> bool {
         matches!(self, End::Cancelled(_) | End::Cut(_))
+    }
+
+    fn signalled(self) -> bool {
+        matches!(self, End::Signalled(_))
     }
 }
 
@@ -564,7 +584,7 @@ impl Jobs {
         let mut release = None;
         let phase = match (end, exit, ended) {
             (Some(end), _, _) => settled(end.into()),
-            (None, Some((code, _, _)), _) => settled(End::Exited(code)),
+            (None, Some((code, normal, _)), _) => settled(End::of_shell(code, normal)),
             (None, None, Some(None)) => match Pgid::new(pid) {
                 Some(pgid) => {
                     let group = GroupGuard::adopt(pgid);
@@ -632,7 +652,7 @@ impl Jobs {
                         Err(_) => record_exit(&output_path, code, normal),
                     }
                 }
-                settled(if cut { End::Cut(code) } else { End::Exited(code) })
+                settled(if cut { End::Cut(code) } else { End::of_shell(code, normal) })
             }
             _ => settled(End::Exited(-1)),
         };
@@ -1815,6 +1835,7 @@ fn summary_of(id: &str, entry: &Entry) -> JobSummary {
         exit_code: end.map(End::code),
         timed_out: matches!(end, Some(End::TimedOut(_))),
         cancelled: end.is_some_and(End::cancelled),
+        signalled: end.is_some_and(End::signalled),
         output_path: entry.output_path.clone(),
         wall_secs: entry.wall_secs(),
         started: Some(entry.started),
@@ -1839,6 +1860,7 @@ struct Report {
     exit_code: Option<i32>,
     timed_out: bool,
     cancelled: bool,
+    signalled: bool,
     wall_secs: f64,
     capture: Result<Tail, std::io::Result<File>>,
     max_lines: usize,
@@ -1867,6 +1889,7 @@ impl Report {
             exit_code: self.exit_code,
             timed_out: self.timed_out,
             cancelled: self.cancelled,
+            signalled: self.signalled,
             wall_secs: self.wall_secs,
             output: tail.output,
             truncated: tail.truncated,
@@ -1875,14 +1898,11 @@ impl Report {
 }
 
 fn outcome_of(entry: &Entry, config: &JobsConfig) -> Report {
-    let (exit_code, timed_out, cancelled) = match entry.settled().map(|settled| settled.end) {
-        None => (None, false, false),
-        Some(end) => (
-            Some(end.code()),
-            matches!(end, End::TimedOut(_)),
-            end.cancelled(),
-        ),
-    };
+    let end = entry.settled().map(|settled| settled.end);
+    let exit_code = end.map(End::code);
+    let timed_out = matches!(end, Some(End::TimedOut(_)));
+    let cancelled = end.is_some_and(End::cancelled);
+    let signalled = end.is_some_and(End::signalled);
     let capture = entry
         .settled()
         .and_then(|settled| settled.tail.clone())
@@ -1891,6 +1911,7 @@ fn outcome_of(entry: &Entry, config: &JobsConfig) -> Report {
         exit_code,
         timed_out,
         cancelled,
+        signalled,
         wall_secs: entry.wall_secs(),
         capture,
         max_lines: config.max_lines,

@@ -520,6 +520,7 @@ impl super::ChatInner {
                 exit_code: job.exit_code,
                 timed_out: job.timed_out,
                 cancelled: job.cancelled,
+                signalled: false,
                 output_path: job.output_path.clone(),
                 wall_secs: job.wall_secs,
                 started: None,

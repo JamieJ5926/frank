@@ -573,8 +573,18 @@ Job command text in start, background, cancel, status/list and `proc://` replies
 first 120 characters followed by `…` when the command is longer. The full command remains available
 in the `command` field of `jobs action status` result details and in raw hub/panel job payloads.
 
-A job that `frank daemon stop --force` killed reads as exited 143 (137 when it took SIGKILL) after the
-next start, never as exited 0; see `docs/daemon.md`.
+A job that `frank daemon stop --force` killed reads as was ended by signal SIGTERM (exit code 143), or
+SIGKILL (exit code 137) when it took SIGKILL, after the next start, never as exited 0; see
+`docs/daemon.md`.
+
+A job's command ended by a signal never reads `exited 0`. A cancel or a timeout reads cancelled or
+timed out. A shell ended from outside by HUP, INT, PIPE, ALRM, TERM, USR1, USR2, XCPU, XFSZ or
+VTALRM records 128 plus the signal number as a signalled end and still dies by that signal; a shell
+ended by SIGKILL or a crash signal is recorded by the daemon that owns the shell. A command that
+traps the signal itself keeps the status it exits with. A shell waiting on a foreground child acts
+on a signal sent to the shell alone after that child ends; a signal to the whole process group
+reaches both at once. A shell ended by SIGKILL after a full daemon restart, which left no exit
+status, reads `ended with no exit status and may not have finished`.
 
 A job whose command has ended but whose output is still being read (a slow disk) still owes its
 completion. The turn waits for that read after each reply and its tool results, before it takes the

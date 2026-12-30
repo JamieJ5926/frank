@@ -63,10 +63,11 @@ live one.
   group no lane owns, a group whose id was reused, and every group when a successor daemon already serves.
   A group recorded by an older build carries no lane mark and is not ended.
   Before each signal the command writes it into the group's record (`stopped=15`, then `stopped=9` for a
-  leader still running after the grace). The next daemon reads a job of that group as killed, 143 or 137,
-  even when its shell wrote 0 on the way out. An exit file written before the `stopped=15` record keeps
-  its own code. A command that ends between that write and the signal, or in the same file-clock tick,
-  reads as killed, and so does one whose own SIGTERM trap exits after the signal.
+  leader still running after the grace). The next daemon reads a job of that group as ended by signal
+  SIGTERM (exit code 143) or SIGKILL (exit code 137), even when its shell wrote 0 on the way out. An exit
+  file written before the `stopped=15` record keeps its own code. A command that ends between that
+  write and the signal, or in the same file-clock tick, reads as killed, and so does one whose own
+  SIGTERM trap exits after the signal.
 - A `LaneLand` request (wire op `lane_land`, `frank-rpc` `Op::LaneLand`) is refused with an
   `unsupported` error that names `frank-factory land`. This repo lands branches through
   `frank-factory`, not through the daemon.
