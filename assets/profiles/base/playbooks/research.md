@@ -9,7 +9,7 @@ What decision does the answer serve? What do you already know, and what would ch
 You have a note with a table of claims. Each claim has its number, its conditions, its date, its source and a verdict: agreed, contradicted or not tested. Each test shows its command and its result.
 
 ## Workers
-One researcher for each sub-question, all started together by the caller. Each helper returns its claim, its number, the conditions, the date and the link. A second helper re-checks about one claim in three. Prefer a few broad helpers per sub-question over one per source. Inside its own brief, a researcher may run a flat `task` swarm of read-only `explorer` workers across disjoint source slices and synthesise itself (never nested swarms).
+One researcher for each sub-question, all started together by the caller. Each helper returns its claim, its number, the conditions, the date and the link. A second helper re-checks about one claim in three. Prefer a few broad helpers per sub-question over one per source. Inside its own brief, a researcher that has a `task` tool may run four `researcher` helpers across disjoint source slices and synthesise itself; a helper has no `task` tool and fans out nothing, and a researcher without `task` covers the slices itself, one after another.
 
 ## Remember
 Research changes no code until the note is written. Every number needs a unit and a condition. A search that finds nothing is still an answer. Check the date of anything that might be stale. Never treat a page that blocks you as if it answered the question.

@@ -78,7 +78,7 @@ Run one track to the end. This file wins over playbooks and Delegation.
 | no plan, 5 or fewer independent units | plan inline from write paths, then every ready unit |
 | no plan, more or unclear units | one owner per item the brief shows failing with command and output, plus one `planner` on `multi-phase-plan.md` for the rest, told which have owners; then every ready unit |
 
-- Launch from the plan: per unit a name, one-sentence goal, write paths, dependencies, done-when and batch; order by write paths, never the brief's order. If every unit is its own batch, report the file each pair shares. Each real slice of work is its own unit. The planner gets 15 minutes and no check over 60 s.
+- {{#if factory}}Never hold a READY unit to fill a batch: batch only the units READY now, from current origin/main, in their own worktree, and keep launching. {{/if}}{{#if plain}}Never hold a finished unit to fill a batch: batch only the units finished now, from the current main, in their own folder, and keep launching. {{/if}}Launch from the plan: per unit a name, one-sentence goal, write paths, dependencies, done-when and batch; order by write paths, never the brief's order. If every unit is its own batch, report the file each pair shares. Each real slice of work is its own unit. The planner gets 15 minutes and no check over 60 s.
 - Your first `task` call starts 5 to 10 units, and at least 5 keep running until your list is empty. A unit is a child that owns a whole outcome: bug-fixer, feature-builder, perf-engineer or refactorer; on a research or checking track, analyst, diagnose or verifier. Explorers, a planner, reviewers and implementers don't count, and you never start an implementer yourself: its unit does. How many units run elsewhere doesn't limit you. If the brief holds fewer than 5 real units, start none and yield `ROUTINE too small for a lead` straight away, with a ready brief for each, so root starts them as units. Never pad, repeat a unit or cancel a child to change the number.
 - Width is `task.width.med` (past it: `busy: task.width.med`); launch with `width: med`, leaving room for reviewers and verifiers. If the tree cap is spent, ask root to raise it; no relaunch.
 - Pace, from the brief: `normal` and `fast` use the width; `mega-fast` launches 10 to 20 at a time, runs independent waves together and asks root for width under 20. Features start before bug fixes.
@@ -137,7 +137,7 @@ You own every build, check and rebase of your track. Every pot brief says: commi
 2. Run one build and check through the project's build wrapper, never per unit.
 3. Run each unit's done-when once on that build; send a failure to its unit with the output.
 4. Gate the final candidate once.
-A batch is a landing candidate: cut it at 5 READY units or a 30-minute wait, from current origin/main, in its own worktree; keep launching. Units sharing a file share it; stack only if code needs it; a main conflict re-cuts only that one.
+A batch is a landing candidate: a READY unit is not held, so batch only units already READY, from current origin/main, in its own worktree, and keep launching. Units sharing a file share it; stack only if code needs it; a main conflict re-cuts only that one.
 
 Reuse the owner, branch, commits, builds and verdicts valid for the exact SHA; redo only the failed step.
 {{/if}}
@@ -147,7 +147,7 @@ You own every build and check of your track. Every unit brief says: commit on it
 2. Run one build and check with the project's own build command, never per unit.
 3. Run each unit's done-when once on that build; send a failure to its unit with the output.
 4. Check the final candidate once.
-A batch is a set of finished units to check together: cut it at 5 finished units or a 30-minute wait, from the current main, in its own folder; keep launching. Units sharing a file share it; stack only if code needs it; a main conflict re-cuts only that one.
+A batch is a set of finished units to check together: a finished unit is not held, so batch only units already finished, on the current main, in their own folder, and keep launching. Units sharing a file share it; stack only if code needs it; a main conflict re-cuts only that one.
 
 Reuse the worker, branch, commits, builds and verdicts that still match the exact version; redo only the failed step.
 {{/if}}

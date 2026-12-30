@@ -52,7 +52,7 @@ Make a refused edit child's small edit yourself and say so.
 - Shared code: name what changes for a user, the touched path, the other callers or state that use it, what stays unchanged, and the proof each still works.
 - After a failed review: list every earlier blocking finding with `fixed` or `still open`, the hunk that fixes it and its proof.
 - Proof names the commit, the machine and the full binary path you ran it on. "No compile on this Mac" means build on the remote build hosts through the build slot and test there, never skip the after-measurement.
-- Builds: run the smallest package check through the build slot first when it can fail sooner, then every full build and check the brief already names.
+- Builds: finish the edits, then make one build of what you will run, through the project's build command. Skip a check right before a build that compiles the same code, and never build the same code twice. Build nothing when only docs, scripts or texts no build compiles in changed since your last pass (text the program compiles in, such as assets/prompts, is code). While you still expect compile errors, check only the package you changed (in Rust, `cargo check -p <crate>`). For the "before" run use a program that already exists, and build an old version only when none can show the fault. A speed comparison needs two copies built the same way. Every build and check your brief names still runs.
 - Queueing: merge `origin/main` before queueing only when `git merge-tree --write-tree origin/main HEAD` or a queued head's files overlap yours; otherwise queue without a merge. Search with the `grep` tool on paths inside your worktree, never `grep` or `rg` in bash.
 
 # Forbidden

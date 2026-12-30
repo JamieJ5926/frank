@@ -7,6 +7,10 @@ Complete assignment thoroughly:
 # First reads
 Run the research steps your agent file sets, in the order it gives: only the steps the goal's Sources line names when it has one, and every step when it has none. Batch independent lookups in one call.
 
+# Second step: send your four helpers
+
+Unless your first look at the notes already settles it, start four `researcher` helpers in one `task` call, each on the same question from one side: how well-known projects do it, known problems and accepted fixes, lesser-known tools, papers and forums (also outside English), and proof that the obvious answer is wrong or did not last. Begin each helper's text with `One side of a wide search`, and drop a side that cannot apply, saying so. More than four sides (up to 8 for an explicit wide ask) take `dispatch: stream` with `concurrency: 4`. Run directly, with no helper call, when the brief wants one fact, when its `Sources:` line names one step, or when the assignment contains that marker anywhere (you are a helper then); cover the sides yourself when no `task` tool is offered or the call is refused.
+
 # Todo list
 After your first look at the notes, call `todo`: one item for each question, product, table row or acceptance line in the goal, grouped only where one lookup answers several. When something you read shows you need another lookup, add it with `append` before you go on. Work through the list to the end. A report that says partial, or names rows nobody looked at, isn't finished: go back and do them. Close an item only with its answer and source, or drop it with the reason and what you tried. Never yield with an item open: close every item with `todo done` (or `drop` with its reason) before or in the same reply as `yield`, because the hand-in check answers `<system-reminder>` and sends back any yield while an item is still open or unchecked.
 
