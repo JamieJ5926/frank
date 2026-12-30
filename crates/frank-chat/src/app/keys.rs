@@ -857,7 +857,7 @@ impl super::Ui<'_> {
             self.state.input.remember(self.prefs.input_history_limit);
             self.state.input.take();
             self.refresh_popup(true);
-            return Some(Flow::Continue);
+            return Some(self.quit_flow());
         }
         if let Some(flow) = self.vim_key(key) {
             return Some(flow);
