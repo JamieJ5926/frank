@@ -657,14 +657,13 @@ fn entry_build(
             card(key, r#""tone":"error""#, &text, width)
         }
         Entry::Notice(text) => card(key, r#""tone":"muted","chatPart":"notice""#, text, width),
-        Entry::Handover { line, full } => {
-            if screen.expanded_bodies {
-                let head = card(
-                    key,
-                    r#""tone":"muted","chatPart":"notice""#,
-                    line,
-                    width,
-                );
+        Entry::Handover {
+            head,
+            more,
+            waits,
+            full,
+        } => {
+            if screen.expanded_bodies && !full.is_empty() {
                 let readable = Node {
                     id: format!("main.m{key}.full"),
                     kind: "md",
@@ -677,27 +676,37 @@ fn entry_build(
                     kind: "col",
                     props: format!(r#""key":{key}"#),
                     text: None,
-                    children: vec![Arc::new(head), Arc::new(readable)],
+                    children: vec![Arc::new(readable)],
                 }
             } else {
-                card(
-                    key,
-                    r#""tone":"muted","chatPart":"notice""#,
-                    &super::transcript::interrupt_text(line, full, look, false),
-                    width,
-                )
+                let text = if *more == 0 {
+                    head.clone()
+                } else {
+                    format!("{head} · {more} more")
+                };
+                let props = if *waits {
+                    r#""chatPart":"notice""#
+                } else {
+                    r#""tone":"muted","chatPart":"notice""#
+                };
+                card(key, props, &text, width)
             }
         }
-        Entry::Interrupt { head, body, one_row } => card(
-            key,
-            if *one_row {
-                r#""tone":"muted","chatPart":"notice""#
-            } else {
-                r#""tone":"muted""#
-            },
-            &super::transcript::interrupt_text(head, body, look, screen.expanded_bodies),
-            width,
-        ),
+        Entry::Interrupt { head, body, closed } => {
+            let (head, props) = match closed {
+                Some(short) => (
+                    if screen.expanded_bodies { head } else { short },
+                    r#""tone":"muted","chatPart":"notice""#,
+                ),
+                None => (head, r#""tone":"muted""#),
+            };
+            card(
+                key,
+                props,
+                &super::transcript::interrupt_text(head, body, look, screen.expanded_bodies),
+                width,
+            )
+        }
         Entry::Message(message) => {
             let (head, tone) = match &message.badge {
                 Some(badge) => (

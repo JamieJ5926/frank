@@ -73,12 +73,20 @@ pub enum Entry {
     Interrupt {
         head: String,
         body: String,
-        /// True for a round Frank starts on its own: while folded it stays one row, cut to the width.
-        one_row: bool,
+        /// For a rule interrupt and a round Frank starts on its own: what the one row, cut to the
+        /// width, says while folded. The open entry draws `head` and `body`.
+        closed: Option<String>,
     },
-    /// A round's hand-over block: its one line, drawn dim, and its readable text, which the expand key
-    /// opens under the line in the reply's own text style.
-    Handover { line: String, full: String },
+    /// A round's hand-over block. Folded it is one row, `head` and how many `more` next steps there
+    /// are; the expand key draws `full` in its place, in the reply's own text style. A block still
+    /// being written has an empty `full` and keeps its row.
+    Handover {
+        head: String,
+        more: usize,
+        /// The hand-over waits on the user, so its row takes the normal text colour.
+        waits: bool,
+        full: String,
+    },
     /// A settled child's result, drawn as one card: a rail, a glyph header and the body folded to a
     /// few rows.
     Message(AgentMessage),

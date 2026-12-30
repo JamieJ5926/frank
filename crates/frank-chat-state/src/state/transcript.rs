@@ -146,7 +146,7 @@ fn rule_entry(text: &str) -> Option<Entry> {
     frank_tools_lanes::tools::task::card::rule_interrupt(text).map(|interrupt| Entry::Interrupt {
         head: interrupt.head,
         body: interrupt.body.to_owned(),
-        one_row: false,
+        closed: Some(interrupt.short),
     })
 }
 
@@ -188,7 +188,7 @@ fn advisor_entry(custom: &CustomMessage) -> Option<Entry> {
     Some(Entry::Interrupt {
         head: format!("advisor: {first}"),
         body: bullets.join("\n"),
-        one_row: false,
+        closed: None,
     })
 }
 
@@ -215,10 +215,10 @@ pub(super) fn is_reply_row(entry: &Entry) -> bool {
     run_part(entry).is_some() || matches!(entry, Entry::Tool(_))
 }
 
-/// The rows a reply's text draws as while a round is open: each text piece is an assistant row and each
-/// hand-over block a `Handover` row. While `writing`, the last text piece is still streaming, and a tail that
-/// may still become a block is left out.
-pub(super) fn round_rows(text: &str, writing: bool, time: &str) -> Vec<Entry> {
+/// The rows a reply's text draws as: each text piece is an assistant row and a hand-over block a
+/// `Handover` row. While `writing`, the last text piece is still streaming, and a tail that may still
+/// become a block is left out, or drawn as the one row a block being written keeps.
+pub(super) fn text_rows(text: &str, writing: bool, time: &str) -> Vec<Entry> {
     let pieces = handover::pieces(text, writing);
     let last = pieces.len().saturating_sub(1);
     pieces
@@ -231,22 +231,30 @@ pub(super) fn round_rows(text: &str, writing: bool, time: &str) -> Vec<Entry> {
                 time: Some(time.to_owned()),
                 interrupted: false,
             },
-            Piece::Block { line, full } => Entry::Handover { line, full },
+            Piece::Block(handover) => {
+                let (head, more) = handover.chat_line();
+                Entry::Handover {
+                    head,
+                    more,
+                    waits: handover.blocked.is_some(),
+                    full: handover.chat_body(),
+                }
+            }
+            Piece::Writing => Entry::Handover {
+                head: "Writing the round note…".to_owned(),
+                more: 0,
+                waits: false,
+                full: String::new(),
+            },
         })
         .collect()
 }
 
-/// The rows one reply block draws as: a round's text as `round_rows`, other text as an assistant row,
+/// The rows one reply block draws as: its text as `text_rows`,
 /// a thinking block as its thinking row, and a tool call as none, since its card is its own row.
-fn reply_block_rows(block: &AssistantContent, round: bool, time: &str) -> Vec<Entry> {
+fn reply_block_rows(block: &AssistantContent, time: &str) -> Vec<Entry> {
     match block {
-        AssistantContent::Text(text) if round => round_rows(&text.text, false, time),
-        AssistantContent::Text(text) => vec![Entry::Assistant {
-            text: text.text.clone(),
-            streaming: false,
-            time: Some(time.to_owned()),
-            interrupted: false,
-        }],
+        AssistantContent::Text(text) => text_rows(&text.text, false, time),
         AssistantContent::Thinking(thinking) => vec![Entry::Thinking {
             text: thinking.thinking.clone(),
             streaming: false,
@@ -278,7 +286,7 @@ fn reloaded_harness(text: &str) -> bool {
 /// The entry a harness message written for the model draws as: a plain name, or an ask round's line,
 /// with the message folded under it. `None` for any other custom message.
 fn harness_entry(custom: &CustomMessage) -> Option<Entry> {
-    let one_row = custom.custom_type == frank_types::ASK_ROUND_TYPE;
+    let ask_round = custom.custom_type == frank_types::ASK_ROUND_TYPE;
     let head = match custom.custom_type.as_str() {
         frank_types::ASK_ROUND_TYPE => frank_tools_lanes::tools::task::card::round_line(custom)?,
         "playbook-reminder" => "playbook reminder",
@@ -294,7 +302,7 @@ fn harness_entry(custom: &CustomMessage) -> Option<Entry> {
     Some(Entry::Interrupt {
         head: head.to_owned(),
         body: frank_tools_lanes::tools::task::card::notice_body(&user_text(&custom.content)).to_owned(),
-        one_row,
+        closed: ask_round.then(|| head.to_owned()),
     })
 }
 
@@ -626,7 +634,7 @@ impl ChatState {
                 }
                 Message::Assistant(reply) => {
                     let from = rows.len();
-                    self.replay_reply(reply, &mut rows, &mut turn, run.open());
+                    self.replay_reply(reply, &mut rows, &mut turn);
                     let time = self.minute_at(reply.timestamp);
                     record_reply(&mut rows, &mut sums, reply, from, &time);
                     if reply.stop_reason.ends_turn() {
@@ -1025,8 +1033,7 @@ impl ChatState {
     /// The part of an event that changes the transcript's rows.
     pub(super) fn place(&mut self, event: AgentEvent) {
         self.marks.apply(&event);
-        // The round state moves with the messages as the transcript places them, so a reply draws its
-        // hand-over as a line only under a round that is open when it is placed.
+        // The round state moves with the messages as the transcript places them.
         if let AgentEvent::MessageStart { message } | AgentEvent::MessageEnd { message } = &event {
             self.round.see(message);
             if matches!(message, Message::Assistant(_)) {
@@ -1397,9 +1404,8 @@ impl ChatState {
     /// `message_end` handler draws the ended message's content the same way.
     pub(super) fn show_unstreamed(&mut self, reply: &AssistantMessage) {
         let from = self.reply_from.min(self.entries.len());
-        // The reply's rows in content order: a tool call's card is its own row, and under an open
-        // round the text is split where its hand-over block sits.
-        let round = self.round.open();
+        // The reply's rows in content order: a tool call's card is its own row, and the text is split
+        // where its hand-over block sits.
         let time = self
             .reply_time
             .clone()
@@ -1408,7 +1414,7 @@ impl ChatState {
             .content
             .iter()
             .filter(|block| !is_blank(block))
-            .flat_map(|block| reply_block_rows(block, round, &time))
+            .flat_map(|block| reply_block_rows(block, &time))
             .collect();
         let streamed = kind_runs(self.entries[from..].iter().filter_map(run_part));
         if streamed == kind_runs(drawn.iter().filter_map(run_part)) {

@@ -1,5 +1,5 @@
 //! The round hand-over: the `json` block a goal or ask round ends its reply with. It is read here
-//! into a typed `Handover`, and the chat draws it as one dim line that opens to readable text.
+//! into a typed `Handover`, and the chat draws it as one line that opens to readable text.
 //!
 //! Source: crates/frank-runtime/src/goal.rs (the block reader and its schema, moved here so every
 //! renderer reads the block the same way). The one-line and readable forms, `pieces` and `RoundRun`
@@ -113,6 +113,36 @@ impl Handover {
         format!("{lead}{}", first_words(text, LINE_WORDS))
     }
 
+    /// The chat's closed row and how many further next steps it stands for: the question it waits
+    /// on, else the first sentence of what it finished, else the first next step.
+    pub fn chat_line(&self) -> (String, usize) {
+        match (&self.blocked, self.done) {
+            (Some(blocked), _) => (format!("Needs you: {blocked}"), 0),
+            (None, true) => (format!("Done: {}", first_sentence(&self.summary)), 0),
+            (None, false) => (
+                format!(
+                    "Next: {}",
+                    self.next_steps.first().map_or("", String::as_str)
+                ),
+                self.next_steps.len().saturating_sub(1),
+            ),
+        }
+    }
+
+    /// What the chat's open row shows, as markdown: the question it waits on, the summary and the
+    /// numbered next steps, with no field names.
+    pub fn chat_body(&self) -> String {
+        let mut paragraphs = Vec::with_capacity(3);
+        if let Some(blocked) = &self.blocked {
+            paragraphs.push(format!("Needs you: {blocked}"));
+        }
+        paragraphs.push(self.summary.clone());
+        if !self.next_steps.is_empty() {
+            paragraphs.push(numbered_list(&self.next_steps));
+        }
+        paragraphs.join("\n\n")
+    }
+
     /// The hand-over as plain text: paragraphs one blank line apart, with the empty fields left out.
     pub fn readable(&self) -> String {
         let mut paragraphs = vec![
@@ -121,14 +151,7 @@ impl Handover {
         ];
         if !self.next_steps.is_empty() {
             paragraphs.push("Next steps:".to_owned());
-            paragraphs.push(
-                self.next_steps
-                    .iter()
-                    .enumerate()
-                    .map(|(index, step)| numbered(index + 1, step))
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            );
+            paragraphs.push(numbered_list(&self.next_steps));
         }
         if let Some(blocked) = &self.blocked {
             paragraphs.push(format!("Waiting on you: {blocked}"));
@@ -154,6 +177,30 @@ fn first_words(text: &str, count: usize) -> String {
         first.push('…');
     }
     first
+}
+
+/// The text up to its first sentence end: a `.`, `!` or `?` before a space, or the first line break.
+fn first_sentence(text: &str) -> &str {
+    let mut chars = text.char_indices().peekable();
+    while let Some((at, character)) = chars.next() {
+        match character {
+            '\n' => return text[..at].trim_end(),
+            '.' | '!' | '?' if chars.peek().is_some_and(|(_, next)| next.is_whitespace()) => {
+                return &text[..at + 1];
+            }
+            _ => {}
+        }
+    }
+    text
+}
+
+fn numbered_list(steps: &[String]) -> String {
+    steps
+        .iter()
+        .enumerate()
+        .map(|(index, step)| numbered(index + 1, step))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// One numbered step. Its continuation lines sit three spaces in, under the step's text.
@@ -219,38 +266,40 @@ pub fn last_block(text: &str) -> Option<&str> {
         .filter(|body| !body.is_empty())
 }
 
-/// One part of a reply as the chat draws it: text, or the hand-over block as its line and its
-/// readable text.
+/// One part of a reply as it is drawn: text, the hand-over block, or the place of a hand-over that
+/// is still being written.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Piece<'a> {
     Text(&'a str),
-    Block { line: String, full: String },
+    Block(Handover),
+    Writing,
 }
 
 /// The parts of `text`. Its last hand-over block, when it reads, is a `Block` and the text around it
 /// stays `Text`; a reply with no such block is one `Text`. With `writing`, the tail that may still
 /// become a hand-over block is left out: a fence being typed, and an open block whose first key may
-/// yet be a hand-over key.
+/// yet be a hand-over key. Once that key is whole, the open block is a `Writing` part.
 pub fn pieces(text: &str, writing: bool) -> Vec<Piece<'_>> {
     let Some(span) = last_span(text) else {
         return plain(text, writing);
     };
     if writing && !span.closed {
-        return if may_be_handover(span.body) {
-            text_piece(text[..span.at].trim_end()).into_iter().collect()
-        } else {
-            plain(text, writing)
-        };
+        if !may_be_handover(span.body) {
+            return plain(text, writing);
+        }
+        let mut pieces: Vec<Piece<'_>> =
+            text_piece(text[..span.at].trim_end()).into_iter().collect();
+        if first_key(span.body).is_some_and(|(_, whole)| whole) {
+            pieces.push(Piece::Writing);
+        }
+        return pieces;
     }
     let Ok(handover) = read(span.body) else {
         return plain(text, writing);
     };
     let mut pieces = Vec::with_capacity(3);
     pieces.extend(text_piece(text[..span.at].trim_end()));
-    pieces.push(Piece::Block {
-        line: handover.line(),
-        full: handover.readable(),
-    });
+    pieces.push(Piece::Block(handover));
     let cut = if writing {
         held_tail(text, span.end)
     } else {
@@ -280,19 +329,22 @@ fn text_piece(text: &str) -> Option<Piece<'_>> {
 /// Whether an open block with this body may still become a hand-over: its body is empty, or it is an
 /// object whose first key is a hand-over key or the start of one.
 fn may_be_handover(body: &str) -> bool {
-    let Some(rest) = body.strip_prefix('{') else {
-        return body.is_empty();
-    };
-    let rest = rest.trim_start();
-    if rest.is_empty() {
-        return true;
+    match body.strip_prefix('{') {
+        None => body.is_empty(),
+        Some(rest) => rest.trim_start().is_empty() || first_key(body).is_some(),
     }
-    let Some(key) = rest.strip_prefix('"') else {
-        return false;
-    };
+}
+
+/// The first key of the object `body` opens, when it is a hand-over key or the start of one, and
+/// whether its closing quote has arrived.
+fn first_key(body: &str) -> Option<(&str, bool)> {
+    let key = body.strip_prefix('{')?.trim_start().strip_prefix('"')?;
     match key.find('"') {
-        Some(end) => KEYS.contains(&&key[..end]),
-        None => KEYS.iter().any(|known| known.starts_with(key)),
+        Some(end) => KEYS.contains(&&key[..end]).then(|| (&key[..end], true)),
+        None => KEYS
+            .iter()
+            .any(|known| known.starts_with(key))
+            .then_some((key, false)),
     }
 }
 

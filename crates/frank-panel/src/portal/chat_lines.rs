@@ -72,10 +72,12 @@ pub(super) fn cut(text: &str, writing: bool) -> (String, Vec<Value>) {
                     parts.push(json!({"text": text}));
                 }
             }
-            Piece::Block { line, full } => {
+            Piece::Block(handover) => {
                 handed = true;
-                parts.push(json!({"line": line, "full": full}));
+                parts.push(json!({"line": handover.line(), "full": handover.readable()}));
             }
+            // The page shows nothing for a block until it is whole.
+            Piece::Writing => {}
         }
     }
     if !handed {

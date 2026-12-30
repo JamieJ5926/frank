@@ -336,9 +336,12 @@ pub fn round_line(custom: &CustomMessage) -> Option<&str> {
     custom.details.as_ref()?.get("line")?.as_str()
 }
 
-/// A rule interrupt a reply was cut for: the head line the chat draws, and the rule body behind it.
+/// A rule interrupt a reply was cut for: the head lines the chat draws, and the rule body
+/// behind them.
 pub struct RuleInterrupt<'a> {
     pub head: String,
+    /// The head without the text the rule matched, which can be the whole reply.
+    pub short: String,
     pub body: &'a str,
 }
 
@@ -351,9 +354,10 @@ pub fn rule_interrupt(text: &str) -> Option<RuleInterrupt<'_>> {
     }
     let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
     let rule = attribute(first, "rule").unwrap_or_default();
+    let short = format!("rule {rule} stopped the reply");
     let head = match rest.lines().find_map(|line| line.strip_prefix("Matched: ")) {
-        Some(matched) => format!("rule {rule} stopped the reply · matched {matched}"),
-        None => format!("rule {rule} stopped the reply"),
+        Some(matched) => format!("{short} · matched {matched}"),
+        None => short.clone(),
     };
     let body = match rest.rfind("</system-interrupt>") {
         Some(end) => &rest[..end],
@@ -361,6 +365,7 @@ pub fn rule_interrupt(text: &str) -> Option<RuleInterrupt<'_>> {
     };
     Some(RuleInterrupt {
         head,
+        short,
         body: body.trim(),
     })
 }

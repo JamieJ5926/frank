@@ -195,7 +195,7 @@ fn handover_parts(
                         let block_pieces = pieces(&text.text, false);
                         block_pieces
                             .iter()
-                            .any(|piece| matches!(piece, Piece::Block { .. }))
+                            .any(|piece| matches!(piece, Piece::Block(_)))
                             .then(|| (index, block_pieces.iter().map(piece_json).collect()))
                     })
                     .collect();
@@ -214,7 +214,11 @@ fn handover_parts(
 fn piece_json(piece: &Piece<'_>) -> Value {
     match piece {
         Piece::Text(text) => json!({ "kind": "text", "text": text }),
-        Piece::Block { line, full } => json!({ "kind": "block", "line": line, "full": full }),
+        Piece::Block(handover) => {
+            json!({ "kind": "block", "line": handover.line(), "full": handover.readable() })
+        }
+        // A finished reply holds no block that is still being written.
+        Piece::Writing => Value::Null,
     }
 }
 

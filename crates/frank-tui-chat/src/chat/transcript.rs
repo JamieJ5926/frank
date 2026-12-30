@@ -1600,7 +1600,8 @@ fn effective_fold(fold: TurnFold, look: &Look, expanded_bodies: bool) -> TurnFol
 /// One-line opener for a reminder without a card. Cut the headline before the hint or count.
 fn fold_row_text(entry: &Entry, look: &Look, width: u16, count: &str) -> String {
     let key = &look.expand_key_label;
-    let hint = if key.is_empty() {
+    // A hand-over's row is its own words alone.
+    let hint = if key.is_empty() || matches!(entry, Entry::Handover { .. }) {
         String::new()
     } else {
         format!("({key}: Expand)")
@@ -1614,8 +1615,8 @@ fn fold_row_text(entry: &Entry, look: &Look, width: u16, count: &str) -> String 
                 Cow::Owned(format!("{} {args}", card.name))
             }
         }
-        Entry::Interrupt { head, .. } => Cow::Borrowed(head.as_str()),
-        Entry::Handover { line, .. } => Cow::Borrowed(line.as_str()),
+        Entry::Interrupt { head, closed, .. } => Cow::Borrowed(closed.as_deref().unwrap_or(head)),
+        Entry::Handover { head, .. } => Cow::Borrowed(head.as_str()),
         Entry::Message(_) | Entry::Pointers(_) => unreachable!("drawn as cards"),
         Entry::User { text, .. }
         | Entry::Assistant { text, .. }
@@ -2008,19 +2009,27 @@ fn entry_block(
         (Entry::Pointers(rows), None) => pointer_block(rows, look, width),
         (Entry::AgentNotes(notes), None) => agent_notes_block(notes, look, expanded_bodies, width),
         (Entry::Notice(text), None) => notice_block(text, look, width),
-        (Entry::Interrupt { one_row: true, .. }, None) if !expanded_bodies => {
+        (Entry::Interrupt { closed: Some(_), .. }, None) if !expanded_bodies => {
             notice_block(&fold_row_text(entry, look, width, ""), look, width)
         }
         (Entry::Interrupt { head, body, .. }, None) => {
             notice_block(&interrupt_text(head, body, look, expanded_bodies), look, width)
         }
-        (Entry::Handover { .. }, _) if !expanded_bodies => {
-            notice_block(&fold_row_text(entry, look, width, ""), look, width)
+        (Entry::Handover { more, waits, full, .. }, _) if !expanded_bodies || full.is_empty() => {
+            let count = if *more == 0 {
+                String::new()
+            } else {
+                format!("{more} more")
+            };
+            let color = if *waits {
+                look.theme.body
+            } else {
+                look.theme.notice
+            };
+            painted_notice(&fold_row_text(entry, look, width, &count), color, look, width)
         }
-        (Entry::Handover { line, .. }, Some(Plan::Markdown(blocks))) => {
-            let mut lines = notice_block(line, look, width);
-            lines.extend(markdown_rows(blocks, look, assistant_ink(look), width, false));
-            lines
+        (Entry::Handover { .. }, Some(Plan::Markdown(blocks))) => {
+            markdown_rows(blocks, look, assistant_ink(look), width, false)
         }
         _ => unreachable!("an entry's plan is the one `Plan::of` gives its kind"),
     }
@@ -2076,6 +2085,11 @@ fn thinking_label_fit(template: &str, key: &str, room: usize, ellipsis: &str) ->
 
 /// A notice's rows: its text wrapped under the notice lead, every row in the notice style.
 fn notice_block(text: &str, look: &Look, width: u16) -> Vec<Row> {
+    painted_notice(text, look.theme.notice, look, width)
+}
+
+/// `notice_block`'s rows in `color`.
+fn painted_notice(text: &str, colour: u8, look: &Look, width: u16) -> Vec<Row> {
     let hang = visible_width(&look.theme.notice_lead);
     let room = usize::from(width).saturating_sub(hang).max(1);
     let pieces = wrap_text_with_ansi(text, room);
@@ -2095,7 +2109,7 @@ fn notice_block(text: &str, look: &Look, width: u16) -> Vec<Row> {
                 return Row::text(Line::default(), 0, join);
             }
             Row::text(
-                Line::from(Span::styled(format!("{lead}{row}"), fg(look.theme.notice))),
+                Line::from(Span::styled(format!("{lead}{row}"), fg(colour))),
                 hang,
                 join,
             )
@@ -2236,13 +2250,13 @@ fn entry_height(
         (Entry::Pointers(rows), None) => rows.len(),
         (Entry::AgentNotes(notes), None) => agent_notes_height(notes, look, expanded_bodies, width),
         (Entry::Notice(text), None) => notice_height(text, look, width),
-        (Entry::Interrupt { one_row: true, .. }, None) if !expanded_bodies => 1,
+        (Entry::Interrupt { closed: Some(_), .. }, None) if !expanded_bodies => 1,
         (Entry::Interrupt { head, body, .. }, None) => {
             notice_height(&interrupt_text(head, body, look, expanded_bodies), look, width)
         }
-        (Entry::Handover { .. }, _) if !expanded_bodies => 1,
-        (Entry::Handover { line, .. }, Some(Plan::Markdown(blocks))) => {
-            notice_height(line, look, width) + markdown_height(blocks, look, width, true)
+        (Entry::Handover { full, .. }, _) if !expanded_bodies || full.is_empty() => 1,
+        (Entry::Handover { .. }, Some(Plan::Markdown(blocks))) => {
+            markdown_height(blocks, look, width, true)
         }
         _ => unreachable!("an entry's plan is the one `Plan::of` gives its kind"),
     }

@@ -1,7 +1,5 @@
 use super::session::group_digits;
-use super::transcript::{
-    clock_hms, is_reply_row, output_text, round_rows, settle_card, shown_text,
-};
+use super::transcript::{clock_hms, is_reply_row, output_text, settle_card, shown_text, text_rows};
 use super::*;
 #[path = "image_read.rs"]
 mod image_read;
@@ -1110,10 +1108,11 @@ impl ChatState {
 
     /// Extends the last entry while it is still streaming text; otherwise starts a new entry, so
     /// an entry is never reopened after another one came after it. Whitespace alone opens no entry.
-    /// Under an open round the text goes through `append_round_text`, so its hand-over never shows raw.
+    /// The text goes through `append_run_text`, so a hand-over block never shows raw. A reply this chat
+    /// has only part of cannot be read for one: outside a round it streams as it arrives.
     pub(super) fn append_text(&mut self, delta: &str) {
-        if self.round.open() {
-            self.append_round_text(delta);
+        if self.reply_whole || self.round.open() {
+            self.append_run_text(delta);
             return;
         }
         if let Some(Entry::Assistant {
@@ -1144,12 +1143,12 @@ impl ChatState {
         });
     }
 
-    /// `append_text` while a round is open. The text joins the run's raw text, and the run's rows are
+    /// `append_text` for a run that may hold a hand-over. The text joins the run's raw text, and the run's rows are
     /// drawn from `handover::pieces` of that text, so a hand-over block shows as its line and its raw
     /// text never reaches the rows, while the paced reveal and the rows drawn so far are rebuilt from it.
     /// A run with no backtick yet keeps its plain streaming row, which is the same text. A reply this
     /// chat has only part of draws no text here: `show_unstreamed` draws all of it when it ends.
-    fn append_round_text(&mut self, delta: &str) {
+    fn append_run_text(&mut self, delta: &str) {
         if !self.reply_whole {
             self.close_thinking();
             // While none of the reply's rows is drawn, the reply starts below the rows drawn since
@@ -1193,6 +1192,20 @@ impl ChatState {
             .reply_time
             .clone()
             .unwrap_or_else(|| clock_hms(self.zone));
+        let rows = text_rows(&self.run_raw, true, &time);
+        // Only the streaming text grew: its row is extended where it stands.
+        if let [Entry::Assistant { text: grown, .. }] = rows.as_slice()
+            && self.run_from + 1 == self.entries.len()
+            && let Some(Entry::Assistant {
+                text,
+                streaming: true,
+                ..
+            }) = self.last_row_mut()
+            && let Some(added) = grown.strip_prefix(text.as_str())
+        {
+            text.push_str(added);
+            return;
+        }
         for at in (self.run_from..self.entries.len()).rev() {
             if matches!(
                 self.entries[at],
@@ -1201,7 +1214,7 @@ impl ChatState {
                 self.remove_row(at);
             }
         }
-        for entry in round_rows(&self.run_raw, true, &time) {
+        for entry in rows {
             self.push_row(entry);
         }
     }

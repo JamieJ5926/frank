@@ -143,13 +143,17 @@ fn assistant_lines(text: &str, round_open: bool) -> Vec<String> {
     for piece in pieces(text, false) {
         match piece {
             Piece::Text(part) => lines.push(format!("Assistant: {}", one_line(part))),
-            Piece::Block { line, full } => {
-                lines.push(format!("Assistant: {line}"));
+            Piece::Block(handover) => {
+                lines.push(format!("Assistant: {}", handover.line()));
                 lines.extend(
-                    full.lines()
+                    handover
+                        .readable()
+                        .lines()
                         .map(|row| format!("    {row}").trim_end().to_owned()),
                 );
             }
+            // A finished reply holds no block that is still being written.
+            Piece::Writing => {}
         }
     }
     lines
