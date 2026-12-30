@@ -483,6 +483,11 @@ impl super::ChatInner {
     pub fn tombstones(&self) -> Vec<Tombstone> {
         self.mirror.borrow().session.tombstones.clone()
     }
+    /// The earliest timestamp among the branch's context heads, from the daemon's mirror. `None`
+    /// from an older daemon that does not send it.
+    pub fn branch_floor_ms(&self) -> Option<i64> {
+        self.mirror.borrow().branch_floor_ms
+    }
     pub fn leaf_seq(&self) -> Option<usize> {
         self.mirror.borrow().session.leaf_seq
     }

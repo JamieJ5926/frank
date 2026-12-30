@@ -152,6 +152,11 @@ pub(crate) fn local_message_floor(chat: &Chat) -> Option<i64> {
     if !compacted && chat.earlier_messages() == 0 {
         return None;
     }
+    // The daemon already has the session loaded, so its mirror carries the floor: reading the
+    // whole session file here parses every entry again and delays the first paint of a long chat.
+    if let Some(floor) = chat.branch_floor_ms() {
+        return Some(floor);
+    }
     let path = chat.session_file()?;
     SessionManager::open_read_only(&path).ok()?.branch_message_floor_ms()
 }

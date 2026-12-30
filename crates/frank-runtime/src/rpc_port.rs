@@ -199,6 +199,10 @@ impl RpcChat for Chat {
         Chat::leaves_messages(self, id)
     }
 
+    fn branch_message_floor_ms(&self) -> Option<i64> {
+        Chat::branch_message_floor_ms(self)
+    }
+
     fn last_call(&self) -> Result<Option<Call>> {
         Chat::last_call(self)
     }

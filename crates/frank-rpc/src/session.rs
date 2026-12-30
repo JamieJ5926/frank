@@ -585,6 +585,7 @@ pub(crate) fn mirror(
         "roster": null,
         "rosterWindow": roster_window,
         "leafId": chat.leaf_id(),
+        "branchFloorMs": chat.branch_message_floor_ms(),
         "lastCall": to_value(chat.last_call()?)?,
         "jobs": chat.job_summaries(),
         "runningJobs": chat.running_jobs(),

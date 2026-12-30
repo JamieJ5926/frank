@@ -385,6 +385,10 @@ struct Mirror {
     #[serde(default)]
     fork_messages: Vec<ForkRow>,
     leaf_id: Option<String>,
+    /// Earliest timestamp among the branch's context heads, read by the daemon from its loaded
+    /// session. Absent from an older daemon, whose client reads the session file instead.
+    #[serde(default)]
+    branch_floor_ms: Option<i64>,
     last_call: Option<Call>,
     #[serde(default)]
     jobs: Vec<JobRow>,

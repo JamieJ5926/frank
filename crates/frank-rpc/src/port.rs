@@ -193,6 +193,8 @@ pub trait RpcChat {
     /// `history_read`.
     fn tree(&self) -> impl Future<Output = Result<Vec<Value>>> + use<Self>;
     fn control_entries(&self) -> Result<Vec<Value>>;
+    /// The earliest timestamp among the branch's context heads, from the loaded session.
+    fn branch_message_floor_ms(&self) -> Option<i64>;
     fn leaf_id(&self) -> Option<String>;
     fn leaf_seq(&self) -> Option<usize>;
     fn leaves_messages(&self, id: &str) -> Result<bool>;

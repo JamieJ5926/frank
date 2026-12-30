@@ -2852,6 +2852,12 @@ impl Chat {
         self.session.borrow().branch_messages()
     }
 
+    /// The earliest timestamp among the branch's context heads, from the loaded session. A chat
+    /// client used to re-read the whole session file for this before drawing a windowed transcript.
+    pub fn branch_message_floor_ms(&self) -> Option<i64> {
+        self.session.borrow().branch_message_floor_ms()
+    }
+
     /// The asks the current branch's transcript shows open. Pass them through `still_open` before
     /// raising them.
     pub fn open_questions(
