@@ -53,8 +53,10 @@ pub struct SkippedChoice {
 }
 
 /// Which way a cycle key steps a list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum CycleDirection {
+    #[default]
     Forward,
     Backward,
 }

@@ -659,8 +659,10 @@ impl super::ChatInner {
         let chat = std::rc::Rc::clone(self);
         tokio::task::spawn_local(async move { chat.cycle_thinking_level().await })
     }
-    pub async fn cycle_model(&self, _direction: CycleDirection) -> Result<ModelCycle> {
-        let data = self.rpc(RpcCommand::CycleModel(CycleModel {})).await;
+    pub async fn cycle_model(&self, direction: CycleDirection) -> Result<ModelCycle> {
+        let data = self
+            .rpc(RpcCommand::CycleModel(CycleModel { direction }))
+            .await;
         match data {
             Ok(value) => {
                 self.refresh().await?;
@@ -674,9 +676,8 @@ impl super::ChatInner {
             Err(error) => Err(error),
         }
     }
-    /// Starts [`ChatInner::cycle_model`] beside the caller's loop. The direction argument is
-    /// preserved exactly as the async fn takes it (the current body ignores it). Resolves to
-    /// the same `Result<ModelCycle>`; the whole body, mirror refresh included, runs on the task.
+    /// Starts [`ChatInner::cycle_model`] beside the caller's loop. Resolves to the same
+    /// `Result<ModelCycle>`; the whole body, mirror refresh included, runs on the task.
     pub fn begin_cycle_model(
         self: &std::rc::Rc<Self>,
         direction: CycleDirection,
