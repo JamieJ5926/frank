@@ -327,6 +327,8 @@ impl ChatState {
         let (text, images) = self.take_message()?;
         self.persist_prompt(&text);
         self.push_user(&text);
+        // The user's own message always shows: a view scrolled up follows to the end again.
+        self.scroll.go_bottom();
         Some((text, images))
     }
 
