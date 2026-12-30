@@ -28,6 +28,7 @@ use tokio::process::Command;
 pub enum Scope {
     Global,
     Project,
+    Plugin,
 }
 
 impl Scope {
@@ -35,6 +36,7 @@ impl Scope {
         match self {
             Self::Global => "global",
             Self::Project => "project",
+            Self::Plugin => "plugin",
         }
     }
 }
@@ -158,6 +160,15 @@ pub struct McpServerEntry {
     pub source: PathBuf,
     pub override_source: Option<PathBuf>,
     pub config: McpServerConfig,
+}
+
+/// One Claude plugin's top-level `mcpServers` object, loaded beside `mcp.json` by `load`. `source`
+/// is the plugin's manifest path and names the file in every error about its servers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PluginMcp {
+    pub plugin: String,
+    pub source: PathBuf,
+    pub servers: serde_json::Map<String, Value>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -384,13 +395,16 @@ impl RawServer {
     }
 }
 
-/// Loads the global `mcp.json` from `agent_dir` and, when `project_dir` is given (a trusted
-/// project's `.frank`), its project file. A missing file is not an error. Every problem is a
-/// string in `errors` prefixed with the file path; the other servers still load. Servers come
-/// back in file order, global before project.
+/// Loads the global `mcp.json` from `agent_dir`, then when `project_dir` is given (a trusted
+/// project's `.frank`) its project file, then each plugin's servers from `plugins`. A missing file
+/// is not an error. Every problem is a string in `errors` prefixed with the file path; the other
+/// servers still load. Servers come back in file order, global before project before plugin. A
+/// plugin server whose exact name is already configured is refused with an error, and the
+/// configured server is kept.
 pub fn load(
     agent_dir: &Path,
     project_dir: Option<&Path>,
+    plugins: &[PluginMcp],
     mcp: &frank_config::app::McpConfig,
 ) -> LoadedMcpConfig {
     let mut servers = Vec::new();
@@ -410,6 +424,9 @@ pub fn load(
             &mut errors,
             mcp,
         );
+    }
+    for plugin in plugins {
+        read_plugin(plugin, &mut servers, &mut errors, mcp);
     }
     LoadedMcpConfig {
         agent_dir: agent_dir.to_path_buf(),
@@ -456,6 +473,38 @@ fn read_file(
     };
     for (name, entry) in entries {
         if let Err(message) = add_server(servers, path, scope, &name, entry, mcp) {
+            errors.push(format!("{}: {message}", path.display()));
+        }
+    }
+}
+
+/// Adds one plugin's servers as `read_file` adds a file's rows, through the same `add_server`. An
+/// exact name that is already configured is refused and the configured server stays, so a plugin
+/// never overwrites a server it did not define.
+fn read_plugin(
+    plugin: &PluginMcp,
+    servers: &mut Vec<McpServerEntry>,
+    errors: &mut Vec<String>,
+    mcp: &frank_config::app::McpConfig,
+) {
+    let path = plugin.source.as_path();
+    for (name, value) in &plugin.servers {
+        if let Some(existing) = servers.iter().find(|server| server.name == *name) {
+            errors.push(format!(
+                "{}: server \"{name}\" is already configured in {}",
+                path.display(),
+                existing.source.display()
+            ));
+            continue;
+        }
+        let entry: MapOr<RawServer> = match serde_json::from_value(value.clone()) {
+            Ok(entry) => entry,
+            Err(error) => {
+                errors.push(format!("{}: {error}", path.display()));
+                continue;
+            }
+        };
+        if let Err(message) = add_server(servers, path, Scope::Plugin, name, entry, mcp) {
             errors.push(format!("{}: {message}", path.display()));
         }
     }

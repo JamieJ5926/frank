@@ -144,9 +144,11 @@ fn add_plugin(setup: &Setup, source: &Path) -> Result<()> {
 /// (`plugin::listing`). Nothing is started, so this reads the configs alone.
 pub fn list(trust: Option<bool>) -> Result<()> {
     let setup = Setup::load(trust)?;
+    // `plugin::listing` below prints the discovery diagnostics of these same plugin roots.
     let loaded = frank_mcp::mcp::config::load(
         &setup.agent_dir,
         setup.project_config().as_deref(),
+        &setup.plugin_mcp(&mut Vec::new())?,
         &setup.app.mcp,
     );
     let mut printed = false;
@@ -202,9 +204,11 @@ pub async fn run_cli(
     args: &[OsString],
 ) -> Result<Option<ExitCode>> {
     let setup = Setup::load(trust)?;
+    // Unprinted, as the load errors are: this runs before every line that starts with a word.
     let loaded = frank_mcp::mcp::config::load(
         &setup.agent_dir,
         setup.project_config().as_deref(),
+        &setup.plugin_mcp(&mut Vec::new())?,
         &setup.app.mcp,
     );
     let claims: Vec<_> = loaded

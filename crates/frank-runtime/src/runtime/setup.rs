@@ -20,8 +20,10 @@ use crate::trust::STORE_FILE;
 use frank_agent::hooks::discovery::{DISABLED_FILE, HOOKS_DIR};
 use frank_ai::catalog::{RELAY_ROWS_FILE, USER_MODELS_FILE};
 use frank_fs::session_id::assert_valid_session_id;
+use frank_loader::plugins::{self, MANIFEST_FILE};
 use frank_loader::profile::{FACTORY_DIR, INSTRUCTIONS_DIR, PROFILE_FILE, PROFILES_DIR};
 use frank_loader::seed::TEXTS_DIR;
+use frank_mcp::mcp::config::PluginMcp;
 use frank_settings::safe;
 use frank_theme::chat_theme;
 use frank_tool_api::api::ToolHost;
@@ -1200,6 +1202,25 @@ impl Setup {
                 .get::<ExtensionsSettings>()
                 .claude_plugins,
         )
+    }
+
+    /// The MCP servers the Claude plugins declare under `mcpServers` in their manifests, each with
+    /// the manifest it came from. Each discovery diagnostic is pushed to `warnings`, not printed.
+    /// Fails when an `extensions.claudePlugins` entry cannot be resolved.
+    pub fn plugin_mcp(&self, warnings: &mut Vec<String>) -> Result<Vec<PluginMcp>> {
+        let (plugins, diagnostics) = plugins::discover(&self.plugin_roots()?);
+        warnings.extend(diagnostics.into_iter().map(|line| format!("warning: {line}")));
+        Ok(plugins
+            .into_iter()
+            .filter_map(|plugin| {
+                let servers = plugin.mcp_servers?;
+                Some(PluginMcp {
+                    plugin: plugin.name,
+                    source: plugin.root.join(MANIFEST_FILE),
+                    servers,
+                })
+            })
+            .collect())
     }
 
     /// Each warning is pushed to `warnings`, not printed.

@@ -4,7 +4,8 @@
 //! `skills/<name>/SKILL.md`, `commands/<name>.md`, `agents/<name>.md` and `hooks/hooks.json`. The
 //! pieces are the same shapes Frank already reads, so a plugin needs no process and no wire: its
 //! `skills/`, `commands/` and `agents/` directories become resource roots, and each command hook
-//! in `hooks/hooks.json` becomes one hook command.
+//! in `hooks/hooks.json` becomes one hook command. The manifest's top-level `mcpServers` object is
+//! kept for the MCP loader, which connects its servers beside `mcp.json`.
 //!
 //! Format reference: the Claude plugin pages on developers.claude.com (the plugins page),
 //! section "Plugin structure" for the folder layout and "Hooks" for the `hooks.json` shape. The
@@ -16,7 +17,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use frank_types::hook::HookEvent;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 /// The file that marks a directory as a plugin.
 pub const MANIFEST_FILE: &str = ".claude-plugin/plugin.json";
@@ -46,6 +47,9 @@ pub struct Plugin {
     pub commands: Option<PathBuf>,
     pub agents: Option<PathBuf>,
     pub hooks: Vec<PluginHook>,
+    /// The manifest's top-level `mcpServers` object, with `${CLAUDE_PLUGIN_ROOT}` replaced in
+    /// every string. `None` when the manifest has no such object or it is not an object.
+    pub mcp_servers: Option<Map<String, Value>>,
 }
 
 impl Plugin {
@@ -131,12 +135,17 @@ pub fn discover(dirs: &[PathBuf]) -> (Vec<Plugin>, Vec<String>) {
 /// Reads one plugin folder. The name comes from `plugin.json` and falls back to the folder name.
 pub fn read_plugin(root: &Path) -> (Plugin, Vec<String>) {
     let mut diagnostics = Vec::new();
-    let name = manifest_name(root).unwrap_or_else(|| {
-        root.file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or_default()
-            .to_owned()
-    });
+    let manifest = read_manifest(root);
+    let name = manifest
+        .as_ref()
+        .ok()
+        .and_then(|document| manifest_name_of(document, root).ok())
+        .unwrap_or_else(|| {
+            root.file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default()
+                .to_owned()
+        });
     if name.is_empty() {
         diagnostics.push(format!(
             "claude plugin {}: plugin.json has no name and the folder has none either",
@@ -157,6 +166,10 @@ pub fn read_plugin(root: &Path) -> (Plugin, Vec<String>) {
             Vec::new()
         }
     };
+    let mcp_servers = match manifest {
+        Ok(document) => plugin_mcp_servers(document, root, &mut diagnostics),
+        Err(_) => None,
+    };
     (
         Plugin {
             name,
@@ -164,6 +177,7 @@ pub fn read_plugin(root: &Path) -> (Plugin, Vec<String>) {
             commands: dir(COMMANDS_DIR),
             agents: dir(AGENTS_DIR),
             hooks,
+            mcp_servers,
             root: root.to_path_buf(),
         },
         diagnostics,
@@ -173,27 +187,92 @@ pub fn read_plugin(root: &Path) -> (Plugin, Vec<String>) {
 /// The plugin `name` from `<root>/.claude-plugin/plugin.json`, or the one line that says why the
 /// manifest cannot be used: the file is missing, does not parse, or has no name.
 pub fn manifest_name_result(root: &Path) -> Result<String, String> {
+    manifest_name_of(&read_manifest(root)?, root)
+}
+
+/// The parsed `<root>/.claude-plugin/plugin.json`, or the one line that says why it cannot be read.
+fn read_manifest(root: &Path) -> Result<Value, String> {
     let path = root.join(MANIFEST_FILE);
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
         Err(_) => return Err(format!("no plugin manifest: {}", path.display())),
     };
-    let document: Value = serde_json::from_slice(&bytes)
-        .map_err(|error| format!("cannot parse plugin manifest {}: {error}", path.display()))?;
+    serde_json::from_slice(&bytes)
+        .map_err(|error| format!("cannot parse plugin manifest {}: {error}", path.display()))
+}
+
+/// The `name` a parsed manifest holds, trimmed. An empty name is the one line that says so.
+fn manifest_name_of(document: &Value, root: &Path) -> Result<String, String> {
     let name = document
         .get("name")
         .and_then(Value::as_str)
         .unwrap_or_default()
         .trim();
     if name.is_empty() {
-        return Err(format!("plugin manifest {} has no name", path.display()));
+        return Err(format!(
+            "plugin manifest {} has no name",
+            root.join(MANIFEST_FILE).display()
+        ));
     }
     Ok(name.to_owned())
 }
 
-/// The manifest's `name`, when the file parses and holds one.
-fn manifest_name(root: &Path) -> Option<String> {
-    manifest_name_result(root).ok()
+/// The manifest's top-level `mcpServers` object, with `${CLAUDE_PLUGIN_ROOT}` replaced by the
+/// plugin folder in every string. Absent is `None` silently; any other shape is `None` and one
+/// diagnostic.
+fn plugin_mcp_servers(
+    mut document: Value,
+    root: &Path,
+    diagnostics: &mut Vec<String>,
+) -> Option<Map<String, Value>> {
+    match std::mem::take(document.get_mut("mcpServers")?) {
+        Value::Object(mut servers) => {
+            let folder = root.display().to_string();
+            for server in servers.values_mut() {
+                replace_plugin_root(server, &folder);
+            }
+            Some(servers)
+        }
+        other => {
+            diagnostics.push(format!(
+                "claude plugin {}: mcpServers as {} is not read yet",
+                root.display(),
+                json_shape(&other)
+            ));
+            None
+        }
+    }
+}
+
+/// Replaces `${CLAUDE_PLUGIN_ROOT}` with `folder` in every string under `value`. Object keys are
+/// left as written.
+fn replace_plugin_root(value: &mut Value, folder: &str) {
+    match value {
+        Value::String(text) => *text = text.replace("${CLAUDE_PLUGIN_ROOT}", folder),
+        Value::Array(items) => {
+            for item in items {
+                replace_plugin_root(item, folder);
+            }
+        }
+        Value::Object(fields) => {
+            for field in fields.values_mut() {
+                replace_plugin_root(field, folder);
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
+/// The English name of a JSON value's shape, for a diagnostic.
+fn json_shape(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "a boolean",
+        Value::Number(_) => "a number",
+        Value::String(_) => "a string",
+        Value::Array(_) => "an array",
+        Value::Object(_) => "an object",
+    }
 }
 
 /// Whether `dir` holds a plugin manifest.

@@ -1055,8 +1055,12 @@ pub(super) async fn tool_surface(
         if !unconnected.is_empty() {
             // Nothing connects here, but a failed row that the config or the seat no longer
             // starts is not listed. A config with errors removes nothing, as `/reload` does.
-            let mut now =
-                frank_mcp::mcp::config::load(agent_dir, setup.project_config().as_deref(), &app.mcp);
+            let mut now = frank_mcp::mcp::config::load(
+                agent_dir,
+                setup.project_config().as_deref(),
+                &setup.plugin_mcp(&mut Vec::new())?,
+                &app.mcp,
+            );
             add_python_tools(&mut now);
             if now.errors.is_empty() {
                 narrow_to_seat(&mut now, seat, mcp_exclude);
@@ -1069,11 +1073,17 @@ pub(super) async fn tool_surface(
         }
         direct.extend(mcp_tool::direct_tools_of(&connected, &app.mcp, &spill_dir));
     } else if !result_check && flags.overrides.mcp_enabled() {
+        let plugins = setup.plugin_mcp(&mut Vec::new())?;
         let mut mcp_config = generation
             .memo
             .mcp
             .get_or_init(|| {
-                frank_mcp::mcp::config::load(agent_dir, setup.project_config().as_deref(), &app.mcp)
+                frank_mcp::mcp::config::load(
+                    agent_dir,
+                    setup.project_config().as_deref(),
+                    &plugins,
+                    &app.mcp,
+                )
             })
             .clone();
         add_python_tools(&mut mcp_config);

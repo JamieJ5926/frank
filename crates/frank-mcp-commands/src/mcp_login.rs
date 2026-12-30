@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 use frank_config::app::McpConfig;
-use frank_mcp::mcp::config;
+use frank_mcp::mcp::config::{self, PluginMcp};
 use frank_mcp::mcp::oauth;
 
 pub struct LoginSetup<'a> {
@@ -15,6 +15,7 @@ pub struct LoginSetup<'a> {
     pub project_config: Option<&'a Path>,
     pub mcp: &'a McpConfig,
     pub callback_connection: Duration,
+    pub plugins: &'a [PluginMcp],
 }
 
 pub trait SignInPage: Sync {
@@ -50,7 +51,7 @@ pub async fn text(
     page: &dyn SignInPage,
     on_url: &mut (dyn FnMut(&str) + Send),
 ) -> (Vec<String>, Result<String>) {
-    let loaded = config::load(setup.agent_dir, setup.project_config, setup.mcp);
+    let loaded = config::load(setup.agent_dir, setup.project_config, setup.plugins, setup.mcp);
     let Some(entry) = loaded.servers.iter().find(|entry| entry.name == server) else {
         return (
             Vec::new(),

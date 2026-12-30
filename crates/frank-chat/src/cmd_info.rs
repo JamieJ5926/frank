@@ -174,6 +174,11 @@ async fn run_mcp(trust_override: Option<bool>) -> Output {
         Ok(setup) => setup,
         Err(error) => return errored(Vec::new(), failed("mcp list", error)),
     };
+    let mut warnings = Vec::new();
+    let plugins = match setup.plugin_mcp(&mut warnings) {
+        Ok(plugins) => plugins,
+        Err(error) => return errored(warnings, failed("mcp list", error)),
+    };
     let spill_dir = setup.spill_dir();
     let list = mcp_list::ListSetup {
         agent_dir: &setup.agent_dir,
@@ -183,6 +188,7 @@ async fn run_mcp(trust_override: Option<bool>) -> Output {
         children: &setup.children,
         settings: &setup.loaded.settings,
         spill_dir: &spill_dir,
+        plugins: &plugins,
     };
     match mcp_list::text(
         &list,
@@ -193,15 +199,19 @@ async fn run_mcp(trust_override: Option<bool>) -> Output {
     .await
     {
         Ok(mcp_list::Listing::Report(report)) => {
-            let output = plain(report.text().to_owned());
+            let output = Output {
+                warnings,
+                report: report.text().to_owned(),
+                error: None,
+            };
             report.close().await;
             output
         }
         Ok(mcp_list::Listing::Interrupted(code)) => errored(
-            Vec::new(),
+            warnings,
             format!("mcp list failed: interrupted with status {code}"),
         ),
-        Err(error) => errored(Vec::new(), failed("mcp list", error)),
+        Err(error) => errored(warnings, failed("mcp list", error)),
     }
 }
 

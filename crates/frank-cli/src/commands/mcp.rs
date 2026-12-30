@@ -74,6 +74,9 @@ async fn list(json: bool, trust_override: Option<bool>) -> Result<ExitCode> {
         u8::try_from(shutdown.exit_code).expect("a signal exit code fits in u8")
     };
     let spill_dir = setup.spill_dir();
+    let mut warnings = Vec::new();
+    let plugins = setup.plugin_mcp(&mut warnings)?;
+    print_warnings(&warnings);
     let list_setup = ListSetup {
         agent_dir: &setup.agent_dir,
         cwd: &setup.cwd,
@@ -82,6 +85,7 @@ async fn list(json: bool, trust_override: Option<bool>) -> Result<ExitCode> {
         children: &setup.children,
         settings: &setup.loaded.settings,
         spill_dir: &spill_dir,
+        plugins: &plugins,
     };
     frank_mcp_commands::mcp_list::run(&list_setup, json, interrupt, &print_warnings).await
 }
@@ -97,11 +101,15 @@ async fn login(name: &str, open_browser: bool, trust_override: Option<bool>) -> 
             .get::<LoginSettings>()
             .callback_connection_secs,
     );
+    let mut warnings = Vec::new();
+    let plugins = setup.plugin_mcp(&mut warnings)?;
+    print_warnings(&warnings);
     let login_setup = LoginSetup {
         agent_dir: &setup.agent_dir,
         project_config: project_config.as_deref(),
         mcp: &setup.app.mcp,
         callback_connection,
+        plugins: &plugins,
     };
     frank_mcp_commands::mcp_login::run(
         name,

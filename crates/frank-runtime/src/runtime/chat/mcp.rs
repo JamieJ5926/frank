@@ -9,16 +9,17 @@ impl Chat {
     pub(super) async fn reload_mcp(
         &self,
         setup: &Setup,
-    ) -> (SurfaceResult, Vec<Box<dyn AgentTool>>) {
+    ) -> Result<(SurfaceResult, Vec<Box<dyn AgentTool>>)> {
         if !self.overrides.mcp_enabled()
             || self.offline
             || self.lane.as_ref().is_some_and(|lane| lane.result_check)
         {
-            return (SurfaceResult::Unchanged, Vec::new());
+            return Ok((SurfaceResult::Unchanged, Vec::new()));
         }
         let mut loaded = frank_mcp::mcp::config::load(
             &setup.agent_dir,
             setup.project_config().as_deref(),
+            &setup.plugin_mcp(&mut Vec::new())?,
             &setup.app.mcp,
         );
         crate::overrides::add_editor_mcp(&mut loaded, &self.overrides.mcp_servers, &setup.cwd);
@@ -104,9 +105,9 @@ impl Chat {
                     SessionEvent::McpServersChange { servers: names }
                 });
         }
-        (
+        Ok((
             result,
             mcp_tool::direct_tools_of(&servers, &setup.app.mcp, &setup.spill_dir()),
-        )
+        ))
     }
 }

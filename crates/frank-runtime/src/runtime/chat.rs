@@ -955,7 +955,7 @@ impl Chat {
         setup: &Setup,
         warnings: &mut Vec<String>,
     ) -> Result<(SurfaceResult, Vec<Box<dyn AgentTool>>)> {
-        let (children, mut direct) = self.reload_mcp(setup).await;
+        let (children, mut direct) = self.reload_mcp(setup).await?;
         // A lane keeps its seat's grants across a rebuild, as at startup (`build.rs`).
         let grants = self
             .lane
@@ -5505,6 +5505,7 @@ impl Chat {
         let mcp = frank_mcp::mcp::config::load(
             &generation.setup.agent_dir,
             generation.setup.project_config().as_deref(),
+            &generation.setup.plugin_mcp(&mut Vec::new())?,
             &generation.setup.app.mcp,
         );
         let lane = self.lane.as_ref();

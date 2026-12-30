@@ -14,7 +14,7 @@ use frank_extensions::extension::{RegistryEnv, StartedPieces};
 use frank_mcp::mcp::client::{McpClient, effective_timeout};
 use frank_mcp::mcp::mask::{Mask, resolved_values};
 use frank_mcp::mcp::config::{
-    self, ExtScope, LoadedMcpConfig, McpExposure, McpServerEntry, McpTransport,
+    self, ExtScope, LoadedMcpConfig, McpExposure, McpServerEntry, McpTransport, PluginMcp,
 };
 use frank_mcp::mcp::oauth::{self, AuthState};
 use frank_mcp::mcp::{ConnectTarget, ServerState, connect_within, join_failure};
@@ -107,6 +107,7 @@ pub struct ListSetup<'a> {
     pub children: &'a ChildrenConfig,
     pub settings: &'a Settings,
     pub spill_dir: &'a Path,
+    pub plugins: &'a [PluginMcp],
 }
 
 impl ListSetup<'_> {
@@ -160,6 +161,7 @@ pub async fn text(
     } = config::load(
         setup.agent_dir,
         setup.project_config().as_deref(),
+        setup.plugins,
         &setup.app.mcp,
     );
     let configured = servers.clone();
