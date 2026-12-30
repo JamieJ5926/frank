@@ -201,7 +201,8 @@ fn header(card: &ToolCard, frame: &Frame, glyph: &str, width: usize, count: &str
     };
     let note = one_line(&live_note(card, look));
     // The tool count is reserved ahead of the kind, argument and note, so a narrow header cuts
-    // the note rather than the count. Its leading separator matches `{note} · {count}` in full.
+    // the note rather than the count, and the argument before the note. Its leading separator
+    // matches `{note} · {count}` in full.
     let count_full = if count.is_empty() {
         String::new()
     } else if note.is_empty() {
@@ -224,12 +225,7 @@ fn header(card: &ToolCard, frame: &Frame, glyph: &str, width: usize, count: &str
     let kind = super::transcript::truncate_painted(&title, avail, CUT);
     let after_kind = avail.saturating_sub(super::transcript::painted_width(&kind));
     let args = one_line(&card.args);
-    let note_cols = if note.is_empty() {
-        0
-    } else {
-        super::transcript::painted_width(&note) + 1
-    };
-    let args_room = after_kind.saturating_sub(1 + note_cols);
+    let args_room = after_kind.saturating_sub(1);
     let args = if args.is_empty() || args_room == 0 {
         String::new()
     } else {
