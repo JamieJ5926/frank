@@ -129,9 +129,9 @@ pub enum LaneCmd {
         /// The lane to steer.
         #[arg(value_name = "LANE")]
         lane: String,
-        /// The text to deliver.
-        #[arg(value_name = "TEXT")]
-        text: String,
+        /// The text to deliver. Unquoted words are joined with spaces.
+        #[arg(value_name = "TEXT", required = true, num_args = 1..)]
+        text: Vec<String>,
         /// Print the outcome as one JSON object: `{lane, op}`.
         #[arg(long)]
         json: bool,
@@ -155,9 +155,9 @@ pub enum LaneCmd {
         /// The settled lane to resume.
         #[arg(value_name = "LANE", required_unless_present = "batch")]
         lane: Option<String>,
-        /// The text the revived lane runs.
-        #[arg(value_name = "TEXT", required_unless_present = "batch")]
-        text: Option<String>,
+        /// The text the revived lane runs. Unquoted words are joined with spaces.
+        #[arg(value_name = "TEXT", required_unless_present = "batch", num_args = 1..)]
+        text: Option<Vec<String>>,
         /// Continue each lane a daemon restart stopped that saved a session, in place under its own
         /// id, sending TEXT to each. Prints a first line with the count, then one `not revived` line
         /// for each lane it did not continue, with the reason.
@@ -297,7 +297,7 @@ pub struct SpawnArgs {
     #[arg(long, value_name = "TEXT")]
     pub task: String,
     /// The seat that runs the lane.
-    #[arg(long, value_name = "SEAT")]
+    #[arg(long, visible_alias = "seat", value_name = "SEAT")]
     pub role: Option<String>,
     /// Let the lane edit files, in its own git worktree unless --shared.
     #[arg(long)]

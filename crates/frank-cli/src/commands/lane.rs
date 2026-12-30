@@ -202,7 +202,7 @@ pub(crate) async fn run_lane(lane: &LaneArgs, trust_override: Option<bool>) -> E
         }
         lane_args::LaneCmd::Spawn(args) => lane_cmd::spawn(trust_override, &args.opts()).await,
         lane_args::LaneCmd::Send { lane, text, json } => {
-            lane_cmd::send(trust_override, lane, text, *json).await
+            lane_cmd::send(trust_override, lane, &text.join(" "), *json).await
         }
         lane_args::LaneCmd::Wait {
             lanes,
@@ -219,11 +219,12 @@ pub(crate) async fn run_lane(lane: &LaneArgs, trust_override: Option<bool>) -> E
             effort,
         } => match (lane, text, batch) {
             (_, _, Some(text)) => lane_cmd::revive_batch(trust_override, text, *json).await,
-            (Some(lane), Some(text), None) => {
+            (Some(lane), Some(words), None) => {
+                let text = words.join(" ");
                 lane_cmd::revive(
                     trust_override,
                     lane,
-                    text,
+                    &text,
                     *json,
                     *require_worktree,
                     model.as_deref(),
