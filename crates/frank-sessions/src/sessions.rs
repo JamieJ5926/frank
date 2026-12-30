@@ -5,8 +5,8 @@
 //! asks the running daemon to drop descriptors of unloaded sessions, and `redact` replaces one
 //! archived message's text with a fixed marker.
 //!
-//! `search --transcripts` reads the session transcript files instead, through the disposable FTS5
-//! index `frank_archive::session_search` keeps over them, one page at a time.
+//! `search --transcripts` reads the transcript text the archive holds, plus the session files it has not
+//! read yet, through `frank_archive::session_search`, one page at a time.
 //!
 //! Source: earlier Frank cd5a1377ec8: crates/frank-modes/src/sessions.rs, crates/frank-modes/src/session_search.rs
 
@@ -15,7 +15,6 @@ use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use frank_archive::index::{self, Store};
 use frank_archive::session_archive::search::{Kind, Rank};
 use frank_archive::session_archive::tag_query::{TaggedRequest, TaggedSearch, tagged_search};
 use frank_archive::session_archive::{self, Hit};
@@ -168,12 +167,11 @@ pub struct TranscriptQuery<'a> {
     pub limit: usize,
     pub cursor: Option<&'a str>,
     pub session_dir: Option<&'a Path>,
-    pub rebuild: bool,
     pub json: bool,
 }
 
-/// `frank sessions search --transcripts`: indexes the changed session files, then prints one page of
-/// the transcript entries that hold the text.
+/// `frank sessions search --transcripts`: prints one page of the transcript entries that hold the text,
+/// from the archive and the session files it has not read yet.
 pub fn search_transcripts(
     query: &TranscriptQuery<'_>,
     trust_override: Option<bool>,
@@ -182,7 +180,7 @@ pub fn search_transcripts(
     let settings = setup.loaded.settings.get::<SessionSearchSettings>();
     if !settings.enabled {
         let written = daemon_out::line(
-            "The session search index is disabled (sessionSearch.enabled = false).",
+            "The transcript search is disabled (sessionSearch.enabled = false).",
         );
         return daemon_out::settle(written).context("write stdout");
     }
@@ -193,43 +191,34 @@ pub fn search_transcripts(
     // default root holds one directory per project, and there the search covers all of them.
     let default_root = setup.agent_dir.join(&setup.app.sessions_dir_name);
     let dir = (root != default_root).then_some(root.as_path());
-    let Store { conn, notes } = setup.index_location().open()?;
-    for note in &notes {
-        eprintln!("frank: {note}");
-    }
-    let now_ms = i64::try_from(frank_types::now_ms()).unwrap_or(i64::MAX);
-    let caught_up = if query.rebuild {
-        index::rebuild_search(&conn, &root, setup.index_parts(), now_ms)?
-    } else {
-        let budget = settings.backfill_bytes_per_pass;
-        index::catch_up(&conn, &root, setup.index_parts(), now_ms, budget)?
+    let scope = session_search::Scope {
+        agent_dir: setup.agent_dir.clone(),
+        archive_setting: settings.archive_path.clone(),
+        busy_timeout_ms: settings.archive_read_busy_timeout_ms,
+        root: root.clone(),
+        backfill_bytes: settings.backfill_bytes_per_pass,
+        roles: session_archive::archive_roles(&setup.loaded.settings),
     };
-    eprintln!("frank: indexed {} session file(s)", caught_up.files_indexed);
-    if caught_up.deferred {
+    let found = scope.search(&Request {
+        text: query.text,
+        dir,
+        limit,
+        after,
+    })?;
+    if found.left_out > 0 {
         eprintln!(
-            "frank: older session files are left to index, so matches in them may be missing; search again to index more"
+            "frank: {} session file(s) are past sessionSearch.backfillBytesPerPass, so matches in them may be missing; the archive pass adds them",
+            found.left_out
         );
     }
-    for warning in &caught_up.warnings {
-        eprintln!("frank: skipping {warning}");
-    }
-    let page = session_search::search(
-        &conn,
-        &Request {
-            text: query.text,
-            dir,
-            limit,
-            after,
-        },
-        &caught_up.live,
-    )?;
 
     let written = if query.json {
-        let rows: Vec<serde_json::Value> = page.hits.iter().map(transcript_json_row).collect();
-        let next = page.next.map(|cursor| cursor.token());
+        let rows: Vec<serde_json::Value> =
+            found.page.hits.iter().map(transcript_json_row).collect();
+        let next = found.page.next.map(|cursor| cursor.token());
         daemon_out::line(serde_json::json!({"rows": rows, "next": next}))
     } else {
-        daemon_out::line(page.text())
+        daemon_out::line(found.page.text())
     };
     daemon_out::settle(written).context("write stdout")
 }

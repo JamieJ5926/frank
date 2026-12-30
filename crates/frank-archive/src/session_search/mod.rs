@@ -1,18 +1,17 @@
-//! Cross-session search: a disposable sqlite FTS5 index over the saved session transcripts.
+//! Cross-session search over the transcript text: the messages the archive holds in `sessions.sqlite`
+//! (`session_messages` and its FTS5 table), plus the text of the session files the archive has not read
+//! yet (`unread`).
 //!
-//! The session files stay the source of truth. `crate::index` reads each file once and hands it to
-//! `index_file` when its modification time or size differ from its checkpoint, which rewrites that
-//! file's rows. A file a running Frank is still appending to is left out of the index and read
-//! directly at query time, so a live session is always searched as it stands on disk.
+//! A word matches a whole word of the text, and each term matches the words that start with it, so
+//! `brows` finds `browser` and `rowser` finds nothing. A quoted run is a phrase of whole words. The
+//! session files stay the source of truth: the archive pass writes a message after it reads its file, and
+//! `unread` reads what a file gained past its checkpoint, so a search finds a message before that pass.
 
 pub mod picker;
 pub mod rows;
-pub mod schema;
-pub mod writepath;
+pub mod unread;
 
-pub(crate) use writepath::{checkpoint, delete_file, index_file, try_index_appended};
-
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -21,10 +20,13 @@ use chrono::{DateTime, SecondsFormat};
 use rusqlite::types::Value;
 use rusqlite::{Connection, ErrorCode, params_from_iter};
 
-use frank_session::session::{SessionManager, is_session_file_name};
+use frank_session::session::is_session_file_name;
+use picker::Query;
 pub use rows::Row;
+use unread::Unread;
 
-/// The fewest characters the trigram index matches. A shorter query reads the indexed text itself.
+/// The fewest characters a picker term matches the transcript text with. A shorter term matches the
+/// session's name, id, project or first message only.
 pub const MIN_INDEXED_CHARS: usize = 3;
 
 /// Words kept on each side of the match in a hit's snippet.
@@ -66,11 +68,6 @@ impl Cursor {
             session_id: (*session_id).to_owned(),
             entry_id: (*entry_id).to_owned(),
         })
-    }
-
-    fn is_after(&self, hit: &Hit) -> bool {
-        (hit.ts_ms, hit.session_id.as_str(), hit.entry_id.as_str())
-            < (self.ts_ms, self.session_id.as_str(), self.entry_id.as_str())
     }
 }
 
@@ -139,6 +136,60 @@ impl Page {
             lines.push(format!("next: {}", cursor.token()));
         }
         lines.join("\n")
+    }
+}
+
+/// Where the transcript search reads: the archive, the session root whose files the unread pass reads past
+/// their checkpoints, the byte budget that pass may read, and the roles the archive writes.
+#[derive(Debug, Clone)]
+pub struct Scope {
+    /// The directory `sessionSearch.archivePath` resolves under.
+    pub agent_dir: PathBuf,
+    /// `sessionSearch.archivePath`, as configured.
+    pub archive_setting: Option<String>,
+    pub busy_timeout_ms: u32,
+    pub root: PathBuf,
+    /// `sessionSearch.backfillBytesPerPass`: the session bytes one search may read.
+    pub backfill_bytes: u64,
+    /// `sessionSearch.archiveRoles` with the roles the archive adds itself.
+    pub roles: Vec<String>,
+}
+
+/// One search's page, and how many session files the byte budget left unread.
+#[derive(Debug)]
+pub struct Found {
+    pub page: Page,
+    pub left_out: usize,
+}
+
+impl Scope {
+    /// The archive, opened read-only. Before the first archive pass there is no archive file: then the search
+    /// reads the session files alone, through an empty in-memory archive of the same schema, and creates nothing.
+    /// A path that does not resolve or a file that does not open is an error.
+    pub fn open(&self) -> anyhow::Result<Connection> {
+        let archive =
+            crate::session_archive::archive_path(&self.agent_dir, self.archive_setting.as_deref())?;
+        if !archive.try_exists()? {
+            return crate::session_archive::open(std::path::Path::new(":memory:"), u64::from(self.busy_timeout_ms));
+        }
+        crate::session_archive::open_read_only_at(&archive, self.busy_timeout_ms)
+            .with_context(|| format!("cannot open session archive {}", archive.display()))
+    }
+
+    /// The transcript text under `root` that `archive` has not read yet, within the byte budget.
+    pub fn unread(&self, archive: &Connection) -> anyhow::Result<Unread> {
+        unread::read(archive, &self.root, self.backfill_bytes, &self.roles)
+    }
+
+    /// The page of `request`: the archive's messages and the unread ones, newest first.
+    pub fn search(&self, request: &Request<'_>) -> anyhow::Result<Found> {
+        let archive = self.open()?;
+        let unread = self.unread(&archive)?;
+        let page = page(&archive, &unread, request)?;
+        Ok(Found {
+            page,
+            left_out: unread.left_out,
+        })
     }
 }
 
@@ -260,32 +311,65 @@ fn walk_matches(
     Ok(true)
 }
 
-/// Searches the index and the live files for `request.text`, newest first. `live` is the list the
-/// catch-up just reported: those files are read directly and their indexed rows are not used.
-pub fn search(conn: &Connection, request: &Request<'_>, live: &[PathBuf]) -> anyhow::Result<Page> {
-    let needle = request
-        .text
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    if needle.is_empty() {
+// The archive's messages that hold the query, newest first, each with its session and entry id. The
+// inner query walks the messages newest first and keeps one only when its id matches, so it stops at
+// the limit (the shape of `search.rs` SEARCH_LANES). `?2` is the folder's path or NULL for every folder,
+// `?3`..`?5` the cursor's time, session and entry or NULL, and `?6` the limit. The folder is its own
+// files only: a lane or child transcript sits in a subfolder, and its text is another agent's.
+const ARCHIVE_HITS: &str = "
+WITH hits AS MATERIALIZED (
+  SELECT m.id, m.timestamp_ms, f.session_id, m.entry_id, m.session_file, m.role
+  FROM archived_file f
+  CROSS JOIN session_messages m ON m.session_file = f.path
+  WHERE +m.id IN (SELECT rowid FROM session_messages_fts WHERE session_messages_fts MATCH ?1)
+    AND (?2 IS NULL OR (f.path > ?2 || '/' AND f.path < ?2 || '0' AND instr(substr(f.path, length(?2) + 2), '/') = 0))
+    AND (?3 IS NULL OR (m.timestamp_ms, f.session_id, m.entry_id) < (?3, ?4, ?5))
+  ORDER BY m.timestamp_ms DESC, f.session_id DESC, m.entry_id DESC
+  LIMIT ?6)
+SELECT h.timestamp_ms, h.session_id, h.entry_id, h.session_file, h.role,
+  snippet(session_messages_fts, 0, '[', ']', '...', 16)
+FROM session_messages_fts
+CROSS JOIN hits h ON h.id = session_messages_fts.rowid
+WHERE session_messages_fts MATCH ?1
+ORDER BY h.timestamp_ms DESC, h.session_id DESC, h.entry_id DESC";
+
+/// The `MATCH` expression of one picker term: a quoted run is a phrase of whole words, and any other
+/// term is a prefix of a word. Quotes inside a term are doubled, so FTS5 reads them as text.
+pub(crate) fn match_term(term: &str) -> String {
+    let quoted = term.replace('"', "\"\"");
+    if term.contains(' ') {
+        format!("\"{quoted}\"")
+    } else {
+        format!("\"{quoted}\"*")
+    }
+}
+
+/// The `MATCH` expression of a search text: each term `Query::parse` splits out that has a letter or a
+/// digit, and-ed together.
+fn expression(text: &str) -> anyhow::Result<String> {
+    let terms: Vec<String> = Query::parse(text)
+        .terms
+        .iter()
+        .filter(|term| term.chars().any(char::is_alphanumeric))
+        .map(|term| match_term(term))
+        .collect();
+    if terms.is_empty() {
         bail!("search text must not be empty");
     }
-    let limit = request.limit.max(1);
-    let scoped: Vec<&PathBuf> = live
-        .iter()
-        .filter(|path| request.dir.is_none_or(|dir| path.parent() == Some(dir)))
-        .collect();
+    Ok(terms.join(" AND "))
+}
 
-    let mut hits = indexed_hits(conn, &needle, request, limit + 1, &scoped)?;
-    hits.extend(live_hits(&scoped, &needle, request, limit + 1)?);
-    hits.sort_by(|a, b| {
-        (b.ts_ms, b.session_id.as_str(), b.entry_id.as_str()).cmp(&(
-            a.ts_ms,
-            a.session_id.as_str(),
-            a.entry_id.as_str(),
-        ))
-    });
+/// The page of `request` over the archive's messages and the unread ones, newest first. An entry both
+/// hold is returned once, at its first place.
+fn page(archive: &Connection, unread: &Unread, request: &Request<'_>) -> anyhow::Result<Page> {
+    let query = expression(request.text)?;
+    let limit = request.limit.max(1);
+    let fetch = limit + 1;
+    let mut hits = archive_hits(archive, &query, request, fetch)?;
+    hits.extend(unread_hits(&unread.conn, &query, request, fetch)?);
+    hits.sort_by(|a, b| key(b).cmp(&key(a)));
+    let mut seen = HashSet::new();
+    hits.retain(|hit| seen.insert((hit.session_id.clone(), hit.entry_id.clone())));
     let next = if hits.len() > limit {
         hits.truncate(limit);
         hits.last().map(Hit::cursor)
@@ -295,133 +379,71 @@ pub fn search(conn: &Connection, request: &Request<'_>, live: &[PathBuf]) -> any
     Ok(Page { hits, next })
 }
 
-fn indexed_hits(
+/// The order of a search: newest first, then session id and entry id, the order a cursor compares.
+fn key(hit: &Hit) -> (i64, &str, &str) {
+    (hit.ts_ms, hit.session_id.as_str(), hit.entry_id.as_str())
+}
+
+/// The bound values of `ARCHIVE_HITS` and `unread::HITS`: the query, the folder or NULL, the cursor's
+/// time, session and entry or NULL, and the limit.
+fn bound(query: &str, request: &Request<'_>, limit: usize) -> anyhow::Result<Vec<Value>> {
+    let (ts_ms, session_id, entry_id) = match &request.after {
+        Some(after) => (
+            Value::Integer(after.ts_ms),
+            Value::Text(after.session_id.clone()),
+            Value::Text(after.entry_id.clone()),
+        ),
+        None => (Value::Null, Value::Null, Value::Null),
+    };
+    let folder = request
+        .dir
+        .map_or(Value::Null, |dir| Value::Text(path_text(dir)));
+    Ok(vec![
+        Value::Text(query.to_owned()),
+        folder,
+        ts_ms,
+        session_id,
+        entry_id,
+        Value::Integer(i64::try_from(limit)?),
+    ])
+}
+
+fn archive_hits(
     conn: &Connection,
-    needle: &str,
+    query: &str,
     request: &Request<'_>,
     limit: usize,
-    live: &[&PathBuf],
 ) -> anyhow::Result<Vec<Hit>> {
-    let mut sql =
-        String::from("SELECT h.session_id, h.entry_id, h.session_path, h.ts_ms, h.role, h.text ");
-    let mut values = Vec::new();
-    let indexed = needle.chars().count() >= MIN_INDEXED_CHARS;
-    if indexed {
-        sql.push_str("FROM hit_fts f JOIN hit h ON h.id = f.rowid WHERE hit_fts MATCH ? AND ");
-        values.push(Value::Text(trigram_query(needle)));
-    } else {
-        sql.push_str("FROM hit h WHERE ");
-    }
-    if let Some(dir) = request.dir {
-        // A child transcript lives in a directory named after its parent's file, under `dir`, and its
-        // text is another agent's, so the scope is `dir` itself and never its subdirectories.
-        // Checked before the text, so text is only read for this folder's rows.
-        sql.push_str("h.session_dir = ? AND ");
-        values.push(Value::Text(path_text(dir)));
-    }
-    if indexed {
-        // The trigrams narrow to a superset: a row can hold every trigram of the needle without
-        // holding it as one run. `lower` folds ASCII only, the same comparison the snippet makes.
-        sql.push_str("instr(lower(h.text), lower(?)) > 0");
-        values.push(Value::Text(needle.to_owned()));
-    } else {
-        sql.push_str("h.text LIKE ? ESCAPE '\\'");
-        values.push(Value::Text(format!("%{}%", escape_like(needle))));
-    }
-    let live_paths: Vec<String> = live.iter().map(|path| path_text(path)).collect();
-    sql.push_str(" AND h.session_path NOT IN (SELECT value FROM json_each(?))");
-    values.push(Value::Text(serde_json::to_string(&live_paths)?));
-    if let Some(cursor) = &request.after {
-        sql.push_str(" AND (h.ts_ms, h.session_id, h.entry_id) < (?, ?, ?)");
-        values.push(Value::Integer(cursor.ts_ms));
-        values.push(Value::Text(cursor.session_id.clone()));
-        values.push(Value::Text(cursor.entry_id.clone()));
-    }
-    sql.push_str(" ORDER BY h.ts_ms DESC, h.session_id DESC, h.entry_id DESC LIMIT ?");
-    values.push(Value::Integer(i64::try_from(limit)?));
-
-    let needle = needle.to_lowercase();
-    let mut statement = conn.prepare(&sql)?;
+    let mut statement = conn.prepare_cached(ARCHIVE_HITS)?;
     let hits = statement
-        .query_map(params_from_iter(values), |row| {
-            let text: String = row.get(5)?;
-            Ok(Hit {
-                session_id: row.get(0)?,
-                entry_id: row.get(1)?,
-                session_path: PathBuf::from(row.get::<_, String>(2)?),
-                ts_ms: row.get(3)?,
-                role: row.get(4)?,
-                snippet: snippet(&text, &needle).unwrap_or_default(),
-            })
-        })?
+        .query_map(params_from_iter(bound(query, request, limit)?), hit_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(hits)
 }
 
-/// The FTS5 query that narrows to the rows holding every trigram of `needle`.
-///
-/// The index keeps no positions, so a phrase cannot be asked of it. A row holds the needle as one
-/// run only if it holds every trigram of it, so the and of those trigrams is a superset that
-/// `snippet` then keeps exactly. Trigrams are whole characters, the unit the tokenizer counts.
-fn trigram_query(needle: &str) -> String {
-    let mut terms: Vec<String> = Vec::new();
-    for window in needle
-        .chars()
-        .collect::<Vec<char>>()
-        .windows(MIN_INDEXED_CHARS)
-    {
-        let trigram: String = window.iter().collect();
-        let quoted = format!("\"{}\"", trigram.replace('"', "\"\""));
-        if !terms.contains(&quoted) {
-            terms.push(quoted);
-        }
-    }
-    terms.join(" AND ")
-}
-
-fn live_hits(
-    live: &[&PathBuf],
-    needle: &str,
+fn unread_hits(
+    conn: &Connection,
+    query: &str,
     request: &Request<'_>,
     limit: usize,
 ) -> anyhow::Result<Vec<Hit>> {
-    let lowered = needle.to_lowercase();
-    let mut hits = Vec::new();
-    for path in live {
-        let Ok(manager) = SessionManager::open_read_only(path) else {
-            continue;
-        };
-        for row in rows::session_rows(&manager)? {
-            if !row.text.to_lowercase().contains(&lowered) {
-                continue;
-            }
-            let hit = Hit {
-                ts_ms: row.ts_ms,
-                session_id: row.session_id,
-                entry_id: row.entry_id,
-                session_path: (*path).clone(),
-                role: row.role.into_owned(),
-                snippet: snippet(&row.text, &lowered).unwrap_or_default(),
-            };
-            if request
-                .after
-                .as_ref()
-                .is_some_and(|after| !after.is_after(&hit))
-            {
-                continue;
-            }
-            hits.push(hit);
-        }
-    }
-    hits.sort_by(|a, b| {
-        (b.ts_ms, b.session_id.as_str(), b.entry_id.as_str()).cmp(&(
-            a.ts_ms,
-            a.session_id.as_str(),
-            a.entry_id.as_str(),
-        ))
-    });
-    hits.truncate(limit);
+    let mut statement = conn.prepare_cached(unread::HITS)?;
+    let hits = statement
+        .query_map(params_from_iter(bound(query, request, limit)?), hit_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(hits)
+}
+
+/// One hit from a row of `ARCHIVE_HITS` or `unread::HITS`: time, session id, entry id, file, role and snippet.
+fn hit_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Hit> {
+    Ok(Hit {
+        ts_ms: row.get(0)?,
+        session_id: row.get(1)?,
+        entry_id: row.get(2)?,
+        session_path: PathBuf::from(row.get::<_, String>(3)?),
+        role: row.get(4)?,
+        snippet: row.get(5)?,
+    })
 }
 
 /// `text` with the words around the first case-insensitive match of `needle`, the match in
@@ -493,35 +515,6 @@ pub(crate) fn session_files(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// Drops the checkpoints and rows of the files under `root` that are gone, whatever folder they
-/// sat in: a `/session delete` removes a session's child transcript folder with its file, and the
-/// walk no longer reaches a removed folder, so the rows are matched by prefix, not by folder. A
-/// file a writer removed, such as a `/session delete`, stops matching at once.
-pub(crate) fn prune(
-    conn: &Connection,
-    root: &Path,
-    present: &BTreeSet<PathBuf>,
-    warnings: &mut Vec<String>,
-) -> anyhow::Result<()> {
-    let recorded: Vec<String> = conn
-        .prepare("SELECT path FROM indexed_file")?
-        .query_map([], |row| row.get(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    for path in recorded {
-        if !Path::new(&path).starts_with(root) {
-            continue;
-        }
-        if !present.contains(Path::new(&path)) {
-            match delete_file(conn, Path::new(&path)) {
-                Ok(()) => {}
-                Err(error) => warnings.push(format!("{path}: {error:#}")),
-            }
-        }
-    }
-    Ok(())
-}
-
-
 pub fn modified_ms(meta: &fs::Metadata) -> i64 {
     meta.modified()
         .ok()
@@ -532,15 +525,4 @@ pub fn modified_ms(meta: &fs::Metadata) -> i64 {
 
 pub(crate) fn path_text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
-}
-
-fn escape_like(needle: &str) -> String {
-    let mut out = String::with_capacity(needle.len());
-    for ch in needle.chars() {
-        if matches!(ch, '\\' | '%' | '_') {
-            out.push('\\');
-        }
-        out.push(ch);
-    }
-    out
 }

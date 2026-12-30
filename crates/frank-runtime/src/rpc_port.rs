@@ -728,35 +728,29 @@ impl RpcChat for Chat {
             let parsed = Query::parse(&query);
             let listings = SessionListing::in_project_dirs(&root, &dir, all_projects);
             let scope_dir = (!all_projects).then_some(dir.as_path());
-            let (paths, indexed, catching_up, unindexed) = match scope.map(|scope| scope.read()).transpose()? {
-                Some(read) => (
-                    matching_paths(
-                        Some(&read.store.conn),
-                        &parsed,
-                        &listings,
-                        scope_dir,
-                        &picker.search_roles,
-                        &read.live,
-                    )?,
-                    true,
-                    read.behind,
-                    read.unindexed,
-                ),
+            let (paths, indexed, catching_up) = match scope {
+                Some(scope) => {
+                    let archive = scope.search.open()?;
+                    let unread = scope.search.unread(&archive)?;
+                    (
+                        matching_paths(
+                            Some(&archive),
+                            &parsed,
+                            &listings,
+                            scope_dir,
+                            &picker.search_roles,
+                        )?,
+                        true,
+                        unread.left_out > 0,
+                    )
+                }
                 None => (
-                    matching_paths(
-                        None,
-                        &parsed,
-                        &listings,
-                        scope_dir,
-                        &picker.search_roles,
-                        &[],
-                    )?,
+                    matching_paths(None, &parsed, &listings, scope_dir, &picker.search_roles)?,
                     false,
                     false,
-                    0,
                 ),
             };
-            Ok(json!({"query": query, "paths": paths, "indexed": indexed, "catchingUp": catching_up, "unindexed": unindexed}))
+            Ok(json!({"query": query, "paths": paths, "indexed": indexed, "catchingUp": catching_up}))
         })
         .await
     }
@@ -769,19 +763,14 @@ impl RpcChat for Chat {
         let query = query.map(str::to_owned);
         on_blocking_pool(move || {
             under_root(&root, &path)?;
-            let read = scope.map(|scope| scope.read()).transpose()?;
-            let conn = read.as_ref().map(|read| &read.store.conn);
-            let live: &[PathBuf] = match &read {
-                Some(read) => &read.live,
-                None => &[],
-            };
+            let archive = scope.map(|scope| scope.search.open()).transpose()?;
+            let conn = archive.as_ref();
             let lines = tail(
                 conn,
                 &path,
                 &picker.search_roles,
                 picker.preview_messages,
                 picker.preview_chars,
-                live,
             )?;
             let hit = match query
                 .as_deref()
@@ -794,7 +783,6 @@ impl RpcChat for Chat {
                     &Query::parse(text),
                     &picker.search_roles,
                     picker.preview_chars,
-                    live,
                 )?,
                 None => None,
             };

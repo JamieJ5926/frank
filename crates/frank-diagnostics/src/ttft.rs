@@ -66,7 +66,6 @@ fn render(
         &conn,
         &root,
         setup.index_parts(),
-        chrono::Utc::now().timestamp_millis(),
         frank_archive::index::UNBOUNDED,
     )?;
     warnings.extend(

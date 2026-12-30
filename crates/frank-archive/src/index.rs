@@ -2,10 +2,8 @@
 //!
 //! The session files stay the source of truth and the index can always be dropped and rebuilt from
 //! them. A single walk reads each file once, or for a metrics view only the bytes appended past its
-//! checkpoint offset, and feeds both derived views: the metrics tables
-//! (`crate::metrics`, the call, tool call and event rows behind `frank usage`) and the search
-//! tables (`crate::session_search`, the rows behind `frank sessions search --transcripts` and
-//! `history_search` with `all_roles: true`).
+//! checkpoint offset, and feeds the metrics tables (`crate::metrics`, the call, tool call and event
+//! rows behind `frank usage`).
 //! The database is `metrics.dbPath`, by default `<agent_dir>/metrics.sqlite`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -13,7 +11,7 @@ use std::fs::{self, OpenOptions};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
@@ -24,23 +22,19 @@ use frank_tool_api::api::Handles;
 use frank_tool_api::path_refusal::{PathRefusal, WalkEntry, WalkRefusal};
 use frank_types::QuotaWindow;
 use rusqlite::{
-    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+    Connection, OpenFlags, Transaction, TransactionBehavior, params,
 };
 
 use crate::metrics;
 use crate::private_store;
-use crate::session_search::{self, modified_ms};
+use crate::session_search;
 use frank_session::session;
 use frank_session::session::SessionManager;
 use frank_session::session::entries::CallEntry;
 use frank_settings::Settings;
 use frank_settings::metrics::MetricsSettings;
-use frank_settings::session_search::SessionSearchSettings;
 
 const DB_FILE_NAME: &str = "metrics.sqlite";
-
-/// The file `sessionSearch.dbPath` named before the search tables moved into the shared database.
-const LEGACY_SEARCH_DB_FILE: &str = "session-search.sqlite";
 
 /// One live SQLite database and the files that belong to it, as one listing of its directory saw them
 /// (`IndexRefusal` reuses it across tool calls until that directory changes). No tool may open
@@ -172,8 +166,6 @@ pub struct Location {
     /// `metrics.dbPath`, or a resolved index file a daemon pinned for its archive child: a
     /// `PathBuf` so a non-UTF-8 path survives intact instead of through a lossy string.
     pub metrics_db: Option<PathBuf>,
-    /// `sessionSearch.dbPath`, which no longer names a database of its own.
-    pub legacy_search_db: Option<String>,
     /// `metrics.busyTimeoutMs`, how long a write waits for another process's lock.
     pub busy_timeout_ms: u64,
 }
@@ -184,7 +176,6 @@ impl Location {
         Self {
             agent_dir: agent_dir.to_path_buf(),
             metrics_db: global.get::<MetricsSettings>().db_path.clone().map(PathBuf::from),
-            legacy_search_db: global.get::<SessionSearchSettings>().db_path.clone(),
             busy_timeout_ms: global.get::<MetricsSettings>().busy_timeout_ms,
         }
     }
@@ -215,13 +206,15 @@ impl Location {
         }
     }
 
-    /// Opens the index, after retiring the separate search database an earlier build wrote.
+    /// Opens the index.
     pub fn open(&self) -> anyhow::Result<Store> {
         let path = self.path()?;
         let conn = open(&path, self.busy_timeout_ms)?;
         metrics::price_stored_calls(&conn, &self.agent_dir)?;
-        let notes = self.retire_legacy_search_db(&path);
-        Ok(Store { conn, notes })
+        Ok(Store {
+            conn,
+            notes: Vec::new(),
+        })
     }
 
     /// Opens the index for reading only, or `None` while its file does not exist yet. `open` writes
@@ -257,82 +250,6 @@ impl Location {
         Ok(file_id(&self.path()?))
     }
 
-    /// `sessionSearch.dbPath` is ignored now that the search tables live in the shared database.
-    /// The file an earlier build kept there holds nothing the session files do not, so it is
-    /// deleted once it is recognised as that index and not the shared database itself. A rerun
-    /// finds nothing left to delete. Each thing done or ignored is returned as a note.
-    fn retire_legacy_search_db(&self, store: &Path) -> Vec<String> {
-        let mut notes = Vec::new();
-        if self
-            .legacy_search_db
-            .as_deref()
-            .is_some_and(|value| !value.is_empty())
-        {
-            notes.push(format!(
-                "sessionSearch.dbPath is ignored: the search index is part of the session index database ({}), named by metrics.dbPath. Remove sessionSearch.dbPath from your settings.",
-                store.display()
-            ));
-        }
-        let legacy = match frank_fs::path_utils::resolve_under(
-            &self.agent_dir,
-            self.legacy_search_db.as_deref().unwrap_or_default(),
-            LEGACY_SEARCH_DB_FILE,
-            "sessionSearch.dbPath",
-        ) {
-            Ok(legacy) => legacy,
-            Err(error) => {
-                notes.push(format!("{error:#}"));
-                return notes;
-            }
-        };
-        if legacy == store || !holds_only_search_tables(&legacy) {
-            return notes;
-        }
-        let mut gone = true;
-        for suffix in ["", "-wal", "-shm"] {
-            let mut name = legacy.clone().into_os_string();
-            name.push(suffix);
-            match fs::remove_file(&name) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    gone = false;
-                    notes.push(format!(
-                        "could not remove {}: {error}",
-                        Path::new(&name).display()
-                    ));
-                }
-            }
-        }
-        if gone {
-            notes.push(format!(
-                "removed the old session search index {}; its rows are rebuilt in {}",
-                legacy.display(),
-                store.display()
-            ));
-        }
-        notes
-    }
-}
-
-/// Whether `path` is a database an earlier build kept only the search tables in: it has the search
-/// tables and none of the metrics tables.
-fn holds_only_search_tables(path: &Path) -> bool {
-    if !path.is_file() {
-        return false;
-    }
-    let Ok(conn) = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY) else {
-        return false;
-    };
-    let has = |name: &str| {
-        conn.query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
-            [name],
-            |row| row.get::<_, i64>(0),
-        )
-        .is_ok_and(|count| count > 0)
-    };
-    has("indexed_file") && has("hit") && !has("ingest")
 }
 
 /// An open index and what opening it did.
@@ -348,8 +265,6 @@ pub struct Store {
 pub struct Parts {
     /// `metrics.enabled`.
     pub metrics: bool,
-    /// `sessionSearch.liveSecs` when `sessionSearch.enabled`, else `None`.
-    pub search_live_secs: Option<u64>,
     /// `metrics.errorTextMaxBytes`, the bound on each `tool_call.error_text`.
     pub error_text_max_bytes: u64,
 }
@@ -357,10 +272,8 @@ pub struct Parts {
 impl Parts {
     pub fn of(settings: &Settings) -> Self {
         let metrics = settings.get::<MetricsSettings>();
-        let search = settings.get::<SessionSearchSettings>();
         Self {
             metrics: metrics.enabled,
-            search_live_secs: search.enabled.then_some(search.live_secs),
             error_text_max_bytes: metrics.error_text_max_bytes,
         }
     }
@@ -387,23 +300,12 @@ pub struct CatchUp {
     /// Session files whose metrics rows were rewritten, and the call rows they hold.
     pub sessions_ingested: usize,
     pub calls_written: usize,
-    /// Session files whose search rows were rewritten.
-    pub files_indexed: usize,
     /// Session files opened for parsing, including a fork's parent read for its entry ids.
     pub parsed: ParseCount,
-    /// The session files a running Frank may still be appending to. Search reads them directly per
-    /// query instead of trusting indexed rows.
-    pub live: Vec<PathBuf>,
     pub warnings: Vec<String>,
     /// True when the byte budget left session files for a later pass. The next catch-up of the same
     /// root, parts and database continues where this one stopped.
     pub deferred: bool,
-    /// True when this walk recorded its snapshot and settled a file, so the next catch-up resumes where
-    /// this one stopped. Any other walk would read the same files again, so a chain ends there.
-    pub resumable: bool,
-    /// Session files this walk could not index: a non-live file whose open or search index failed. Each
-    /// one is settled, so a later walk does not retry it until its size or mtime changes.
-    pub unindexed: usize,
 }
 
 /// Opens or creates the index at `path`. WAL and a busy timeout let two Frank processes write the
@@ -437,7 +339,6 @@ pub fn open(path: &Path, busy_timeout_ms: u64) -> anyhow::Result<Connection> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     metrics::schema::apply(&conn)?;
-    session_search::schema::apply(&conn)?;
     Ok(conn)
 }
 
@@ -465,7 +366,6 @@ fn publish_new_index(path: &Path, busy_timeout_ms: u64) -> anyhow::Result<()> {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         metrics::schema::apply(&conn)?;
-        session_search::schema::apply(&conn)?;
         Ok(())
     })();
     if let Err(error) = built {
@@ -568,15 +468,6 @@ pub enum Job {
         unit: String,
         observed_at_ms: i64,
     },
-    /// One catch-up step of the index over `root`, reading at most `budget_bytes` of session files. A
-    /// step that stops at its budget queues the next one behind the jobs already waiting, so the
-    /// writer serves calls between steps. `state` is the database's, shared with the requests.
-    CatchUp {
-        root: PathBuf,
-        parts: Parts,
-        budget_bytes: u64,
-        state: Arc<CatchUpState>,
-    },
     /// One reading of the day's model spend on the writer's connection: a catch-up pass over `root`
     /// at `budget_bytes`, then the day's rollup, stored for the gate's warm reads. The reply, when
     /// there is one, gets the reading; a background refresh sends none.
@@ -586,38 +477,24 @@ pub enum Job {
         budget_bytes: u64,
         reply: Option<Sender<anyhow::Result<i64>>>,
     },
-    EnsureWideIndex { state: Arc<CatchUpState> },
+    EnsureWideIndex { state: Arc<WriterState> },
     Flush { reply: Sender<()> },
 }
 
-/// What a database's writer knows of its catch-up: behind/failed state, retried after
-/// `sessionSearch.retrySecs`; `record_catch_up` clears a failure at once.
-pub struct CatchUpState {
-    /// A catch-up chain is queued or running; a request starts one only when this is clear.
-    chain: AtomicBool,
-    behind: AtomicBool,
-    failed: AtomicBool,
-    /// The wall-clock ms of the last failed step, 0 when none.
-    failed_at_ms: AtomicI64,
-    /// The last finished step's `CatchUp.unindexed`.
-    unindexed: AtomicUsize,
+/// What a database's writer knows of its queued work: whether its wide index build is queued.
+pub struct WriterState {
     wide_queued: AtomicBool,
 }
 
-impl CatchUpState {
+impl WriterState {
     fn new() -> Self {
         Self {
-            chain: AtomicBool::new(false),
-            behind: AtomicBool::new(true),
-            failed: AtomicBool::new(false),
-            failed_at_ms: AtomicI64::new(0),
-            unindexed: AtomicUsize::new(0),
             wide_queued: AtomicBool::new(false),
         }
     }
 }
 
-type Writers = Vec<(PathBuf, Sender<Job>, Arc<CatchUpState>)>;
+type Writers = Vec<(PathBuf, Sender<Job>, Arc<WriterState>)>;
 
 static WRITERS: OnceLock<Mutex<Writers>> = OnceLock::new();
 
@@ -780,14 +657,6 @@ fn refresh_day_spend_after_call(
     Ok(())
 }
 
-/// Replaces `path`'s warm day spend with a fresh read after a catch-up step wrote rows. The read is
-/// the index's own total, so a call already in it is never counted twice.
-fn fold_day_spend(conn: &Connection, path: &Path, now_ms: i64) -> anyhow::Result<()> {
-    let nano = read_day_spend(conn, now_ms)?;
-    store_day_spend(path, utc_day(now_ms), nano, true);
-    Ok(())
-}
-
 /// Reads the day's spend since UTC midnight through `conn`, which the writer thread owns, so the
 /// reading cannot interleave with the calls the writer adds.
 fn read_day_spend(conn: &Connection, now_ms: i64) -> anyhow::Result<i64> {
@@ -881,7 +750,6 @@ impl Job {
             Job::Call { .. } => "call",
             Job::Quota { .. } => "quota reading",
             Job::Balance { .. } => "balance reading",
-            Job::CatchUp { .. } => "catch-up step",
             Job::DaySpend { .. } => "day spend reading",
             Job::EnsureWideIndex { .. } => "wide index build",
             Job::Flush { .. } => "flush",
@@ -896,7 +764,7 @@ pub fn writer(path: &Path) -> Sender<Job> {
 }
 
 /// The writer of `path` with its catch-up state; see `writer`.
-fn writer_entry(path: &Path) -> (Sender<Job>, Arc<CatchUpState>) {
+fn writer_entry(path: &Path) -> (Sender<Job>, Arc<WriterState>) {
     let mut writers = WRITERS
         .get_or_init(|| Mutex::new(Vec::new()))
         .lock()
@@ -904,16 +772,14 @@ fn writer_entry(path: &Path) -> (Sender<Job>, Arc<CatchUpState>) {
     if let Some((_, sender, state)) = writers.iter().find(|(known, _, _)| known == path) {
         return (sender.clone(), Arc::clone(state));
     }
-    let state = Arc::new(CatchUpState::new());
+    let state = Arc::new(WriterState::new());
     let (sender, receiver) = mpsc::channel();
-    // The writer requeues a catch-up step that stopped at its budget, behind the jobs already queued.
-    let requeue = sender.clone();
     let owned = path.to_path_buf();
     // A writer thread that cannot start degrades to dropping the write, which every send site
     // already ignores, instead of panicking the session or the poll that asked for it.
     if thread::Builder::new()
         .name("frank-index-writer".to_owned())
-        .spawn(move || run_writer(&owned, receiver, requeue))
+        .spawn(move || run_writer(&owned, receiver))
         .is_ok()
     {
         writers.push((path.to_path_buf(), sender.clone(), Arc::clone(&state)));
@@ -938,7 +804,7 @@ fn is_stale(opened: Option<FileId>, path: &Path) -> bool {
     opened.is_none() || opened != file_id(path)
 }
 
-fn run_writer(path: &Path, receiver: Receiver<Job>, requeue: Sender<Job>) {
+fn run_writer(path: &Path, receiver: Receiver<Job>) {
     // The connection, with the identity of the file it was opened on.
     let mut held: Option<Held> = None;
     // Connections to files that are no longer under the path; see `write_job`.
@@ -955,15 +821,12 @@ fn run_writer(path: &Path, receiver: Receiver<Job>, requeue: Sender<Job>) {
                 batch.push(job);
             }
             for job in &batch {
-                // A panicked job is logged and the writer goes on; a panicked catch-up ends its chain.
+                // A panicked job is logged and the writer goes on.
                 let written = panic::catch_unwind(AssertUnwindSafe(|| {
                     write_one(&mut held, &mut retired, path, job)
                 }));
                 match written {
-                    Ok(Some(next)) => {
-                        let _ = requeue.send(next);
-                    }
-                    Ok(None) => {}
+                    Ok(()) => {}
                     Err(_) => {
                         eprintln!(
                             "frank: index writer: a {} panicked; the writer goes on with the next job",
@@ -1004,15 +867,6 @@ fn run_writer(path: &Path, receiver: Receiver<Job>, requeue: Sender<Job>) {
 
 /// Marks a job as failed; each variant's recovery is its own note below.
 fn job_failed(job: &Job, path: &Path, error: anyhow::Error) {
-    if let Job::CatchUp { state, .. } = job {
-        state.behind.store(true, Ordering::Release);
-        state.failed.store(true, Ordering::Release);
-        state.failed_at_ms.store(
-            i64::try_from(frank_types::now_ms()).unwrap_or(i64::MAX),
-            Ordering::Release,
-        );
-        state.chain.store(false, Ordering::Release);
-    }
     // A blocked day-spend waiter gets its error; a background refresh sends none, so it is
     // unmarked here or no later request queues one for the rest of the day.
     if let Job::DaySpend { reply, .. } = job {
@@ -1031,14 +885,13 @@ fn job_failed(job: &Job, path: &Path, error: anyhow::Error) {
 
 /// Writes one job; a failed attempt drops its connection (see `write_job`) and the job is retried
 /// once. A call whose second attempt fails is dropped: the journal holds the only copy a rebuild
-/// needs. A call slower than its threshold is logged, retries included. Returns the catch-up step
-/// that follows this one, when this one stopped at its byte budget.
+/// needs. A call slower than its threshold is logged, retries included.
 fn write_one(
     held: &mut Option<Held>,
     retired: &mut Vec<Connection>,
     path: &Path,
     job: &Job,
-) -> Option<Job> {
+) {
     let started = Instant::now();
     // A rebuild in another process renames the index aside and installs a new one under the same
     // path. A connection to the renamed file keeps accepting writes, so it is retired as soon as the
@@ -1050,15 +903,14 @@ fn write_one(
     {
         retired.extend(held.take().map(|(conn, _)| conn));
     }
-    let next = match write_job(held, retired, path, job) {
-        Ok(next) => Ok(next),
+    let written = match write_job(held, retired, path, job) {
+        Ok(()) => Ok(()),
         Err(_) => write_job(held, retired, path, job),
-    }
-    .unwrap_or_else(|error| {
+    };
+    if let Err(error) = written {
         eprintln!("frank: could not index one {}: {error:#}", job.kind());
         job_failed(job, path, error);
-        None
-    });
+    }
     if let Job::Call {
         session_id,
         slow_index_call_ms,
@@ -1070,7 +922,6 @@ fn write_one(
             eprintln!("frank: slow index call ms={elapsed} session={session_id}");
         }
     }
-    next
 }
 
 /// Writes one job through the writer's connection, opening it when there is none. The connection is
@@ -1083,7 +934,7 @@ fn write_job(
     retired: &mut Vec<Connection>,
     path: &Path,
     job: &Job,
-) -> anyhow::Result<Option<Job>> {
+) -> anyhow::Result<()> {
     let (conn, opened) = match held.take() {
         Some(held) => held,
         None => {
@@ -1102,9 +953,9 @@ fn write_job(
     let result = panic::catch_unwind(AssertUnwindSafe(|| write_rows(&conn, path, job)))
         .unwrap_or_else(|_| Err(anyhow::anyhow!("the write panicked")));
     match result {
-        Ok(next) => {
+        Ok(()) => {
             *held = Some((conn, opened));
-            Ok(next)
+            Ok(())
         }
         Err(error) => {
             if is_stale(opened, path) {
@@ -1116,26 +967,9 @@ fn write_job(
 }
 
 /// Writes one job's rows through `conn`.
-fn write_rows(conn: &Connection, path: &Path, job: &Job) -> anyhow::Result<Option<Job>> {
+fn write_rows(conn: &Connection, path: &Path, job: &Job) -> anyhow::Result<()> {
     crate::metrics::rollup::ensure_generation(conn)?;
     match job {
-        Job::CatchUp {
-            root,
-            parts,
-            budget_bytes,
-            state,
-        } => {
-            let now_ms = chrono::Utc::now().timestamp_millis();
-            let (next, complete) = catch_up_step(conn, root, *parts, *budget_bytes, state)?;
-            if complete {
-                if let Err(error) = fold_day_spend(conn, path, now_ms) {
-                    eprintln!("frank: daily spend: fold after catch-up failed: {error:#}");
-                }
-            } else {
-                unmark_day_spend_refresh(path);
-            }
-            return Ok(next);
-        }
         Job::DaySpend {
             root,
             parts,
@@ -1146,13 +980,13 @@ fn write_rows(conn: &Connection, path: &Path, job: &Job) -> anyhow::Result<Optio
             let result = (|| -> anyhow::Result<(i64, bool)> {
                 // A lock on the metrics index gives a short reading of the rows already indexed:
                 // caching it as partial for `PARTIAL_DAY_SPEND_AGE` means a later request reads
-                // again once the lock clears, rather than each request queueing a catch-up or
-                // refusing every request while another process writes. Any other
+                // again once the lock clears, rather than each request refusing while another
+                // process writes. Any other
                 // catch-up failure still fails the reading, so the gate refuses saying the spend
                 // could not be read, never that the cap was reached. A catch-up that returns a lock
-                // warning, unindexed files, or a deferred backlog also reads short by those files,
+                // warning or a deferred backlog also reads short by those files,
                 // so that reading is likewise returned and cached only as partial.
-                let complete = match catch_up(conn, root, *parts, now_ms, *budget_bytes) {
+                let complete = match catch_up(conn, root, *parts, *budget_bytes) {
                     Ok(caught_up) => {
                         let complete = catch_up_complete(&caught_up);
                         for warning in caught_up.warnings {
@@ -1191,7 +1025,6 @@ fn write_rows(conn: &Connection, path: &Path, job: &Job) -> anyhow::Result<Optio
             // are not left for a later connection.
             drain_wal(conn);
             let _ = reply.send(());
-            return Ok(None);
         }
         Job::Call {
             session_id,
@@ -1241,56 +1074,17 @@ fn write_rows(conn: &Connection, path: &Path, job: &Job) -> anyhow::Result<Optio
             *observed_at_ms,
         )?,
     }
-    Ok(None)
+    Ok(())
 }
 
-/// Whether a catch-up walked everything it needed to: nothing left unindexed or deferred, and no
-/// database-lock warning. Only a complete step's day-spend total is cached as complete.
+/// Whether a catch-up walked everything it needed to: nothing deferred, and no database-lock
+/// warning. Only a complete step's day-spend total is cached as complete.
 fn catch_up_complete(caught: &CatchUp) -> bool {
-    caught.unindexed == 0
-        && !caught.deferred
+    !caught.deferred
         && !caught.warnings.iter().any(|warning| {
             crate::session_archive::LostCause::of_text(warning)
                 == Some(crate::session_archive::LostCause::DatabaseLock)
         })
-}
-
-/// One catch-up step on the writer's connection. It returns the step that follows when this one
-/// stopped at its byte budget, whether the step was complete, and logs the walk's warnings, which
-/// no caller of the step reads.
-fn catch_up_step(
-    conn: &Connection,
-    root: &Path,
-    parts: Parts,
-    budget_bytes: u64,
-    state: &Arc<CatchUpState>,
-) -> anyhow::Result<(Option<Job>, bool)> {
-    let now_ms = i64::try_from(frank_types::now_ms()).unwrap_or(i64::MAX);
-    let caught = catch_up(conn, root, parts, now_ms, budget_bytes)?;
-    let complete = catch_up_complete(&caught);
-    if let Some(first) = caught.warnings.first() {
-        eprintln!(
-            "frank: index catch-up: {} warning(s), first: {first}",
-            caught.warnings.len()
-        );
-    }
-    eprintln!(
-        "frank: index catch-up step: files_scanned={} deferred={} parsed_files={} parsed_bytes={}",
-        caught.files_scanned, caught.deferred, caught.parsed.files, caught.parsed.bytes
-    );
-    state.behind.store(caught.deferred, Ordering::Release);
-    state.failed.store(false, Ordering::Release);
-    state.unindexed.store(caught.unindexed, Ordering::Release);
-    let next = (caught.deferred && caught.resumable).then(|| Job::CatchUp {
-        root: root.to_path_buf(),
-        parts,
-        budget_bytes,
-        state: Arc::clone(state),
-    });
-    if next.is_none() {
-        state.chain.store(false, Ordering::Release);
-    }
-    Ok((next, complete))
 }
 
 /// Whether `error` says the index file is damaged: sqlite reports a corrupt image or a file that is
@@ -1539,7 +1333,7 @@ pub fn replace_damaged(
             )
             .with_context(|| "keeping the prune cutoff in the rebuilt index")?;
         }
-        let report = catch_up(&conn, root, parts, now_ms, UNBOUNDED)?;
+        let report = catch_up(&conn, root, parts, UNBOUNDED)?;
         // The damaged file is still at `path` here. A failed carry does not stop the rebuild: the
         // damaged copy is then kept and not removed.
         let carried = carry_live_rows(&conn, path);
@@ -1594,67 +1388,13 @@ pub fn replace_damaged(
     Ok(message)
 }
 
-/// Asks the writer thread of the index `conn` was opened on to catch `root` up in steps of at most
-/// `budget_bytes`, and returns at once. The caller reads the index as it stands; the writer goes on
-/// until the walk is whole. Returns whether the index is still behind: the writer's last step left
-/// session files for a later pass. The first request starts the chain and reads behind; its reply
-/// reads the chain's result. A failed step starts a chain again once `retry_secs` has passed since the
-/// failure; `record_catch_up` clears the failure at once. A connection with no file
-/// has no writer, so nothing is queued and nothing is reported behind.
-///
-/// At most one chain runs per index file: a request while one is queued or running queues nothing,
-/// since that chain walks the same tree. The daemon reads one sessions root, so the first chain's root
-/// serves every request.
-///
-/// A chain walks the whole tree, so a request starts one only when the index is not known to be whole:
-/// the index is behind and either has not failed or its failure is at least `retry_secs` old. The
-/// live window read covers the files in use. Returns what the steps have left, as the writer last recorded it.
-pub fn request_catch_up(
-    conn: &Connection,
-    root: &Path,
-    parts: Parts,
-    budget_bytes: u64,
-    retry_secs: u64,
-) -> CatchUpStatus {
-    let Some(path) = record_path(conn) else {
-        return CatchUpStatus::default();
-    };
-    let (sender, state) = writer_entry(&path);
-    let now_ms = i64::try_from(frank_types::now_ms()).unwrap_or(i64::MAX);
-    let retry_ms = i64::try_from(retry_secs.saturating_mul(1000)).unwrap_or(i64::MAX);
-    // A clock stepped back past the failure would read the wait as negative and hold the retry until it
-    // caught up, so a failure time ahead of the clock counts as elapsed.
-    let failed_at_ms = state.failed_at_ms.load(Ordering::Acquire);
-    let failed_long_ago = now_ms < failed_at_ms || now_ms.saturating_sub(failed_at_ms) >= retry_ms;
-    let wanted = state.behind.load(Ordering::Acquire)
-        && (!state.failed.load(Ordering::Acquire) || failed_long_ago);
-    if wanted && !state.chain.swap(true, Ordering::AcqRel) {
-        let job = Job::CatchUp {
-            root: root.to_path_buf(),
-            parts,
-            budget_bytes,
-            state: Arc::clone(&state),
-        };
-        if sender.send(job).is_err() {
-            state.chain.store(false, Ordering::Release);
-        }
-    }
-    CatchUpStatus {
-        behind: state.behind.load(Ordering::Acquire),
-        unindexed: state.unindexed.load(Ordering::Acquire),
-    }
-}
-
-/// Sets the writer's catch-up state from the report and queues the wide-index build once per
-/// database per process; it then waits for queued writer work (incl. the wide build) to finish.
-pub fn record_catch_up(conn: &Connection, caught: &CatchUp) {
+/// Queues the wide-index build once per database per process, then waits for the writer's queued work
+/// (incl. the wide build) to finish. The archive pass calls it after its catch-up.
+pub fn record_catch_up(conn: &Connection) {
     let Some(path) = record_path(conn) else {
         return;
     };
     let (sender, state) = writer_entry(&path); // creates the writer on first contact
-    state.behind.store(caught.deferred, Ordering::Release);
-    state.failed.store(false, Ordering::Release);
-    state.unindexed.store(caught.unindexed, Ordering::Release);
     if !state.wide_queued.swap(true, Ordering::AcqRel)
         && sender.send(Job::EnsureWideIndex { state: Arc::clone(&state) }).is_err() {
         state.wide_queued.store(false, Ordering::Release);
@@ -1665,62 +1405,27 @@ pub fn record_catch_up(conn: &Connection, caught: &CatchUp) {
     }
 }
 
-/// What the writer's catch-up has left, as a request reads it.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct CatchUpStatus {
-    /// The last finished step left session files for a later step.
-    pub behind: bool,
-    /// Session files no step could index; see `CatchUp.unindexed`.
-    pub unindexed: usize,
-}
-
-/// The session files under `root` that a running Frank may still be appending to: those modified
-/// within the live window. They are the files `catch_up` reports as `live`. The walk stats every
-/// session file under `root`, so a request reads them on the blocking pool, never on the daemon's thread.
-pub fn live_files(root: &Path, parts: Parts, now_ms: i64) -> anyhow::Result<Vec<PathBuf>> {
-    let Some(live_ms) = live_window_ms(parts) else {
-        return Ok(Vec::new());
-    };
-    let mut live = Vec::new();
-    for dir in session::session_dirs(root)? {
-        for path in session_search::session_files(&dir) {
-            if let Ok(meta) = fs::metadata(&path)
-                && now_ms.saturating_sub(modified_ms(&meta)) < live_ms
-            {
-                live.push(path);
-            }
-        }
-    }
-    Ok(live)
-}
-
 /// Brings each derived view in `parts` up to date from the session files under `root`. When the
-/// last settled catch-up of this root, parts and database still matches the disk, it returns that
-/// catch-up's live files and reads nothing. Otherwise it reads only the files whose size or mtime
-/// changed since then, plus the files whose outcome was not fixed by their bytes. A view skips a
-/// file that matches its checkpoint. The metrics view reads a file that only grew from its checkpoint
-/// offset, the appended bytes alone, unless the search reads the file in the same pass or the
-/// checkpoint has no valid offset. A search checkpoint whose file is gone is dropped with its rows.
-/// At most `budget_bytes` of session files are read by this call, newest first, and the rest wait
-/// for the next call (`CatchUp.deferred`); the first file is always read, so every call makes progress.
+/// last settled catch-up of this root, parts and database still matches the disk, it reads nothing.
+/// Otherwise it reads only the files whose size or mtime changed since then, plus the files whose
+/// outcome was not fixed by their bytes. A view skips a file that matches its checkpoint. The metrics
+/// view reads a file that only grew from its checkpoint offset, the appended bytes alone, unless the
+/// checkpoint has no valid offset. At most `budget_bytes` of session files are read by this call,
+/// newest first, and the rest wait for the next call (`CatchUp.deferred`); the first file is always
+/// read, so every call makes progress.
 pub fn catch_up(
     conn: &Connection,
     root: &Path,
     parts: Parts,
-    now_ms: i64,
     budget_bytes: u64,
 ) -> anyhow::Result<CatchUp> {
     let key = snapshot_key(conn, root, parts);
-    if let Some((live, unindexed)) = key.as_ref().and_then(|key| generation_matches(key, now_ms)) {
-        return Ok(CatchUp {
-            live,
-            unindexed,
-            ..CatchUp::default()
-        });
+    if key.as_ref().is_some_and(generation_matches) {
+        return Ok(CatchUp::default());
     }
     let prev = key.as_ref().and_then(snapshot);
     let pass = Pass { budget_bytes };
-    let report = walk(conn, root, parts, now_ms, key, prev, pass)?;
+    let report = walk(conn, root, parts, key, prev, pass)?;
     move_wal(conn);
     Ok(report)
 }
@@ -1737,12 +1442,10 @@ fn walk_dir(
     dir: &Path,
     prev: Option<&Generation>,
     parts: Parts,
-    now_ms: i64,
     next: &mut Generation,
     cache: &mut WalkCache,
     report: &mut CatchUp,
 ) -> bool {
-    let live_ms = live_window_ms(parts);
     let mut recordable = true;
     for path in session_search::session_files(dir) {
         cache.present.insert(path.clone());
@@ -1756,14 +1459,6 @@ fn walk_dir(
         let Ok(mtime) = meta.modified() else {
             recordable = false;
             continue;
-        };
-        let modified = modified_ms(&meta);
-        let live = match live_ms {
-            Some(ms) if now_ms.saturating_sub(modified) < ms => {
-                next.live_until_ms = next.live_until_ms.min(modified.saturating_add(ms));
-                true
-            }
-            _ => false,
         };
         let id = if parts.metrics {
             let size = i64::try_from(meta.len()).unwrap_or(i64::MAX);
@@ -1803,10 +1498,8 @@ fn walk_dir(
                 mtime,
                 size: meta.len(),
                 id,
-                live,
                 settled: false,
                 deferred: false,
-                failed: false,
             },
         );
         report.files_scanned += 1;
@@ -1888,7 +1581,6 @@ fn walk(
     conn: &Connection,
     root: &Path,
     parts: Parts,
-    now_ms: i64,
     key: Option<SnapshotKey>,
     prev: Option<Arc<Generation>>,
     pass: Pass,
@@ -1897,13 +1589,7 @@ fn walk(
     let mut next = Generation {
         dirs: Vec::new(),
         files: BTreeMap::new(),
-        live: Vec::new(),
-        live_until_ms: i64::MAX,
-        unindexed: 0,
     };
-    if parts.search_live_secs.is_some() {
-        conn.execute_batch(FAILED_FILE_DDL)?;
-    }
     let mut recordable = true;
     let mut cache = WalkCache {
         stored: if parts.metrics {
@@ -1923,7 +1609,6 @@ fn walk(
             &dir,
             prev.as_deref(),
             parts,
-            now_ms,
             &mut next,
             &mut cache,
             &mut report,
@@ -1950,55 +1635,39 @@ fn walk(
     let vanished = prev
         .as_ref()
         .is_none_or(|prev| prev.files.keys().any(|path| !next.files.contains_key(path)));
-    // Newest first, so a session written just now is indexed before the backlog. A live file is read on
-    // every walk and is not counted against the budget. Any other file counts its size if it must be
-    // read, and the first one read always goes, so a file over the budget still makes progress.
+    // Newest first, so a session written just now is indexed before the backlog. Each file that must be
+    // read counts its size against the budget, and the first one read always goes, so a file over the
+    // budget still makes progress.
     let mut entries: Vec<(&PathBuf, &mut Seen)> = next.files.iter_mut().collect();
     entries.sort_by_key(|(_, seen)| std::cmp::Reverse(seen.mtime));
     let mut used = 0u64;
-    let mut settled_now = false;
     for (path, seen) in entries {
         if let Some(old) = prev.as_ref().and_then(|prev| prev.files.get(path))
             && old.settled
             && old.mtime == seen.mtime
             && old.size == seen.size
         {
-            // A settled file was past its live window when it was read. The window only grows, so
-            // it is not live now and its rows are still the ones its bytes produced.
+            // A settled file's outcome is fixed by its bytes, so its rows are still the ones they produced.
             seen.settled = true;
             seen.deferred = false;
-            seen.failed = old.failed;
             continue;
         }
         let warnings = report.warnings.len();
         let admit = || {
-            if !seen.live {
-                if used > 0 && used.saturating_add(seen.size) > pass.budget_bytes {
-                    return false;
-                }
-                used = used.saturating_add(seen.size);
+            if used > 0 && used.saturating_add(seen.size) > pass.budget_bytes {
+                return false;
             }
+            used = used.saturating_add(seen.size);
             true
         };
-        let Some(read) = ingest_file(conn, path, &sessions, parts, now_ms, &mut report, admit)?
-        else {
+        let Some(read) = ingest_file(conn, path, &sessions, parts, &mut report, admit)? else {
             seen.deferred = true;
             continue;
         };
-        seen.failed =
-            parts.search_live_secs.is_some() && !seen.live && report.warnings.len() != warnings;
-        seen.settled = read && !seen.live && (report.warnings.len() == warnings || !vanished);
-        settled_now |= seen.settled;
+        seen.settled = read && (report.warnings.len() == warnings || !vanished);
         seen.deferred = false;
     }
     report.deferred = next.files.values().any(|seen| seen.deferred);
-    report.unindexed = next.files.values().filter(|seen| seen.failed).count();
-    report.resumable = recordable && key.is_some() && settled_now;
-    if parts.search_live_secs.is_some() {
-        session_search::prune(conn, root, &cache.present, &mut report.warnings)?;
-    }
-    next.live = report.live.clone();
-    next.unindexed = report.unindexed;
     if let Some(key) = key.filter(|_| recordable) {
         generation()
             .lock()
@@ -2012,19 +1681,11 @@ fn walk(
 type SnapshotKey = (PathBuf, Parts, PathBuf);
 
 /// What a settled catch-up saw under one root. The next catch-up of the same root, parts and
-/// database compares the disk with it and skips the walk when nothing changed. `rebuild_search`
-/// clears this: a dropped index must be filled again. A metrics-only pass is keyed apart from a
-/// search pass, so it cannot satisfy a later search catch-up.
+/// database compares the disk with it and skips the walk when nothing changed. `replace_damaged`
+/// clears this: a rebuilt index must be walked again.
 struct Generation {
     dirs: Vec<(PathBuf, SystemTime)>,
     files: BTreeMap<PathBuf, Seen>,
-    /// The files a running Frank may still be appending to, which search reads directly, and the
-    /// first instant one of them leaves the live window. Until then the snapshot returns `live` as
-    /// it is; after it the walk runs again and reads the file, since its mtime never changes.
-    live: Vec<PathBuf>,
-    live_until_ms: i64,
-    /// The files the walk could not index; see `CatchUp.unindexed`.
-    unindexed: usize,
 }
 
 /// One session file as the walk that recorded this snapshot saw it.
@@ -2034,15 +1695,10 @@ struct Seen {
     size: u64,
     /// The header's session id. `None` when the header is unreadable or metrics is off.
     id: Option<String>,
-    /// Whether the file was in the live window at its walk.
-    live: bool,
-    /// Whether a later walk whose stat matches may skip this file. It was not live when processed,
-    /// and its outcome is fixed by its bytes.
+    /// Whether a later walk whose stat matches may skip this file: its outcome is fixed by its bytes.
     settled: bool,
     /// Whether the byte budget of the walk that recorded this file left it for a later walk.
     deferred: bool,
-    /// Whether indexing this non-live file failed, so it is missing from the search rows.
-    failed: bool,
 }
 
 /// The snapshots, one per session root, parts and database. Parallel callers on different keys
@@ -2068,37 +1724,35 @@ fn snapshot(key: &SnapshotKey) -> Option<Arc<Generation>> {
         .cloned()
 }
 
-/// The live files of the snapshot under `key` when nothing has changed since it was taken and none
-/// of them has aged out of the live window by `now_ms`; `None` when the walk must run.
-fn generation_matches(key: &SnapshotKey, now_ms: i64) -> Option<(Vec<PathBuf>, usize)> {
-    let snap = snapshot(key)?;
+/// Whether the snapshot under `key` still describes the disk: nothing has changed since it was taken
+/// and no walk left a file for a later pass. False when the walk must run.
+fn generation_matches(key: &SnapshotKey) -> bool {
+    let Some(snap) = snapshot(key) else {
+        return false;
+    };
     // A walk that left files for a later pass is not the whole tree, so the next catch-up walks again.
-    if snap.live_until_ms <= now_ms || snap.files.values().any(|seen| seen.deferred) {
-        return None;
+    if snap.files.values().any(|seen| seen.deferred) {
+        return false;
     }
     // A directory that gains or loses a child changes its own mtime, so the snapshot's directory mtimes
     // show whether the directory set moved; the set is not listed again.
     for (dir, mtime) in &snap.dirs {
-        let meta = fs::metadata(dir).ok()?;
+        let Ok(meta) = fs::metadata(dir) else {
+            return false;
+        };
         if meta.modified().ok().as_ref() != Some(mtime) {
-            return None;
+            return false;
         }
     }
     for (path, seen) in &snap.files {
-        let meta = fs::metadata(path).ok()?;
+        let Ok(meta) = fs::metadata(path) else {
+            return false;
+        };
         if meta.len() != seen.size || meta.modified().ok().as_ref() != Some(&seen.mtime) {
-            return None;
+            return false;
         }
     }
-    Some((snap.live.clone(), snap.unindexed))
-}
-
-/// The live window of `parts` in milliseconds: how long after its last write a session file stays
-/// live. `None` when search is off, so no file is live.
-fn live_window_ms(parts: Parts) -> Option<i64> {
-    parts
-        .search_live_secs
-        .map(|secs| i64::try_from(secs.saturating_mul(1000)).unwrap_or(i64::MAX))
+    true
 }
 
 /// Brings the views of one session file up to date. A file that is due is read only if `admit`
@@ -2108,7 +1762,6 @@ fn ingest_file(
     path: &Path,
     sessions: &BTreeMap<PathBuf, metrics::ingest::SessionRef>,
     parts: Parts,
-    now_ms: i64,
     report: &mut CatchUp,
     admit: impl FnOnce() -> bool,
 ) -> anyhow::Result<Option<bool>> {
@@ -2122,22 +1775,7 @@ fn ingest_file(
             return Ok(Some(true));
         }
     };
-    let modified = modified_ms(&meta);
     let size = i64::try_from(meta.len()).unwrap_or(i64::MAX);
-    let live_ms = live_window_ms(parts);
-    let live = live_ms.is_some_and(|live_ms| now_ms.saturating_sub(modified) < live_ms);
-    if live {
-        report.live.push(path.to_path_buf());
-    }
-    let searched = live_ms.is_some() && !live;
-    let search_checkpoint = if searched {
-        session_search::checkpoint(conn, path)?
-    } else {
-        None
-    };
-    let search_fresh = search_checkpoint
-        .as_ref()
-        .is_some_and(|c| c.mtime_ms == modified && c.size == size);
     // Freshness is the size and structure revision only (`is_current` skips last_entry_id), so a
     // same-size rewrite that keeps the size is skipped. A file that grew is not fresh: its appended
     // range is read from the checkpoint offset.
@@ -2145,22 +1783,14 @@ fn ingest_file(
         Some(s) => metrics::ingest::is_current(conn, &s.id, size)?,
         None => false,
     };
-    let search_due = searched && !search_fresh;
-    let metrics_due = parts.metrics && !metrics_fresh;
-    if !search_due && !metrics_due {
-        return Ok(Some(true));
-    }
-    // A file that could not be parsed at this size and mtime is not read again, so it takes none of
-    // the byte budget from the files behind it. It stays reported.
-    if search_due && let Some(warning) = failed_before(conn, path, modified, size)? {
-        report.warnings.push(warning);
+    if !parts.metrics || metrics_fresh {
         return Ok(Some(true));
     }
     if !admit() {
         return Ok(None);
     }
-    // A file the search does not read needs only its appended bytes for the metrics rows.
-    if let Some(s) = sessions.get(path).filter(|_| metrics_due && !searched)
+    // A file that grew is read from its checkpoint offset; a miss there reads the whole file.
+    if let Some(s) = sessions.get(path)
         && let Some(calls) = metrics::ingest::ingest_appended(
             conn,
             path,
@@ -2174,187 +1804,31 @@ fn ingest_file(
         report.calls_written += calls;
         return Ok(Some(true));
     }
-    // A grown file is indexed from its offset even when the metrics view is also due. The
-    // metrics append uses its own checkpoint; a miss there still reads the whole file, and the
-    // search rows already written are left in place.
-    if search_due {
-        match session_search::try_index_appended(conn, path, modified, size, now_ms) {
-            Ok(Some(consumed)) => {
-                report.files_indexed += 1;
-                report.parsed.record(consumed);
-                if !metrics_due {
-                    return Ok(Some(true));
-                }
-                if let Some(session) = sessions.get(path)
-                    && let Some(calls) = metrics::ingest::ingest_appended(
-                        conn,
-                        path,
-                        &session.id,
-                        size,
-                        parts.error_text_max_bytes,
-                        &mut report.parsed,
-                    )?
-                {
-                    report.sessions_ingested += 1;
-                    report.calls_written += calls;
-                    return Ok(Some(true));
-                }
-                let manager = match SessionManager::open_read_only(path) {
-                    Ok(manager) => {
-                        report.parsed.record(meta.len());
-                        manager
-                    }
-                    Err(error) => {
-                        report
-                            .warnings
-                            .push(format!("{}: {error:#}", path.display()));
-                        return Ok(Some(true));
-                    }
-                };
-                if let Some(calls) = metrics::ingest::ingest_session(
-                    conn,
-                    &manager,
-                    path,
-                    sessions,
-                    size,
-                    parts.error_text_max_bytes,
-                    &mut report.parsed,
-                )? {
-                    report.sessions_ingested += 1;
-                    report.calls_written += calls;
-                }
-                return Ok(Some(true));
-            }
-            Ok(None) => {}
-            Err(error) => {
-                session_search::delete_file(conn, path)?;
-                report
-                    .warnings
-                    .push(format!("{}: {error:#}", path.display()));
-                return Ok(Some(true));
-            }
-        }
-    }
     let manager = match SessionManager::open_read_only(path) {
         Ok(manager) => {
             report.parsed.record(meta.len());
             manager
         }
         Err(error) => {
-            let warning = format!("{}: {error:#}", path.display());
-            if searched {
-                session_search::delete_file(conn, path)?;
-                remember_failed(conn, path, modified, size, &error, &warning)?;
-            }
-            report.warnings.push(warning);
+            report
+                .warnings
+                .push(format!("{}: {error:#}", path.display()));
             return Ok(Some(true));
         }
     };
-    if metrics_due
-        && let Some(calls) = metrics::ingest::ingest_session(
-            conn,
-            &manager,
-            path,
-            sessions,
-            size,
-            parts.error_text_max_bytes,
-            &mut report.parsed,
-        )?
-    {
+    if let Some(calls) = metrics::ingest::ingest_session(
+        conn,
+        &manager,
+        path,
+        sessions,
+        size,
+        parts.error_text_max_bytes,
+        &mut report.parsed,
+    )? {
         report.sessions_ingested += 1;
         report.calls_written += calls;
     }
-    if search_due {
-        match session_search::index_file(conn, &manager, path, modified, size, now_ms) {
-            Ok(()) => report.files_indexed += 1,
-            Err(error) => {
-                session_search::delete_file(conn, path)?;
-                let warning = format!("{}: {error:#}", path.display());
-                remember_failed(conn, path, modified, size, &error, &warning)?;
-                report.warnings.push(warning);
-            }
-        }
-    }
     Ok(Some(true))
-}
-
-/// The session files the search could not index, as they lay when it tried. A row is keyed by
-/// `parser_build` too, so a build that reads more tries them again.
-const FAILED_FILE_DDL: &str = "CREATE TABLE IF NOT EXISTS failed_file (path TEXT PRIMARY KEY, \
-     mtime_ms INTEGER NOT NULL, size INTEGER NOT NULL, build TEXT NOT NULL, warning TEXT NOT NULL)";
-
-/// The version and commit this binary was stamped with. The CLI and the daemon of one build install
-/// the same pair.
-fn parser_build() -> String {
-    let id = frank_types::build_id();
-    format!("{} {}", id.version, id.sha)
-}
-
-/// The warning of an earlier failure to index `path` as it lies now.
-fn failed_before(
-    conn: &Connection,
-    path: &Path,
-    mtime_ms: i64,
-    size: i64,
-) -> rusqlite::Result<Option<String>> {
-    conn.prepare_cached(
-        "SELECT warning FROM failed_file \
-         WHERE path = ?1 AND mtime_ms = ?2 AND size = ?3 AND build = ?4",
-    )?
-    .query_row(
-        params![path.to_string_lossy(), mtime_ms, size, parser_build()],
-        |row| row.get(0),
-    )
-    .optional()
-}
-
-/// Records that `path` cannot be indexed, unless the failure came from the system or the database:
-/// those can pass while the file stays the same.
-fn remember_failed(
-    conn: &Connection,
-    path: &Path,
-    mtime_ms: i64,
-    size: i64,
-    error: &anyhow::Error,
-    warning: &str,
-) -> rusqlite::Result<()> {
-    let passing = error.chain().any(|cause| {
-        cause.is::<rusqlite::Error>()
-            || cause
-                .downcast_ref::<std::io::Error>()
-                .is_some_and(|io| io.raw_os_error().is_some())
-    });
-    if !passing {
-        conn.execute(
-            "INSERT OR REPLACE INTO failed_file (path, mtime_ms, size, build, warning) \
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                path.to_string_lossy(),
-                mtime_ms,
-                size,
-                parser_build(),
-                warning
-            ],
-        )?;
-    }
-    Ok(())
-}
-
-/// Drops the search tables and writes every session file's rows again. The metrics tables are left
-/// as they are.
-pub fn rebuild_search(
-    conn: &Connection,
-    root: &Path,
-    parts: Parts,
-    now_ms: i64,
-) -> anyhow::Result<CatchUp> {
-    clear_generation();
-    conn.execute_batch("DROP TABLE IF EXISTS failed_file")?;
-    session_search::schema::drop_all(conn)?;
-    // `apply` creates nothing while `meta` still names the current revision.
-    conn.execute("DELETE FROM meta", [])?;
-    session_search::schema::apply(conn)?;
-    catch_up(conn, root, parts, now_ms, UNBOUNDED)
 }
 
 mod refusal; pub use refusal::{ArchiveLocation, IndexRefusal, LiveDatabase, mount_refusal, name_live};

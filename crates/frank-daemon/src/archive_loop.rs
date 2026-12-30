@@ -38,6 +38,7 @@ use frank_runtime::runtime::open_judge;
 use frank_runtime::runtime::setup::Setup;
 use frank_settings::backup::BackupSettings;
 use frank_settings::decision::DecisionSettings;
+use frank_settings::gate::GateSettings;
 use frank_settings::judge::JudgeSettings;
 use frank_settings::metrics::MetricsSettings;
 use frank_settings::safe::{self, Floor};
@@ -563,6 +564,31 @@ fn pin_env(command: &mut Command, flag: &'static str, env: &'static str, pin: Op
     }
 }
 
+/// The search tables' move (`session_archive::hit_move`): the metrics index the pass resolved, and the archive
+/// file the pass wrote. Returns the log piece, or `None` when there was nothing to do.
+fn move_hits(
+    setup: &Setup,
+    index_path: Option<&Path>,
+    archive: &Path,
+    now_ms: i64,
+) -> anyhow::Result<Option<String>> {
+    let mut location = setup.index_location();
+    if let Some(index_path) = index_path {
+        // An absolute path resolves to itself, so `open` reaches the same file as the pass.
+        location.metrics_db = Some(index_path.to_path_buf());
+    }
+    location.busy_timeout_ms = location
+        .busy_timeout_ms
+        .max(frank_archive::index::WRITER_BUSY_TIMEOUT_MS);
+    let frank_archive::index::Store { conn: metrics, .. } = location.open()?;
+    let archive_settings = setup.loaded.settings.get::<SessionSearchSettings>();
+    let archive_db = session_archive::open_derived(archive, archive_settings.archive_busy_timeout_ms)?;
+    let floor_gb = setup.loaded.settings.get::<GateSettings>().disk_floor_gb;
+    let has_room = || !frank_loadbalance::disk::disk_floor(archive, floor_gb).is_short();
+    let roles = session_archive::archive_roles(&setup.loaded.settings);
+    session_archive::hit_move::run(&metrics, &archive_db, now_ms, &roles, &has_room)
+}
+
 /// One pass: the session archive over Frank's own root, then the metrics prune and reclaim when
 /// `metrics.enabled` is on. A pass that runs again on the same UTC day finds the cutoff already
 /// pruned and deletes nothing. `index_path` pins the index for both the archive's ingestion and the
@@ -617,6 +643,7 @@ fn pass(
     let line = match result {
         Err(error) => format!("failed: {error:#}"),
         Ok(out) => {
+            let archive_file = out.path.clone();
             let p = out.phases;
             let other = elapsed_ms.saturating_sub((p.walk + p.metrics_catchup + p.program_tables
                 + p.tsv_imports + p.lock_wait + p.index_open + p.archive_open + p.lane_rows + p.usage + p.docs
@@ -653,6 +680,13 @@ fn pass(
                     report.warnings.len()
                 ),
                 None => line,
+            };
+            // Outside the metrics switch: the search tables move whether or not metrics are on, and before the
+            // prune, which runs with its byte cap off while they remain.
+            let line = match move_hits(setup, index_path, &archive_file, now_ms) {
+                Ok(Some(piece)) => format!("{line}; {piece}"),
+                Ok(None) => line,
+                Err(error) => format!("{line}; hit move: failed: {error:#}"),
             };
             match prune_metrics(setup, now_ms, index_path, prune) {
                 Ok(Some(piece)) => format!("{line}; {piece}"),

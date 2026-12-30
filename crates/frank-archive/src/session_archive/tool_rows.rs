@@ -56,8 +56,9 @@ pub(super) fn write_tool_rows(
     let floor = tool_prune::stored_floor(tx)?;
     let mut added = 0;
     for row in rows {
-        // A row older than the last prune's cutoff is one the prune deleted: it is not written again.
-        if row.timestamp_ms < floor {
+        // A row older than the last prune's cutoff is one the prune deleted: it is not written again, except
+        // a call that changes a file, which the prune keeps (`keeps_path`).
+        if row.timestamp_ms < floor && !keeps_path(&row.tool) {
             continue;
         }
         let text = format!("{}\n{}", row.tool, row.command);
@@ -305,13 +306,32 @@ pub(super) fn keyed_by_session(
         .collect()
 }
 
+/// Whether a tool changes the file its `path` argument names. Such a call's command is that path, whole, and its
+/// row is exempt from the tool-row prune and from its floor, so an edited file stays findable. The arguments JSON
+/// sorts `path` after `edits` or `content`, so the cut at `ARG_CHARS` would lose it.
+fn keeps_path(tool: &str) -> bool {
+    [
+        frank_tool_api::names::EDIT,
+        frank_tool_api::names::WRITE,
+        frank_tool_api::names::AST_REWRITE,
+    ]
+    .into_iter()
+    .any(|name| name.as_str() == tool)
+}
+
 /// The `command` of a tool row: the call's `command` argument, else its arguments as compact JSON,
 /// the first `ARG_CHARS` characters. A `read` call is not cut: its `path` names every file it opened,
-/// and a path the row lost cannot be counted as read. Empty when the call is missing.
+/// and a path the row lost cannot be counted as read. An `edit`, `write` or `ast_rewrite` call's command is
+/// the `path` it changed, whole. Empty when the call is missing.
 fn tool_command(call: Option<&ToolCall>) -> String {
     let Some(call) = call else {
         return String::new();
     };
+    if keeps_path(&call.name) {
+        if let Some(path) = call.arguments.get("path").and_then(serde_json::Value::as_str) {
+            return path.to_owned();
+        }
+    }
     let command = match call
         .arguments
         .get("command")

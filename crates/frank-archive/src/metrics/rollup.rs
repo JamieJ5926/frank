@@ -362,7 +362,6 @@ pub struct PruneReport {
     /// Why quota snapshots older than the cutoff were kept: their copy to the history file failed. Empty when
     /// every copy was written.
     pub quota_copy_stop: String,
-    pub hits: u64,
     pub batches: u64,
     pub longest_hold_ms: u64,
     pub already_pruned: bool,
@@ -387,23 +386,18 @@ pub struct Reclaim {
 /// an earlier prune that already deleted the calls. A `prompt_block` goes when no call at or after
 /// the cutoff carries its fingerprint, including a fingerprint no call still names. Snapshots go by
 /// `observed_at_ms`. A `tool_call` with `started_ms` set goes by that time. These run before the
-/// `call` delete. Then `call` and `rollup` go by `ts_ms` and `bucket_ms`, and transcript search `hit`
-/// rows (with their `hit_fts` rows) go by `ts_ms`. A zero retention deletes nothing by age.
+/// `call` delete. Then `call` and `rollup` go by `ts_ms` and `bucket_ms`. A zero retention deletes nothing by age.
 ///
 /// Quota snapshots come from live polls and cannot be rebuilt, so each window of them, under retention and the
 /// byte cap alike, is copied to a file beside the index before its delete (`quota_history`). When a copy fails,
 /// the rows stay, `PruneReport::quota_copy_stop` says why, and every other table still prunes.
 ///
-/// Then, when `max_db_bytes` is set and the file is over it, `cap_to` brings the file down to it: the FTS
-/// index is merged and the free pages returned, then the oldest UTC days go, one day at a time, while the rows
-/// the cap may still delete hold enough data to free a page; when they do not, none of them is deleted.
-/// Ledger tables (`call` and the tables `delete_past` ages with it) keep the newest
-/// max(`retention_days`, 1) days; transcript search `hit` rows, which are derived and rebuildable, may go one
-/// UTC day at a time back to the newest UTC day only, so a file over the cap shrinks through its hits even
-/// when every row is inside the retention window. The index is never wiped, and a hit-only group never
-/// advances the stored cutoff, which names the ledger floor the retention prune reached; a ledger day the
-/// cap deleted advances it, so those deleted ledger rows cannot resurrect on re-ingest. A stop is named in
-/// `PruneReport::cap_stop`.
+/// Then, when `max_db_bytes` is set and the file is over it, `cap_to` brings the file down to it: the free pages
+/// are returned, then the oldest UTC days go, one day at a time, while the rows the cap may still delete hold
+/// enough data to free a page; when they do not, none of them is deleted.
+/// Ledger tables (`call` and the tables `delete_past` ages with it) keep the newest max(`retention_days`, 1)
+/// days. The index is never wiped. A ledger day the cap deleted advances the stored cutoff, so those deleted
+/// ledger rows cannot resurrect on re-ingest. A stop is named in `PruneReport::cap_stop`.
 ///
 /// Each table is planned in rowid windows of `batch_rows`, and a window that had a matching row when it was
 /// planned (`matching_windows`) is deleted in sub-windows, one write transaction each. The byte cap's FTS
@@ -414,11 +408,7 @@ pub struct Reclaim {
 /// stopped part way leaves the old cutoff and the next run repeats the deletes that remain. A cap ledger day
 /// stores its cutoff before its deletes. The stored cutoff only rises while pruning is on, except that one
 /// past the start of the current day is lowered to it.
-/// The byte cap deletes oldest-first, a UTC day at a time; ledger tables stop at the retention floor,
-/// hit rows continue alone to the newest UTC day.
-///
-/// Before any delete, `externalize_hit_fts` drops the text copy an older `hit_fts` kept, so the cap
-/// counts those pages as free.
+/// The byte cap deletes oldest-first, a UTC day at a time; ledger tables stop at the retention floor.
 ///
 /// A file still in default vacuum mode (`PRAGMA auto_vacuum = 0`) is converted by a full VACUUM
 /// before the byte cap when it is over `max_db_bytes`, for either caller, because without the
@@ -436,7 +426,6 @@ pub fn prune(
     max_db_bytes: u64,
 ) -> anyhow::Result<PruneReport> {
     let mut walk = Walk::default();
-    crate::session_search::schema::externalize_hit_fts(conn, batch_rows, &mut walk)?;
     if retention_days == 0 && max_db_bytes == 0 {
         conn.execute("DELETE FROM retention", [])?;
         return Ok(PruneReport {
@@ -608,18 +597,9 @@ pub(crate) fn timed_write<T>(
     Ok(value)
 }
 
-/// The oldest `ts_ms` of any call or hit row, or None when both tables are empty.
+/// The oldest `ts_ms` of any call row, or None when the table is empty.
 fn oldest_ts(conn: &Connection) -> anyhow::Result<Option<i64>> {
-    Ok(conn.query_row(
-        "SELECT MIN(ts_ms) FROM (SELECT MIN(ts_ms) AS ts_ms FROM call UNION ALL SELECT MIN(ts_ms) FROM hit)",
-        [],
-        |row| row.get(0),
-    )?)
-}
-
-/// The oldest `ts_ms` of any hit row, or None when the table is empty.
-fn oldest_hit_ts(conn: &Connection) -> anyhow::Result<Option<i64>> {
-    Ok(conn.query_row("SELECT MIN(ts_ms) FROM hit", [], |row| row.get(0))?)
+    Ok(conn.query_row("SELECT MIN(ts_ms) FROM call", [], |row| row.get(0))?)
 }
 
 /// Measures the database file as `PRAGMA page_count` times `PRAGMA page_size`.
@@ -641,8 +621,7 @@ fn live_bytes(conn: &Connection) -> anyhow::Result<u64> {
 /// The `PruneReport` count a table's deleted rows go to.
 type Count = fn(&mut PruneReport) -> &mut u64;
 
-/// The tables a ledger cutoff ages ahead of `hit`, in delete order, each with the condition its rows go by
-/// (`?1` is the cutoff).
+/// The tables a ledger cutoff ages, in delete order, each with the condition its rows go by (`?1` is the cutoff).
 const PAST: [(&str, &str, Count); 7] = [
     (quota_history::TABLE, "observed_at_ms < ?1", |report| {
         &mut report.quota_snapshots
@@ -676,14 +655,11 @@ const PAST: [(&str, &str, Count); 7] = [
     ("rollup", "bucket_ms < ?1", |report| &mut report.rollup_rows),
 ];
 
-const OLD_HIT: &str = "ts_ms < ?1";
-
 /// What one cutoff deletes: the rowid windows to visit, by their low end.
 struct Plan {
     cutoff_ms: i64,
-    /// One list per `PAST` table, in that order; empty when the plan deletes hit rows alone.
+    /// One list per `PAST` table, in that order.
     past: Vec<Vec<i64>>,
-    hits: Vec<i64>,
 }
 
 /// The rowid windows of `batch` rows in which `table` has a row that matches `condition`. They are found
@@ -716,15 +692,6 @@ fn matching_windows(
     Ok(windows)
 }
 
-/// Plans the delete of the `hit` rows older than `cutoff_ms`.
-fn plan_hits(conn: &Connection, cutoff_ms: i64, batch: i64) -> anyhow::Result<Plan> {
-    Ok(Plan {
-        cutoff_ms,
-        past: Vec::new(),
-        hits: matching_windows(conn, "hit", OLD_HIT, cutoff_ms, batch)?,
-    })
-}
-
 /// Plans the delete of the rows older than `cutoff_ms` from every table a prune covers. Each condition
 /// reads only its own row and the calls at or after the cutoff, which the deletes never touch, so all
 /// tables are planned up front.
@@ -733,10 +700,7 @@ fn plan_past(conn: &Connection, cutoff_ms: i64, batch: i64) -> anyhow::Result<Pl
         .iter()
         .map(|(table, condition, _)| matching_windows(conn, table, condition, cutoff_ms, batch))
         .collect::<anyhow::Result<_>>()?;
-    Ok(Plan {
-        past,
-        ..plan_hits(conn, cutoff_ms, batch)?
-    })
+    Ok(Plan { cutoff_ms, past })
 }
 
 /// Deletes what `plan` names, accumulating each count into `report`.
@@ -754,7 +718,6 @@ fn delete_past(
             delete_by_rowid(conn, table, condition, plan.cutoff_ms, windows, batch, walk)?
         };
     }
-    report.hits += delete_hits(conn, plan.cutoff_ms, &plan.hits, batch, walk)?;
     Ok(())
 }
 
@@ -770,8 +733,6 @@ pub(crate) struct Walk {
     pub(crate) last_hold: Duration,
     /// Batch size of the row deletes.
     pub(crate) rows: BatchSize,
-    /// Batch size of the `hit_fts` merge steps, in pages.
-    merge_pages: BatchSize,
     /// Batch size of the incremental vacuum steps, in pages.
     vacuum_pages: BatchSize,
 }
@@ -864,42 +825,6 @@ fn delete_quota_snapshots(
                 walk.quota_copy_stop = format!("{error:#}");
                 return Ok(deleted);
             }
-            let rows = u64::try_from(rows)?;
-            walk.rows.adapt_rows(walk.last_hold, batch, rows, hi - lo);
-            deleted += rows;
-            walk.batches += 1;
-            lo = hi;
-        }
-    }
-    Ok(deleted)
-}
-
-/// Deletes the transcript search `hit` rows older than the cutoff and their `hit_fts` rows, in rowid
-/// windows of `batch` rows that start at `windows`, walked in sub-windows of `walk.rows`. A sub-window's
-/// `hit_fts` and `hit` deletes share one transaction, so the trigram rows never name a `hit` row that is gone.
-fn delete_hits(
-    conn: &Connection,
-    cutoff_ms: i64,
-    windows: &[i64],
-    batch: i64,
-    walk: &mut Walk,
-) -> anyhow::Result<u64> {
-    let mut deleted = 0;
-    for &window in windows {
-        let end = window.saturating_add(batch);
-        let mut lo = window;
-        while lo < end {
-            let hi = lo.saturating_add(walk.rows.next(batch)).min(end);
-            let rows = timed_write(conn, walk, || {
-                conn.execute(
-                    "DELETE FROM hit_fts WHERE rowid IN (SELECT id FROM hit WHERE ts_ms < ?1 AND id > ?2 AND id <= ?3)",
-                    params![cutoff_ms, lo, hi],
-                )?;
-                Ok(conn.execute(
-                    "DELETE FROM hit WHERE id > ?2 AND id <= ?3 AND ts_ms < ?1",
-                    params![cutoff_ms, lo, hi],
-                )?)
-            })?;
             let rows = u64::try_from(rows)?;
             walk.rows.adapt_rows(walk.last_hold, batch, rows, hi - lo);
             deleted += rows;

@@ -156,7 +156,6 @@ impl PrunedTotals {
         self.pruned.prompt_blocks += other.prompt_blocks;
         self.pruned.pending_calls += other.pending_calls;
         self.pruned.quota_snapshots += other.quota_snapshots;
-        self.pruned.hits += other.hits;
         self.pruned.batches += other.batches;
         self.pruned.longest_hold_ms = self.pruned.longest_hold_ms.max(other.longest_hold_ms);
         self.pruned.capped = other.capped;
@@ -183,8 +182,7 @@ impl PrunedTotals {
             + total.events
             + total.prompt_blocks
             + total.pending_calls
-            + total.quota_snapshots
-            + total.hits;
+            + total.quota_snapshots;
         let over_cap = !total.cap_stop.is_empty();
         let copy_failed = !total.quota_copy_stop.is_empty();
         if deleted == 0
@@ -196,8 +194,8 @@ impl PrunedTotals {
             return None;
         }
         let mut line = format!(
-            "metrics: pruned {} calls, {} hits in {} batches, longest write lock {} ms, shrank {} pages",
-            total.calls, total.hits, total.batches, total.longest_hold_ms, self.pages_freed
+            "metrics: pruned {} calls in {} batches, longest write lock {} ms, shrank {} pages",
+            total.calls, total.batches, total.longest_hold_ms, self.pages_freed
         );
         if self.swept_files > 0 {
             line.push_str(&format!(
@@ -256,13 +254,19 @@ fn prune_once(
     location.busy_timeout_ms = location.busy_timeout_ms.max(30_000);
     let db_path = location.path()?;
     let frank_archive::index::Store { conn, .. } = location.open()?;
+    // While the search tables remain, the byte cap is off: it must not delete ledger days to pay for their bytes.
+    let max_db_bytes = if session_archive::hit_move::hit_present(&conn)? {
+        0
+    } else {
+        prune.max_db_bytes
+    };
     let swept = frank_archive::index::remove_quarantine_copies(&db_path)?;
     let pruned = frank_archive::metrics::rollup::prune(
         &conn,
         prune.retention_days,
         now_ms,
         metrics.prune_batch_rows,
-        prune.max_db_bytes,
+        max_db_bytes,
     )
     .map_err(|error| PruneError {
         error,

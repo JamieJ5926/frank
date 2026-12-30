@@ -284,12 +284,10 @@ fn render<T: Table>(
             if std::env::var_os("FRANK_METRICS_READ_COUNTER").is_some() {
                 metrics::reset_call_row_reads();
             }
-            let now_ms = Utc::now().timestamp_millis();
             let caught_up = frank_archive::index::catch_up(
                 &conn,
                 &root,
                 setup.index_parts(),
-                now_ms,
                 frank_archive::index::UNBOUNDED,
             )?;
             if std::env::var_os("FRANK_METRICS_READ_COUNTER").is_some() {
@@ -307,12 +305,40 @@ fn render<T: Table>(
     let mut text = String::new();
     if request.prune {
         let metrics = setup.loaded.settings.get::<MetricsSettings>();
+        let archive_file = archive_path(&setup)?;
+        // The search tables move into the session archive, so with no archive yet they wait for the pass.
+        if missing_archive(&archive_file).is_none() {
+            let archive = frank_archive::session_archive::open_derived(
+                &archive_file,
+                archive_busy_timeout_ms(&setup),
+            )?;
+            let floor_gb = setup.loaded.settings.get::<frank_settings::gate::GateSettings>().disk_floor_gb;
+            let has_room = || !frank_loadbalance::disk::disk_floor(&archive_file, floor_gb).is_short();
+            let roles = frank_archive::session_archive::archive_roles(&setup.loaded.settings);
+            let moved = frank_archive::session_archive::hit_move::run(
+                &conn,
+                &archive,
+                now.timestamp_millis(),
+                &roles,
+                &has_room,
+            )?;
+            if let Some(piece) = moved.filter(|_| !request.json) {
+                text.push_str(&piece);
+                text.push('\n');
+            }
+        }
+        // While the search tables remain, the byte cap is off: it must not delete ledger days to pay for their bytes.
+        let max_db_bytes = if frank_archive::session_archive::hit_move::hit_present(&conn)? {
+            0
+        } else {
+            metrics.max_db_bytes
+        };
         let pruned = metrics::prune(
             &conn,
             metrics.retention_days,
             now.timestamp_millis(),
             metrics.prune_batch_rows,
-            metrics.max_db_bytes,
+            max_db_bytes,
         )?;
         let reclaimed = metrics::reclaim(
             &conn,
@@ -528,7 +554,7 @@ fn prune_line(pruned: &PruneReport, reclaimed: &Reclaim) -> anyhow::Result<Strin
                 ""
             };
             format!(
-                "pruned: {} call rows, {} tool_call rows, {} rollup rows, {} event rows, {} prompt_block rows, {} pending_call rows, {} quota snapshots, {} search hit rows older than {} UTC (metrics.retentionDays = {}{cap_note}) in {} batches, longest write lock {} ms.",
+                "pruned: {} call rows, {} tool_call rows, {} rollup rows, {} event rows, {} prompt_block rows, {} pending_call rows, {} quota snapshots older than {} UTC (metrics.retentionDays = {}{cap_note}) in {} batches, longest write lock {} ms.",
                 pruned.calls,
                 pruned.tool_calls,
                 pruned.rollup_rows,
@@ -536,7 +562,6 @@ fn prune_line(pruned: &PruneReport, reclaimed: &Reclaim) -> anyhow::Result<Strin
                 pruned.prompt_blocks,
                 pruned.pending_calls,
                 pruned.quota_snapshots,
-                pruned.hits,
                 cutoff.format("%Y-%m-%d"),
                 pruned.retention_days,
                 pruned.batches,

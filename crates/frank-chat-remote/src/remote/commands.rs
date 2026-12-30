@@ -1137,9 +1137,6 @@ pub struct SessionSearchReply {
     /// The index still has session files to read, so the paths may miss some.
     #[serde(rename = "catchingUp", default)]
     pub catching_up: bool,
-    /// Session files the index could not index, so the paths miss them.
-    #[serde(default)]
-    pub unindexed: usize,
 }
 
 /// One message line of a session preview.

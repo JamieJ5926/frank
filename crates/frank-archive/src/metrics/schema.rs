@@ -40,7 +40,6 @@ CREATE TABLE IF NOT EXISTS call (
   "trigger" TEXT,
   PRIMARY KEY (session_id, entry_id)
 );
-CREATE INDEX IF NOT EXISTS call_session ON call (session_id);
 CREATE INDEX IF NOT EXISTS call_entry ON call (entry_id);
 CREATE INDEX IF NOT EXISTS call_request ON call (request_start_ms);
 CREATE INDEX IF NOT EXISTS call_provider_model ON call (provider, model_served);

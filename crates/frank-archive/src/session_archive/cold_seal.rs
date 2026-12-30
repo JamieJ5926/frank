@@ -433,7 +433,7 @@ fn candidates(
     // NOT INDEXED: the unique index would turn one scan of a large table into random reads.
     let mut scan = conn.prepare(
         "SELECT session_file, count(*), sum(octet_length(text)), max(timestamp_ms)
-         FROM session_messages NOT INDEXED GROUP BY session_file",
+         FROM session_messages NOT INDEXED WHERE seq <> -2 GROUP BY session_file",
     )?;
     let mut files = scan.query([])?;
     while let Some(row) = files.next()? {
@@ -483,7 +483,7 @@ fn candidates(
 fn newest_row(conn: &Connection, session_id: &str) -> rusqlite::Result<Option<i64>> {
     conn.prepare_cached(
         "SELECT max(m.timestamp_ms) FROM archived_file f
-         CROSS JOIN session_messages m ON m.session_file = f.path WHERE f.session_id = ?1",
+         CROSS JOIN session_messages m ON m.session_file = f.path WHERE f.session_id = ?1 AND m.seq <> -2",
     )?
     .query_row([session_id], |row| row.get(0))
 }
@@ -644,7 +644,7 @@ fn write_and_register(
 }
 
 const DAY_ROWS: &str =
-    "FROM temp.seal_file t CROSS JOIN session_messages m ON m.session_file = t.path";
+    "FROM temp.seal_file t CROSS JOIN session_messages m ON m.session_file = t.path AND m.seq <> -2";
 
 /// A dictionary trained on an even sample of the day's texts, empty when there are too few to train.
 fn train_dictionary(snapshot: &Connection) -> Result<Vec<u8>> {
@@ -820,7 +820,7 @@ fn finish_deletes(
     let names = conn
         .prepare(
             "SELECT DISTINCT c.segment FROM cold_session c WHERE EXISTS (SELECT 1 FROM session_messages m
-               WHERE m.session_file IN (c.session_file, c.session_file || '.zst') AND m.timestamp_ms <= c.sealed_ms)",
+               WHERE m.session_file IN (c.session_file, c.session_file || '.zst') AND m.seq <> -2 AND m.timestamp_ms <= c.sealed_ms)",
         )?
         .query_map([], |row| row.get(0))?
         .collect::<rusqlite::Result<Vec<String>>>()?;

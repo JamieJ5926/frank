@@ -417,7 +417,6 @@ fn measure(
                     &conn,
                     &inputs.root,
                     inputs.parts,
-                    Utc::now().timestamp_millis(),
                     inputs.backfill_bytes,
                 )?;
                 for warning in caught_up.warnings {

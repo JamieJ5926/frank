@@ -68,7 +68,6 @@ pub(crate) fn run(cmd: &SessionsCmd, trust_override: Option<bool>) -> ExitCode {
             transcripts: true,
             cursor,
             session_dir,
-            rebuild,
             json,
             ..
         } => frank_sessions::sessions::search_transcripts(
@@ -77,7 +76,6 @@ pub(crate) fn run(cmd: &SessionsCmd, trust_override: Option<bool>) -> ExitCode {
                 limit: *limit,
                 cursor: cursor.as_deref(),
                 session_dir: session_dir.as_deref(),
-                rebuild: *rebuild,
                 json: *json,
             },
             trust_override,

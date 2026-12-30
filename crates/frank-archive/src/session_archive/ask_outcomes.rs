@@ -116,7 +116,7 @@ fn run_backfill(
             "SELECT MAX(id) FROM session_messages \
              WHERE session_file = ?1 AND role = 'assistant' AND id > ?2 AND id < \
              COALESCE((SELECT MIN(id) FROM session_messages WHERE session_file = ?1 AND id > ?2 \
-             AND role NOT IN ('assistant', 'tool') AND role NOT LIKE 'custom:%' AND text NOT GLOB '<advisory*'), \
+             AND seq >= 0 AND role NOT IN ('assistant', 'tool') AND role NOT LIKE 'custom:%' AND text NOT GLOB '<advisory*'), \
              9223372036854775807)",
             params![file, prompt],
             |row| row.get(0),
@@ -323,7 +323,7 @@ fn turn(
             "SELECT id, text, strftime('%Y-%m-%d %H:%M', timestamp_ms/1000, 'unixepoch', ?3), \
              entry_id, decision_label, provenance, pre_reply_checked FROM session_messages \
              WHERE session_file = ?1 AND id < ?2 AND role NOT IN ('assistant', 'tool') AND role NOT LIKE 'custom:%' \
-             AND text NOT GLOB '<advisory*' \
+             AND text NOT GLOB '<advisory*' AND seq >= 0 \
              ORDER BY id DESC LIMIT 1",
             params![session_file, reply_id, offset],
             |row| {

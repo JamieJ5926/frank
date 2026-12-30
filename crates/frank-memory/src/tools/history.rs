@@ -12,7 +12,7 @@
 //! It stops at a deadline or on cancel, saying what it left out. Only the root run is offered it: a
 //! lane stays in its own directory.
 //! `all_roles` instead searches every transcript text of the session directory (user, assistant, tool
-//! result and `!` output text) through the session index, newest match first, a page at a time.
+//! result and `!` output text) through the archive (`sessions.sqlite`) and the session files it has not read yet, newest match first, a page at a time.
 //! Source: earlier Frank `crates/frank_chat/src/history_tool.rs` (the tool shape, the limit clamp,
 //! the row shape and the `no matches` reply) and `crates/frank_session/src/history_index.rs` (the
 //! newest-first ranking).
@@ -29,7 +29,6 @@ use frank_types::{JsonObject, Message, Tool};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use frank_archive::index::{self, Parts};
 use frank_archive::session_archive;
 use frank_archive::session_search::{
     self, Cursor, Request, archived_matches, checkpoints_under, iso_millis, modified_ms, snippet,
@@ -80,7 +79,7 @@ fn build<C, H>(env: &ToolEnv<'_, C, H>) -> anyhow::Result<Option<ToolDefinition>
     let sessions_root = session
         .as_ref()
         .filter(|_| env.depth == 0)
-        .map(|session| session.sessions_root.clone());
+        .map(|session| session.search.root.clone());
     Ok(Some(ToolDefinition {
         tool: Box::new(HistoryTool::new(
             scope,
@@ -94,68 +93,25 @@ fn build<C, H>(env: &ToolEnv<'_, C, H>) -> anyhow::Result<Option<ToolDefinition>
 
 pub const PROMPT_SNIPPET: &str = "Search the user messages of earlier sessions in this directory; `full` returns whole messages. Use proactively before answering anything about past sessions, prior asks, or what was already tried - when in doubt, search first. Never grep session files for this.";
 
-/// Where the `all_roles` search reads: the session directory, the index and its views, and the row count
-/// a call without `limit` returns.
+/// Where the `all_roles` search reads: the session directory, the transcript search over the archive, and
+/// the row count a call without `limit` returns.
 #[derive(Debug, Clone)]
 pub struct SessionScope {
     /// The session directory this session saves to, which is the workspace the search stays in.
     pub session_dir: PathBuf,
-    /// The root the session directory sits under. The index catches up over all of it, so a fork
-    /// whose parent lives in another project directory is still counted once.
-    pub sessions_root: PathBuf,
-    /// The session index, resolved per call so the wiring never fails on a bad path.
-    pub index: index::Location,
-    /// The views the catch-up keeps: `metrics.enabled`, and `sessionSearch.liveSecs`.
-    pub parts: Parts,
-    /// `sessionSearch.backfillBytesPerPass`: the session bytes one catch-up step of the index writer reads.
-    pub backfill_bytes: u64,
-    /// `sessionSearch.retrySecs`: the wait before a failed catch-up step is retried.
-    pub retry_secs: u64,
+    /// The transcript search: the archive, the sessions root whose unread text it reads (a fork whose parent
+    /// lives in another project directory is still counted once), and the read budget.
+    pub search: session_search::Scope,
     /// `sessionSearch.maxResults`.
     pub default_limit: usize,
 }
-
-impl SessionScope {
-    /// The index this scope searches, opened, with the live files it may still be appending to. The
-    /// index open and the live-file walk stat the session tree, so callers run this on a blocking thread.
-    pub fn read(&self) -> Result<IndexRead> {
-        let store = self.index.open()?;
-        let now_ms = i64::try_from(frank_types::now_ms()).unwrap_or(i64::MAX);
-        let status = index::request_catch_up(
-            &store.conn,
-            &self.sessions_root,
-            self.parts,
-            self.backfill_bytes,
-            self.retry_secs,
-        );
-        let live = index::live_files(&self.sessions_root, self.parts, now_ms)?;
-        Ok(IndexRead {
-            store,
-            live,
-            behind: status.behind,
-            unindexed: status.unindexed,
-        })
-    }
-}
-
-/// What a search reads: the index, the files it may still be appending to, whether the index is
-/// still behind (session files left for a later catch-up step), and how many session files it could not index.
-pub struct IndexRead {
-    pub store: index::Store,
-    pub live: Vec<PathBuf>,
-    pub behind: bool,
-    pub unindexed: usize,
-}
-
-/// Appended to an `all_roles` result while the index is behind.
-const BEHIND_NOTE: &str = "\nResults may be incomplete while session files are still being indexed; ask again to get the full set.";
 
 pub struct HistoryTool {
     /// Built once: the description carries the default row count.
     definition: Tool,
     /// The user-message search. `None` when the run has no history scope, and then only `all_roles` answers.
     scope: Option<HistoryScope>,
-    /// The session index the `all_roles` search reads. `None` when `sessionSearch` is off.
+    /// The transcript search the `all_roles` search reads. `None` when `sessionSearch` is off.
     session: Option<Arc<SessionScope>>,
     /// `None` when this run may not search other directories.
     sessions_root: Option<PathBuf>,
@@ -491,7 +447,7 @@ fn search(
     }))
 }
 
-/// The `all_roles` search: every transcript text of the session directory through the session index,
+/// The `all_roles` search: every transcript text of the session directory through the archive,
 /// newest match first, a page at a time. The reply names the `next:` token of a page that leaves more rows.
 fn search_all_roles(
     session: &SessionScope,
@@ -510,33 +466,25 @@ fn search_all_roles(
         .map(Cursor::parse)
         .transpose()?;
 
-    let read = session.read()?;
-    let page = session_search::search(
-        &read.store.conn,
-        &Request {
-            text: query,
-            dir: Some(&session.session_dir),
-            limit,
-            after,
-        },
-        &read.live,
-    )?;
+    let found = session.search.search(&Request {
+        text: query,
+        dir: Some(&session.session_dir),
+        limit,
+        after,
+    })?;
+    let page = found.page;
 
     let mut text = page.text();
-    if read.behind {
-        text.push_str(BEHIND_NOTE);
-    }
-    if read.unindexed > 0 {
+    if found.left_out > 0 {
         text.push_str(&format!(
-            "\n{} session file(s) could not be indexed and are missing from these results.",
-            read.unindexed
+            "\n{} session file(s) are past the read budget (sessionSearch.backfillBytesPerPass) and are not searched; the archive pass adds them.",
+            found.left_out
         ));
     }
     let mut result = text_result(text);
     result.details = Some(json!({
         "next": page.next.map(|cursor| cursor.token()),
-        "catchingUp": read.behind,
-        "unindexed": read.unindexed,
+        "catchingUp": found.left_out > 0,
     }));
     Ok(result)
 }
@@ -1087,7 +1035,7 @@ fn definition(default_limit: usize, all_roles_limit: Option<usize>, offers_all_d
     }
     if let Some(all_roles_limit) = all_roles_limit {
         description.push_str(&format!(
-            " With `all_roles`, the search covers every transcript text of this session directory (user, assistant, tool-result and `!` output text; thinking blocks are left out) through the session index, newest match first. It returns up to `limit` rows (default {all_roles_limit}, at most {SEARCH_MAX_LIMIT}), names the `next:` token of a page that leaves more rows, and takes that token as `cursor` for the next page. `full`, `entry`, `session`, `offset`, `all_dirs` and `deadline_secs` do not apply to it."
+            " With `all_roles`, the search covers every transcript text of this session directory (user, assistant, tool-result and `!` output text; thinking blocks are left out) over the whole transcript history in sessions.sqlite and the session files not yet archived, matching whole words with each word a prefix, newest match first. It returns up to `limit` rows (default {all_roles_limit}, at most {SEARCH_MAX_LIMIT}), names the `next:` token of a page that leaves more rows, and takes that token as `cursor` for the next page. `full`, `entry`, `session`, `offset`, `all_dirs` and `deadline_secs` do not apply to it."
         ));
         parameters["properties"]["all_roles"] = json!({
             "type": "boolean",

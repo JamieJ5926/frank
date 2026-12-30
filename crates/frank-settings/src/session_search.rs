@@ -7,7 +7,6 @@ use super::*;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SessionSearchSettings {
     pub enabled: bool,
-    pub db_path: Option<String>,
     pub archive_path: Option<String>,
     pub cold_dir: Option<String>,
     #[serde(default = "cold_seal_batch_rows_default")]
@@ -16,7 +15,6 @@ pub struct SessionSearchSettings {
     pub archive_busy_timeout_ms: u64,
     /// Read-only opens' lock wait. SQLite takes it as i32 milliseconds, so the read clamps it.
     pub archive_read_busy_timeout_ms: u32,
-    pub live_secs: u64,
     pub max_results: usize,
     #[serde(default)]
     pub roots: BTreeMap<String, String>,
@@ -26,7 +24,6 @@ pub struct SessionSearchSettings {
     pub tool_row_retention_days: u64,
     /// Hours between bounded full-text index merges after the archive pass's tool-row prune. `0` turns merging off.
     pub fts_merge_hours: u64,
-    pub retry_secs: u64,
     pub backfill_bytes_per_pass: u64,
     #[serde(default)]
     pub doc_roots: Vec<String>,
@@ -60,27 +57,7 @@ pub const ROWS: &[SettingMeta] = &[
         category: Category::Sessions,
         ty: SettingTy::Bool,
         default: "true",
-        doc: "Whether the search tables of the session index database are built and read. `false` makes `frank sessions search --transcripts` print that the index is disabled and leaves the session files and the search tables untouched. The `all_roles` search of `history_search` is then left out of the run.",
-        project_settable: true,
-        apply: Apply::NewProcess,
-        scope: Scope::Machine,
-    },
-    SettingMeta {
-        id: "sessionSearch.dbPath",
-        category: Category::Sessions,
-        ty: SettingTy::Path,
-        default: "unset",
-        doc: "Ignored. The search index is part of the session index database, which `metrics.dbPath` names; there is no separate search file. A run that finds this key set warns and, when the old file at this path (default `<agent_dir>/session-search.sqlite`) is a search-only index, deletes it: its rows are rebuilt in the shared database from the session files. Remove the key.",
-        project_settable: false,
-        apply: Apply::NewProcess,
-        scope: Scope::Machine,
-    },
-    SettingMeta {
-        id: "sessionSearch.liveSecs",
-        category: Category::Sessions,
-        ty: SettingTy::Int,
-        default: "60",
-        doc: "Seconds a session file's modification time stays recent enough to keep it out of the index. A running Frank may still append to such a file, so the search reads it directly on each query instead of trusting indexed rows.",
+        doc: "Whether the transcript search index in `sessions.sqlite` is built and read. `false` makes `frank sessions search --transcripts` print that the index is disabled and leaves the session files and the index untouched. The `all_roles` search of `history_search` is then left out of the run.",
         project_settable: true,
         apply: Apply::NewProcess,
         scope: Scope::Machine,
@@ -206,16 +183,6 @@ pub const ROWS: &[SettingMeta] = &[
         scope: Scope::Machine,
     },
     SettingMeta {
-        id: "sessionSearch.retrySecs",
-        category: Category::Sessions,
-        ty: SettingTy::Int,
-        default: "60",
-        doc: "Seconds a failed session-index catch-up step waits before a search starts another. The archive pass's completed run clears a failure at once, so the search retry is the backoff when the archive is on. `0` retries on the next search with no wait.",
-        project_settable: false,
-        apply: Apply::NewProcess,
-        scope: Scope::Machine,
-    },
-    SettingMeta {
         id: "sessionSearch.backfillBytesPerPass",
         category: Category::Sessions,
         ty: SettingTy::Int,
@@ -272,13 +239,10 @@ impl Group for SessionSearchSettings {
     const KEY: &'static str = "sessionSearch";
     const ROWS: &'static [SettingMeta] = ROWS;
     const DEFAULTS: &'static str = r#"# The cross-session search index is derived and rebuildable; the session files stay the source of truth.
-# `liveSecs` keeps a session file touched within that many seconds out of the index: a running Frank
-# may still append to it, so the search reads it directly instead. `maxResults` is the row count the
-# history_search tool returns with `all_roles` when a call names none.
+# `maxResults` is the row count the history_search tool returns with `all_roles` when a call names none.
 enabled = true
 archiveBusyTimeoutMs = 35000
 archiveReadBusyTimeoutMs = 3000
-liveSecs = 60
 maxResults = 20
 roots = {}
 archiveRoles = ["user", "assistant", "summary"]
@@ -287,7 +251,6 @@ toolRowRetentionDays = 7
 coldSealBatchRows = 500
 coldSealAfterDays = 14
 ftsMergeHours = 24
-retrySecs = 60
 backfillBytesPerPass = 67108864
 docRoots = []
 # `recall` puts the past user messages a new message matches in front of the turn: `recallHits`
@@ -302,20 +265,17 @@ pub fn value(settings: &Settings, id: &str) -> Option<String> {
     let search = settings.get::<SessionSearchSettings>();
     Some(match id {
         "sessionSearch.enabled" => search.enabled.to_string(),
-        "sessionSearch.dbPath" => text_or_unset(&search.db_path),
         "sessionSearch.archivePath" => text_or_unset(&search.archive_path),
         "sessionSearch.coldDir" => text_or_unset(&search.cold_dir),
         "sessionSearch.coldSealBatchRows" => search.cold_seal_batch_rows.to_string(),
         "sessionSearch.coldSealAfterDays" => search.cold_seal_after_days.to_string(),
         "sessionSearch.archiveBusyTimeoutMs" => search.archive_busy_timeout_ms.to_string(),
         "sessionSearch.archiveReadBusyTimeoutMs" => search.archive_read_busy_timeout_ms.to_string(),
-        "sessionSearch.liveSecs" => search.live_secs.to_string(),
         "sessionSearch.maxResults" => search.max_results.to_string(),
         "sessionSearch.archiveRoles" => search.archive_roles.join(","),
         "sessionSearch.archiveSecs" => search.archive_secs.to_string(),
         "sessionSearch.toolRowRetentionDays" => search.tool_row_retention_days.to_string(),
         "sessionSearch.ftsMergeHours" => search.fts_merge_hours.to_string(),
-        "sessionSearch.retrySecs" => search.retry_secs.to_string(),
         "sessionSearch.backfillBytesPerPass" => search.backfill_bytes_per_pass.to_string(),
         "sessionSearch.docRoots" => search.doc_roots.join(","),
         "sessionSearch.recall" => search.recall.to_string(),

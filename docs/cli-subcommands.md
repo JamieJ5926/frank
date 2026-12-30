@@ -168,7 +168,7 @@ Owner: `frank-memory` (`kb::add`, `kb::search`), `frank-sessions` (`sessions::se
 
 `frank sessions search TEXT --tag TAG` searches only the root chats and lanes that carry that tag, and no documents. Repeat `--tag` to require more tags. When no session carries them, one line says so and the exit status is 0. See [sessions.md](sessions.md#searching-by-tag).
 
-`frank sessions search TEXT --transcripts` searches the session transcript files through the session index (the database `metrics.dbPath` names) instead of the archive, for a case-insensitive substring. It first indexes the session files that changed, which writes that index and never the session archive. It takes `--cursor TOKEN` (continue after the `next:` token of an earlier page), `--session-dir DIR` (the sessions root to search; by default the root `frank usage` reads) and `--rebuild` (drop the index and rebuild it from every session file). `--cursor`, `--session-dir` and `--rebuild` need `--transcripts`. `--tag`, `--source` and `--cold` are refused with `--transcripts`: the command refuses with a message that names them.
+`frank sessions search TEXT --transcripts` searches the transcript text kept in `sessions.sqlite` (`sessionSearch.archivePath`) for whole words and word prefixes, ignoring case. It first indexes the session files that changed. It takes `--cursor TOKEN` (continue after the `next:` token of an earlier page) and `--session-dir DIR` (the sessions root to search; by default the root `frank usage` reads). `--cursor` and `--session-dir` need `--transcripts`. `--rebuild` is gone. `--tag`, `--source` and `--cold` are refused with `--transcripts`: the command refuses with a message that names them.
 
 ## frank sessions tags: list the archive's tags
 

@@ -829,13 +829,6 @@ pub fn finish_search(
             if state.pick_query() == Some(reply.query.as_str()) {
                 if reply.catching_up {
                     state.session_pick.notice = Some(state.texts().session_catching_up.clone());
-                } else if reply.unindexed > 0 {
-                    state.session_pick.notice = Some(
-                        state
-                            .texts()
-                            .session_unindexed
-                            .replace("{count}", &reply.unindexed.to_string()),
-                    );
                 }
                 state.session_pick.body = Some(BodyMatch {
                     query: reply.query,

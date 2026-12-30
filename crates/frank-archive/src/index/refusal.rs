@@ -1,4 +1,5 @@
 use super::*;
+use frank_settings::session_search::SessionSearchSettings;
 use std::collections::HashSet;
 use std::ffi::OsString;
 

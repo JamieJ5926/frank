@@ -75,6 +75,7 @@ mod dropped; use dropped::drop_rows_not_in;
 mod archive_roles; use archive_roles::default_roles;
 mod doc_tables; mod doc_tags; mod lane_tags;
 pub mod tag_query;
+pub mod hit_move;
 mod landed_ancestry; use landed_ancestry::{mark_foreign_landed_by_ancestry, mark_master_landed_by_ancestry};
 mod head_identity; use head_identity::{same_commit, sha_key}; mod queue_trigger; pub use queue_trigger::{queue_ready_head, review_pass_head, verdict_pass_head};
 
@@ -3173,6 +3174,9 @@ const RESET_UNOUTCOMED: &str = "
 UPDATE archived_file SET mtime_ms = -1, parsed_bytes = 0, head_hash = '', tail_hash = ''
 WHERE path = ?1";
 
+/// Whether a row on the same transcript (with or without `.zst`) already holds `OUTCOME_RULE`.
+const SETTLED_SIBLING: &str = "SELECT EXISTS (SELECT 1 FROM lane_runs WHERE outcome_rule = ?1 AND transcript IN (?2, ?3))";
+
 /// Brings each lane transcript whose outcome predates `OUTCOME_RULE` up to date, in path order, within
 /// `backfill_bytes` of archived size per pass. A plain file has its checkpoint reset for the walk. A file
 /// only compressed is read here and only the rows' outcome inputs are written: archiving the `.zst` would
@@ -3198,6 +3202,14 @@ fn reset_unoutcomed(conn: &Connection, inputs: &Inputs, report: &mut Report) -> 
             continue;
         };
         let size = u64::try_from(size)?;
+        // A stale row that shares its transcript with a settled row gets no reset: the reset never settles it,
+        // so each pass only re-parsed the same file.
+        let plain = path.strip_suffix(COMPRESSED_SUFFIX).unwrap_or(path.as_str()).to_owned();
+        let compressed = format!("{plain}{COMPRESSED_SUFFIX}");
+        let settled: bool = conn.query_row(SETTLED_SIBLING, params![OUTCOME_RULE, plain, compressed], |row| row.get(0))?;
+        if settled {
+            continue;
+        }
         if used > 0 && used + size > inputs.backfill_bytes {
             break;
         }
@@ -3789,25 +3801,19 @@ pub fn run(env: &RunEnv<'_>, flags: &Flags, now_ms: i64) -> anyhow::Result<RunOu
             notes: opened,
         }) => {
             notes.extend(opened);
-            match path_alias::rekey_hit(&conn, env.agent_dir) {
-                Ok(rekey) => notes.push(path_alias::note("index", &rekey)),
-                Err(error) => {
-                    index_warnings.push(format!("hit path re-key: {error:#}"));
-                }
-            }
             // The picker's parts (search rows too; quiet sessions searchable next pass).
             let mut parts = index::Parts::of(env.settings);
             if let Some(metrics) = env.metrics_enabled {
                 parts.metrics = metrics;
             }
             let catch_up_started = Instant::now();
-            let caught_up = index::catch_up(&conn, &root, parts, now_ms,
+            let caught_up = index::catch_up(&conn, &root, parts,
                                             settings.backfill_bytes_per_pass);
             phases.metrics_catchup = catch_up_started.elapsed().as_millis() as u64;
             match caught_up {
                 Ok(caught_up) => {
                     // The pass is a step of the index the requests read.
-                    index::record_catch_up(&conn, &caught_up);
+                    index::record_catch_up(&conn);
                     index_warnings = caught_up.warnings;
                     index_parsed = caught_up.parsed;
                 }

@@ -1308,6 +1308,9 @@ const REMOVED_KEYS: &[(&str, &str, &str)] = &[
     ("review.fanoutCount", "use task.panels.reviewer (one lane per entry)", "2"),
     ("build.remote.pauseFile", "a machine is paused with `frank balance pause <machine> --builds`", "\"\""),
     ("land.gateCommand", "frank land never ran it; the green record from `frank-factory gate` replaced it", "[]"),
+    ("sessionSearch.liveSecs", "transcripts are indexed in sessions.sqlite by the archive pass; there is no live-file window", "60"),
+    ("sessionSearch.retrySecs", "a failed catch-up is retried by the next archive pass; there is no retry window", "60"),
+    ("sessionSearch.dbPath", "the search index is in sessions.sqlite; there is no separate search file", "\"\""),
     ("lanes.reclaimNamedMinutes", "a report or brief no longer keeps an ended lane's folder", "1440"),
 ];
 

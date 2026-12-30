@@ -1154,7 +1154,7 @@ pub struct UsageQuery {
     /// Check the index with PRAGMA quick_check and refuse when it passes; otherwise move the damaged file aside and rebuild it from every session file under the whole sessions root. Refuses with --session-dir.
     #[arg(long)]
     pub rebuild: bool,
-    /// Delete derived index rows older than `metrics.retentionDays` (call, tool_call, rollup, event, prompt_block, pending_call and account quota snapshot rows, and transcript search hit rows older than the cutoff by `ts_ms`), then vacuum when free pages meet `metrics.vacuumFreePercent`, before the query runs. `0` deletes nothing.
+    /// Delete derived index rows older than `metrics.retentionDays` (call, tool_call, rollup, event, prompt_block, pending_call and account quota snapshot rows), then vacuum when free pages meet `metrics.vacuumFreePercent`, before the query runs. `0` deletes nothing.
     #[arg(long)]
     pub prune: bool,
     /// Copy cli-proxy usage_events into the metrics index and print one line per row.
@@ -1441,7 +1441,7 @@ pub enum SessionsCmd {
         /// Also search the registered cold files, after the hot rows.
         #[arg(long)]
         cold: bool,
-        /// Search the session transcript files through their index instead of the archive, for a case-insensitive substring. Not with --tag, --source or --cold.
+        /// Search the session transcripts: the archive, and the session files it has not read yet. Each word matches a whole word, a term a word prefix, and a quoted run a phrase. Not with --tag, --source or --cold.
         #[arg(long)]
         transcripts: bool,
         /// Continue after the `next:` token an earlier page printed; with --transcripts only.
@@ -1450,9 +1450,6 @@ pub enum SessionsCmd {
         /// Sessions root to search; with --transcripts only. Defaults to the root `frank usage` reads.
         #[arg(long, value_name = "DIR", requires = "transcripts")]
         session_dir: Option<std::path::PathBuf>,
-        /// Drop the transcript index and rebuild it from every session file; with --transcripts only.
-        #[arg(long, requires = "transcripts")]
-        rebuild: bool,
         /// Print one JSON object instead of text.
         #[arg(long)]
         json: bool,

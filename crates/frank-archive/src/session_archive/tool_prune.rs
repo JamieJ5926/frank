@@ -68,7 +68,8 @@ fn create_mark_table(conn: &Connection) -> rusqlite::Result<usize> {
 
 /// Deletes the `role = 'tool'` rows whose `timestamp_ms` is older than `cutoff`, the cutoff
 /// `cutoff_ms` gives for `retention_days`, and whose transcript is `readable` for the recorded
-/// `session_file`, plain or compressed. The prune keeps every other row, since it may be the only copy of that result.
+/// `session_file`, plain or compressed. The prune keeps every other row, since it may be the only copy of
+/// that result, and the calls that change a file (`edit`, `write`, `ast_rewrite`), whose path must stay findable.
 ///
 /// The rows are walked on `(timestamp_ms, id)` from a cursor, `BATCH_ROWS` at a time, and the cursor
 /// only moves forward. Each file is checked once per pass, outside any write transaction. A completed
@@ -102,6 +103,7 @@ pub(super) fn prune(conn: &Connection, retention_days: u64, cutoff: i64) -> anyh
             let mut statement = conn.prepare(
                 "SELECT timestamp_ms, id, session_file FROM session_messages \
                  WHERE role = 'tool' AND timestamp_ms < ?1 AND (timestamp_ms, id) > (?2, ?3) \
+                 AND tool NOT IN ('edit', 'write', 'ast_rewrite') \
                  ORDER BY timestamp_ms, id LIMIT ?4",
             )?;
             let found = statement.query_map(params![cutoff, after.0, after.1, BATCH_ROWS], |row| {

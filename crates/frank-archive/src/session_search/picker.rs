@@ -1,6 +1,6 @@
 //! The session picker's queries: which sessions a search keeps, the last entries of one session for
 //! its preview, and the entry a search lands on. Session metadata is matched in memory. Transcript
-//! text comes from the index, except for the live files, which are read directly.
+//! text comes from the archive's messages, or from the session file when no archive is open.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use rusqlite::{Connection, params_from_iter, types::Value};
 
-use super::{MIN_INDEXED_CHARS, path_text, rows, snippet, trigram_query};
+use super::{MIN_INDEXED_CHARS, match_term, path_text, rows, snippet};
 use frank_session::session::{SessionListing, SessionManager};
 
 /// Marks a cut text. It counts toward the character limit.
@@ -58,22 +58,21 @@ pub struct PreviewLine {
     pub text: String,
 }
 
-/// The paths of the sessions in `listings` that match `query`, under `dir` when it is set. A term
+/// The paths of the root chats in `listings` that match `query`, under `dir` when it is set. A term
 /// matches a session when it is a case-insensitive substring of the session's name, id, project or
-/// first message, or of the text of one of its entries whose role is in `roles`. Different terms may
-/// match in different entries. A term shorter than `MIN_INDEXED_CHARS` matches the metadata only.
-/// Without `conn` only the metadata is matched. Paths in `live` are read directly, not from the index.
+/// first message, or when one of its archived messages whose role is in `roles` holds it as whole words
+/// (`match_term`). Different terms may match in different entries. A term shorter than
+/// `MIN_INDEXED_CHARS` matches the metadata only. Without `conn` only the metadata is matched.
 pub fn matching_paths(
     conn: Option<&Connection>,
     query: &Query,
     listings: &[SessionListing],
     dir: Option<&Path>,
     roles: &[String],
-    live: &[PathBuf],
 ) -> Result<BTreeSet<PathBuf>> {
     let mut found = BTreeSet::new();
-    // The index's session paths for each term, read once for all the listings.
-    let mut indexed: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    // The archived paths that hold each term, read once for all the listings.
+    let mut archived: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
     for listing in listings {
         let path = PathBuf::from(&listing.path);
         if dir.is_some_and(|dir| !path.starts_with(dir)) {
@@ -97,19 +96,13 @@ pub fn matching_paths(
                 all = false;
                 break;
             }
-            let hit = if is_live(live, &path) {
-                // A live file that cannot be read matches nothing, as `live_hits` skips it.
-                direct_lines(&path, roles).is_ok_and(|lines| contains_term(&lines, term))
-            } else {
-                if !indexed.contains_key(term.as_str()) {
-                    indexed.insert(
-                        term.as_str(),
-                        indexed_session_paths(conn, term, roles, dir)?,
-                    );
-                }
-                indexed[term.as_str()].contains(&path_text(&path))
-            };
-            if !hit {
+            if !archived.contains_key(term.as_str()) {
+                archived.insert(
+                    term.as_str(),
+                    archived_session_paths(conn, term, roles, dir)?,
+                );
+            }
+            if !archived[term.as_str()].contains(&path_text(&path)) {
                 all = false;
                 break;
             }
@@ -132,12 +125,6 @@ fn metadata_matches(listing: &SessionListing, term: &str) -> bool {
     .any(|field| field.to_lowercase().contains(term))
 }
 
-fn contains_term(lines: &[PreviewLine], term: &str) -> bool {
-    lines
-        .iter()
-        .any(|line| line.text.to_lowercase().contains(term))
-}
-
 /// The last `count` entries of the session at `path` whose role is in `roles`, oldest first, each
 /// text cut to `chars` characters.
 pub fn tail(
@@ -146,9 +133,8 @@ pub fn tail(
     roles: &[String],
     count: usize,
     chars: usize,
-    live: &[PathBuf],
 ) -> Result<Vec<PreviewLine>> {
-    let lines = entries(conn, path, roles, live, count)?;
+    let lines = entries(conn, path, roles, count)?;
     Ok(lines
         .into_iter()
         .map(|line| PreviewLine {
@@ -167,9 +153,8 @@ pub fn hit_line(
     query: &Query,
     roles: &[String],
     chars: usize,
-    live: &[PathBuf],
 ) -> Result<Option<PreviewLine>> {
-    let lines = entries(conn, path, roles, live, usize::MAX)?;
+    let lines = entries(conn, path, roles, usize::MAX)?;
     for term in query
         .terms
         .iter()
@@ -187,27 +172,22 @@ pub fn hit_line(
     Ok(None)
 }
 
-/// The newest `last` entries of the session at `path` in `roles`, in file order. An indexed session
-/// reads its rows; a live one, or any session without `conn`, is read directly.
+/// The newest `last` entries of the session at `path` in `roles`, in time order. Read from the archive
+/// when `conn` is given, else from the session file.
 fn entries(
     conn: Option<&Connection>,
     path: &Path,
     roles: &[String],
-    live: &[PathBuf],
     last: usize,
 ) -> Result<Vec<PreviewLine>> {
     match conn {
-        Some(conn) if !is_live(live, path) => indexed_entries(conn, path, roles, last),
-        _ => {
+        Some(conn) => archived_entries(conn, path, roles, last),
+        None => {
             let lines = direct_lines(path, roles)?;
             let start = lines.len().saturating_sub(last);
             Ok(lines.into_iter().skip(start).collect())
         }
     }
-}
-
-fn is_live(live: &[PathBuf], path: &Path) -> bool {
-    live.iter().any(|candidate| candidate.as_path() == path)
 }
 
 /// Every entry of the session file at `path` whose role is in `roles`, in file order, read directly.
@@ -223,8 +203,8 @@ fn direct_lines(path: &Path, roles: &[String]) -> Result<Vec<PreviewLine>> {
         .collect())
 }
 
-/// The newest `last` indexed entries of `path` whose role is in `roles`, in file order.
-fn indexed_entries(
+/// The newest `last` archived messages of the session at `path` whose role is in `roles`, in time order.
+fn archived_entries(
     conn: &Connection,
     path: &Path,
     roles: &[String],
@@ -237,9 +217,9 @@ fn indexed_entries(
     values.insert(0, Value::Text(path_text(path)));
     values.push(Value::Integer(i64::try_from(last).unwrap_or(i64::MAX)));
     let sql = format!(
-        "SELECT role, text FROM (SELECT id, role, text FROM hit \
-         WHERE session_path = ? AND role IN ({placeholders}) ORDER BY id DESC LIMIT ?) \
-         ORDER BY id"
+        "SELECT role, text FROM (SELECT timestamp_ms, id, role, text FROM session_messages \
+         WHERE session_file = ? AND role IN ({placeholders}) ORDER BY timestamp_ms DESC, id DESC LIMIT ?) \
+         ORDER BY timestamp_ms, id"
     );
     let mut statement = conn.prepare(&sql)?;
     let lines = statement
@@ -253,11 +233,10 @@ fn indexed_entries(
     Ok(lines)
 }
 
-/// The session paths with an indexed entry whose role is in `roles` and that holds `term`, from one
-/// query for every listing. The trigram query narrows the rows; `instr` keeps the ones that hold the
-/// term as one run. Under one directory the rows are that directory's own files, which the picker's
-/// listing reads (`session_dir = dir`), so the `hit_dir` index serves the scope.
-fn indexed_session_paths(
+/// The archived paths of the root chats under `dir` (every folder when it is `None`) with a message whose
+/// role is in `roles` and which holds `term` as whole words, one query: the driver is the root chats, each
+/// tested with `EXISTS` against its messages' FTS rows.
+fn archived_session_paths(
     conn: &Connection,
     term: &str,
     roles: &[String],
@@ -266,36 +245,22 @@ fn indexed_session_paths(
     if roles.is_empty() {
         return Ok(BTreeSet::new());
     }
-    let (placeholders, role_values) = role_filter(roles);
-    let (sql, values) = match dir {
-        // Driven by the directory's rows, so `hit_dir` serves the scope; the FTS match is a set of rowids.
-        Some(dir) => {
-            let mut values = vec![Value::Text(path_text(dir))];
-            values.extend(role_values);
-            values.push(Value::Text(trigram_query(term)));
-            values.push(Value::Text(term.to_owned()));
-            let sql = format!(
-                "SELECT DISTINCT h.session_path FROM hit h WHERE h.session_dir = ? \
-                 AND h.role IN ({placeholders}) \
-                 AND h.id IN (SELECT rowid FROM hit_fts WHERE hit_fts MATCH ?) \
-                 AND instr(lower(h.text), lower(?)) > 0"
-            );
-            (sql, values)
-        }
-        None => {
-            let mut values = vec![
-                Value::Text(trigram_query(term)),
-                Value::Text(term.to_owned()),
-            ];
-            values.extend(role_values);
-            let sql = format!(
-                "SELECT DISTINCT h.session_path FROM hit_fts f JOIN hit h ON h.id = f.rowid \
-                 WHERE hit_fts MATCH ? AND instr(lower(h.text), lower(?)) > 0 \
-                 AND h.role IN ({placeholders})"
-            );
-            (sql, values)
-        }
-    };
+    // `?1` is the term, `?2` the folder or NULL, and the roles follow from `?3`.
+    let placeholders: Vec<String> = (3..3 + roles.len()).map(|n| format!("?{n}")).collect();
+    let sql = format!(
+        "SELECT f.path FROM archived_file f \
+         WHERE COALESCE(f.lane, 0) = 0 \
+           AND (?2 IS NULL OR (f.path > ?2 || '/' AND f.path < ?2 || '0')) \
+           AND EXISTS (SELECT 1 FROM session_messages m WHERE m.session_file = f.path \
+             AND m.role IN ({}) \
+             AND +m.id IN (SELECT rowid FROM session_messages_fts WHERE session_messages_fts MATCH ?1))",
+        placeholders.join(", ")
+    );
+    let mut values = vec![
+        Value::Text(match_term(term)),
+        dir.map_or(Value::Null, |dir| Value::Text(path_text(dir))),
+    ];
+    values.extend(roles.iter().map(|role| Value::Text(role.clone())));
     let mut statement = conn.prepare(&sql)?;
     let mut paths = BTreeSet::new();
     for row in statement.query_map(params_from_iter(values), |row| row.get::<_, String>(0))? {

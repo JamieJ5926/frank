@@ -38,10 +38,14 @@ CREATE TABLE IF NOT EXISTS cold_pending (
   name TEXT PRIMARY KEY, sha256 TEXT NOT NULL, archive TEXT NOT NULL
 ) WITHOUT ROWID;
 -- Every writer inserts through this: a sealed row read again from its transcript is not written back.
-CREATE TRIGGER IF NOT EXISTS session_messages_sealed BEFORE INSERT ON session_messages
-WHEN NEW.timestamp_ms > 0 AND NEW.timestamp_ms <= (SELECT sealed_ms FROM cold_session WHERE session_file =
+-- A row with seq -2 is one the hit move stores for a sealed session whose cold copy does not take its role;
+-- it passes, and the seal never copies or deletes it. The new name is created before the old trigger is dropped,
+-- so an ordinary old row is refused at every moment of the upgrade (each statement commits on its own).
+CREATE TRIGGER IF NOT EXISTS session_messages_sealed_cold BEFORE INSERT ON session_messages
+WHEN NEW.seq <> -2 AND NEW.timestamp_ms > 0 AND NEW.timestamp_ms <= (SELECT sealed_ms FROM cold_session WHERE session_file =
   CASE WHEN NEW.session_file LIKE '%.zst' THEN substr(NEW.session_file, 1, length(NEW.session_file) - 4) ELSE NEW.session_file END)
-BEGIN SELECT RAISE(IGNORE); END;";
+BEGIN SELECT RAISE(IGNORE); END;
+DROP TRIGGER IF EXISTS session_messages_sealed;";
 
 /// The `cold_session` key of the transcript at `path`: the path without a trailing `.zst`.
 pub(super) fn seal_key(path: &str) -> &str {

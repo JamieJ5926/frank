@@ -7460,26 +7460,29 @@ pub(crate) fn kb_scope(setup: &Setup) -> Result<Option<KbScope>> {
     }))
 }
 
-/// The `all_roles` scope of `history_search` for a run: the sessions it may search and the index it reads.
+/// The `all_roles` scope of `history_search` for a run: the sessions it may search and the archive it reads.
 /// A run with `sessionSearch.enabled` off leaves that search out.
 pub fn session_scope(
     setup: &Setup,
     session_dir: &Path,
     sessions_root: &Path,
 ) -> Option<frank_memory::tools::history::SessionScope> {
-    let parts = setup.index_parts();
     let settings = setup.loaded.settings.get::<SessionSearchSettings>();
-    parts
-        .search_live_secs
-        .map(|_| frank_memory::tools::history::SessionScope {
-            session_dir: session_dir.to_path_buf(),
-            sessions_root: sessions_root.to_path_buf(),
-            index: setup.index_location(),
-            parts,
+    if !settings.enabled {
+        return None;
+    }
+    Some(frank_memory::tools::history::SessionScope {
+        session_dir: session_dir.to_path_buf(),
+        search: frank_archive::session_search::Scope {
+            agent_dir: setup.agent_dir.clone(),
+            archive_setting: settings.archive_path.clone(),
+            busy_timeout_ms: settings.archive_read_busy_timeout_ms,
+            root: sessions_root.to_path_buf(),
             backfill_bytes: settings.backfill_bytes_per_pass,
-            retry_secs: settings.retry_secs,
-            default_limit: settings.max_results,
-        })
+            roles: session_archive::archive_roles(&setup.loaded.settings),
+        },
+        default_limit: settings.max_results,
+    })
 }
 
 /// The daemon socket env pair a local shell gets, so its frank verbs reach the daemon that started the chat (an earlier issue).
