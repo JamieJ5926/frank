@@ -379,6 +379,9 @@ impl Registry {
         let landed = Cell::new(false);
         // Set while the last reply is a provider error or a refusal: the run still returns `Ok`.
         let reply_failed = Cell::new(false);
+        // The error of the turn's last assistant reply when it stopped on an error or an abort,
+        // read the way the in-process print run reads it.
+        let reply_error = Cell::new(None);
         // The ask round this turn runs, for an ask `Input::Ask` starts; the typed turn's artifacts settle
         // the asks its typed messages belong to.
         let asking_id = match &input {
@@ -510,6 +513,18 @@ impl Registry {
                 } = &event
                 {
                     reply_failed.set(matches!(reply.stop_reason, StopReason::Error | StopReason::Refusal));
+                    if matches!(reply.stop_reason, StopReason::Error) {
+                        let detail = reply
+                            .error_message
+                            .as_deref()
+                            .map(|message| format!(": {message}"))
+                            .unwrap_or_default();
+                        reply_error.set(Some(format!(
+                            "the turn ended with stopReason error{detail}"
+                        )));
+                    } else {
+                        reply_error.set(None);
+                    }
                 }
                 // A turn cut during a tool call ends with no AgentEnd, so a valid block its reply wrote before
                 // that call is read here, as the message ends. The newest valid block of the turn counts.
@@ -603,6 +618,7 @@ impl Registry {
                 Ok(failed) => failed.map(|failure| failure.to_string()),
                 Err(error) => Some(format!("{error:#}")),
             }
+            .or_else(|| reply_error.take())
         }));
         let error = frank_runtime::runtime::PRINT_PROMPT.scope(print, run).await;
         if held > 0 {

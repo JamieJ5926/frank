@@ -48,8 +48,9 @@ pub async fn run(
 
 /// The loop: a command line goes out as soon as it is read, a reply or an event comes out as soon
 /// as the daemon sends it. The loop ends when stdin has closed and no turn or command is
-/// outstanding. A daemon close with a turn or a command outstanding is an error: the turn or the
-/// commands did not finish through this client.
+/// outstanding, failing the run if any turn it saw ended with an error. A daemon close with a turn
+/// or a command outstanding is an error: the turn or the commands did not finish through this
+/// client.
 async fn pump(
     client: &mut frank_rpc::client::UnixClient,
     mut lines: mpsc::Receiver<io::Result<Option<String>>>,
@@ -59,6 +60,7 @@ async fn pump(
     let mut pending: HashMap<u64, (Option<Value>, String)> = HashMap::new();
     let mut turn = Turn::Idle;
     let mut stdin_open = true;
+    let mut turn_failure: Option<String> = None;
     loop {
         tokio::select! {
             next = lines.recv(), if stdin_open => match next {
@@ -74,7 +76,7 @@ async fn pump(
             message = client.next_msg() => match message? {
                 None => {
                     return match &turn {
-                        Turn::Idle if pending.is_empty() => Ok(()),
+                        Turn::Idle if pending.is_empty() => finished(turn_failure),
                         Turn::Idle => Err(anyhow!(
                             "the daemon closed the connection with {} command(s) unanswered",
                             pending.len()
@@ -97,8 +99,12 @@ async fn pump(
                 }
                 Some(ServerMsg::Status { status, .. }) => turn = turn.status(status.turn),
                 Some(ServerMsg::TurnEnded { turn: ended, error }) => {
+                    let notice = frank_rpc::port::CompactionFailed::is_notice(&error);
                     if let Some(error) = &error {
                         emit(&TurnError { turn: &ended, error })?;
+                        if turn_failure.is_none() && !notice {
+                            turn_failure = Some(error.clone());
+                        }
                     }
                     turn = turn.ended(&ended);
                 }
@@ -113,8 +119,17 @@ async fn pump(
             }
         }
         if !stdin_open && matches!(turn, Turn::Idle) && pending.is_empty() {
-            return Ok(());
+            return finished(turn_failure);
         }
+    }
+}
+
+/// Ends the run: a turn that ended with an error fails the command, as it fails print and json
+/// modes.
+fn finished(turn_failure: Option<String>) -> Result<()> {
+    match turn_failure {
+        Some(error) => Err(anyhow!(error)),
+        None => Ok(()),
     }
 }
 
