@@ -1163,6 +1163,10 @@ fn opens_bold(chars: &[char], i: usize) -> bool {
     if !starts_word(chars, i) {
         return false;
     }
+    let quoted = i > 0 && matches!(chars[i - 1], '"' | '\'' | '\u{201c}' | '\u{2018}');
+    if quoted && !bold_closes_later(chars, i + 2, false) {
+        return false;
+    }
     let glob = match chars.get(i + 2) {
         Some('/') => true,
         Some(' ') => false,
