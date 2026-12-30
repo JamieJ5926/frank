@@ -4,6 +4,10 @@
 //! `LaneHost`, `frank_session`'s `SpendGuard` on the spend gate, and `frank_rpc::port::RpcChat` on `Chat`.
 
 pub mod ask;
+// The read tool's image probe and attach and its text cut, re-exported so frank-headless reaches them
+// through its allowed `frank-runtime` edge (layers.tsv).
+pub use frank_fmt::truncate;
+pub use frank_tools::image;
 pub(crate) mod child_addr;
 pub mod context_sections;
 pub(crate) mod local_addr;

@@ -924,10 +924,15 @@ impl super::Ui<'_> {
             return false;
         };
         self.state.persist_prompt(&text);
-        let sent = frank_headless::run::expand_chat_mentions(
+        let attached = frank_headless::run::expand_chat_mentions(
             &text,
             self.prefs.folder_mention_max_entries,
+            &self.prefs.read,
+            self.prefs.tools,
         );
+        let sent = attached.text;
+        let mut images = images;
+        images.extend(attached.images);
         let message = Message::from_images(&text, images.clone());
         if kind != BusyEnter::FollowUp {
             self.state.steer_sent = Some(message);
@@ -948,10 +953,15 @@ impl super::Ui<'_> {
         images: Vec<frank_types::ImageContent>,
         kind: BusyEnter,
     ) -> Result<(), String> {
-        let sent = frank_headless::run::expand_chat_mentions(
+        let attached = frank_headless::run::expand_chat_mentions(
             text,
             self.prefs.folder_mention_max_entries,
+            &self.prefs.read,
+            self.prefs.tools,
         );
+        let sent = attached.text;
+        let mut images = images;
+        images.extend(attached.images);
         let kept = images.clone();
         let queued = match kind {
             BusyEnter::Steer | BusyEnter::Force => chat

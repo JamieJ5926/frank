@@ -54,6 +54,7 @@ pub fn check_session_name(name: &str, trust_override: Option<bool>) -> Result<()
 #[allow(clippy::too_many_arguments)]
 pub async fn run_print(
     messages: &[String],
+    mut images: Vec<frank_types::ImageContent>,
     model: Option<&str>,
     account: Option<&str>,
     trust_override: Option<bool>,
@@ -84,7 +85,7 @@ pub async fn run_print(
             ended.clear();
             produced.clear();
             let turn_error = held
-                .prompt(message, cancel, &mut |event: AgentEvent| {
+                .prompt(message, std::mem::take(&mut images), cancel, &mut |event: AgentEvent| {
                     print_notes(&event);
                     match event {
                         AgentEvent::MessageEnd { message: done }
@@ -127,6 +128,7 @@ pub async fn run_print(
         trust_override,
         flags,
         messages,
+        images,
         cancel,
         &mut |header: &SessionHeader| session = Some(header.id.clone()),
         // The chat prints its fixed-context note itself; only the pause notice is left to print.
@@ -547,33 +549,91 @@ pub fn piped_stdin() -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
-/// The message for one print run: the piped text, then one `<file name="PATH">` block per `@file`
-/// argument, then `message`; parts joined by a blank line.
+/// The prompt text and the images one print or chat run sends together.
+pub struct Attached {
+    pub text: String,
+    pub images: Vec<frank_types::ImageContent>,
+}
+
+/// The message for one run: the piped text, then one block per `@file` argument, then `message`;
+/// parts joined by a blank line. An image goes as an image block, sized and encoded as `read` does;
+/// a file with NUL bytes is named with its path, since its bytes are not text; a text file over the
+/// `read` cut is cut the way `read` cuts it, with a note; an empty file is named.
 pub fn assemble_message(
     message: Option<&str>,
     file_args: &[String],
     stdin: Option<&str>,
-) -> Result<String> {
+    read: &frank_settings::tool_tuning::ReadToolSettings,
+    limits: frank_runtime::truncate::ToolLimits,
+) -> Result<Attached> {
     let cwd = std::env::current_dir()?;
     let mut parts: Vec<String> = stdin.map(str::to_owned).into_iter().collect();
+    let mut images = Vec::new();
     for arg in file_args {
         let path = resolve_read_path(arg, &cwd)?;
+        let shown = path.display();
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
-            Err(error) => bail!("cannot read {}: {error}", path.display()),
+            Err(error) => bail!("cannot read {shown}: {error}"),
         };
-        let lossy = String::from_utf8_lossy(&bytes);
-        let text = lossy.strip_prefix('\u{feff}').unwrap_or(&lossy);
-        if !text.is_empty() {
+        if bytes.is_empty() {
+            parts.push(format!("[Empty file {shown}]"));
+        } else if let Some(probe) = frank_runtime::image::probe(&bytes) {
+            if bytes.len() > read.max_image_bytes {
+                parts.push(format!(
+                    "[Image {shown} not attached: {} is over the {} `read.maxImageBytes` limit]",
+                    frank_runtime::truncate::format_size(bytes.len()),
+                    frank_runtime::truncate::format_size(read.max_image_bytes)
+                ));
+            } else {
+                match frank_runtime::image::attach(
+                    &bytes,
+                    &probe,
+                    read.max_image_dimension,
+                    read.max_image_block_bytes,
+                    read.jpeg_quality,
+                ) {
+                    Ok(attached) => {
+                        parts.push(format!(
+                            "[Image {shown}: {} {}x{}]",
+                            attached.mime_type, attached.width, attached.height
+                        ));
+                        images.push(frank_types::ImageContent {
+                            data: attached.data,
+                            mime_type: attached.mime_type.to_owned(),
+                        });
+                    }
+                    Err(error) => parts.push(format!("[Image {shown} not attached: {error:#}]")),
+                }
+            }
+        } else if bytes.contains(&0) {
             parts.push(format!(
-                "<file name=\"{}\">\n{text}\n</file>",
-                path.display()
+                "[Binary file {shown}: {} bytes, not text. The read tool can open it.]",
+                bytes.len()
             ));
+        } else {
+            let lossy = String::from_utf8_lossy(&bytes);
+            let text = lossy.strip_prefix('\u{feff}').unwrap_or(&lossy);
+            let cut = frank_runtime::truncate::truncate_head(text, limits);
+            let note = if cut.truncated {
+                format!(
+                    "\n[Showing lines 1-{} of {} ({} limit). The rest is not shown; read the file for it.]",
+                    cut.output_lines,
+                    cut.total_lines,
+                    frank_runtime::truncate::format_size(limits.max_bytes)
+                )
+            } else {
+                String::new()
+            };
+            parts.push(format!("<file name=\"{shown}\">\n{}{note}\n</file>", cut.content));
         }
     }
     parts.extend(message.filter(|text| !text.is_empty()).map(str::to_owned));
     // Blank-line join, unlike pi's "", keeps piped stdin from running into the message.
-    Ok(parts.join("\n\n"))
+    Ok(Attached {
+        text: parts.join("\n\n"),
+        images,
+    })
 }
 
 /// A readable file or folder `@path` token in a chat message: the byte range of the token, quotes

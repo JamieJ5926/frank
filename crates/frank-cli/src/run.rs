@@ -339,16 +339,16 @@ pub async fn run(early: Option<frank_tui::terminal::EarlyRaw>) -> ExitCode {
     check_chat_tool_flags(&args, print_mode);
     crate::prewalk_args::check(&args, print_mode);
     check_goal_and_plan_yolo_flags(&args, print_mode, stdin.is_some());
-    let messages = if args.goal.is_none() && (print_mode || args.mode == Mode::Json) {
+    let (messages, images) = if args.goal.is_none() && (print_mode || args.mode == Mode::Json) {
         match assemble_print_messages(&args, stdin.as_deref()) {
-            Ok(messages) => messages,
+            Ok(assembled) => assembled,
             Err(code) => return code,
         }
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
     let daemon: Arc<dyn DaemonPort> = Arc::new(CliDaemon);
-    let exit = Box::pin(run_local(&args, &messages, trust_override, &flags, &daemon, early)).await;
+    let exit = Box::pin(run_local(&args, &messages, images, trust_override, &flags, &daemon, early)).await;
     frank_proc::process_groups::kill_all();
     exit
 }
@@ -658,28 +658,45 @@ fn export_arm(export: &[PathBuf]) -> ExitCode {
     ExitCode::from(u8::try_from(code).expect("an export exit code fits in u8"))
 }
 
-/// Assembles print turns: element 0 is the first message with `@file` args and piped stdin; each further positional is its own turn; blank turns are dropped.
-fn assemble_print_messages(args: &Args, stdin: Option<&str>) -> Result<Vec<String>, ExitCode> {
+/// Assembles print turns: element 0 is the first message with `@file` args and piped stdin; each further positional is its own turn; blank turns are dropped. The images of the `@file` args ride with the first turn.
+fn assemble_print_messages(
+    args: &Args,
+    stdin: Option<&str>,
+) -> Result<(Vec<String>, Vec<frank_types::ImageContent>), ExitCode> {
     let mut candidates: Vec<String> = args.print.iter().filter(|print| !print.is_empty()).cloned().collect();
     candidates.extend(args.messages.iter().cloned());
     let (file_args, messages) = split_messages(&candidates);
-    let first =
-        match frank_headless::run::assemble_message(messages.first().copied(), &file_args, stdin) {
-            Ok(text) => text,
-            Err(error) => return Err(exit_code(Err::<(), _>(error))),
-        };
-    let turns: Vec<String> = std::iter::once(first).chain(messages.iter().skip(1).map(|message| (*message).to_owned())).filter(|turn| !turn.trim().is_empty()).collect();
+    let setup = match frank_runtime::runtime::setup::Setup::load(args.trust_override()) {
+        Ok(setup) => setup,
+        Err(error) => {
+            eprintln!("frank: {error:#}");
+            return Err(ExitCode::FAILURE);
+        }
+    };
+    let read = setup.loaded.settings.get::<frank_settings::tool_tuning::ReadToolSettings>();
+    let assembled = match frank_headless::run::assemble_message(
+        messages.first().copied(),
+        &file_args,
+        stdin,
+        read,
+        setup.app.tools,
+    ) {
+        Ok(assembled) => assembled,
+        Err(error) => return Err(exit_code(Err::<(), _>(error))),
+    };
+    let turns: Vec<String> = std::iter::once(assembled.text).chain(messages.iter().skip(1).map(|message| (*message).to_owned())).filter(|turn| !turn.trim().is_empty()).collect();
     if turns.is_empty() {
         eprintln!("frank: no message: pass one as an argument, after -p, or on stdin");
         return Err(ExitCode::FAILURE);
     }
-    Ok(turns)
+    Ok((turns, assembled.images))
 }
 
 // The print and json runs run the chat here, inside a LocalSet.
 async fn run_local(
     args: &Args,
     messages: &[String],
+    images: Vec<frank_types::ImageContent>,
     trust_override: Option<bool>,
     flags: &SessionFlags<'_>,
     daemon: &Arc<dyn DaemonPort>,
@@ -689,6 +706,7 @@ async fn run_local(
         .run_until(Box::pin(run_session(
             args,
             messages,
+            images,
             trust_override,
             flags,
             daemon,
@@ -701,6 +719,7 @@ async fn run_local(
 async fn run_session(
     args: &Args,
     messages: &[String],
+    images: Vec<frank_types::ImageContent>,
     trust_override: Option<bool>,
     flags: &SessionFlags<'_>,
     daemon: &Arc<dyn DaemonPort>,
@@ -802,6 +821,7 @@ async fn run_session(
             (Mode::Text, [_, ..]) => {
                 run::run_print(
                     messages,
+                    images,
                     model,
                     account,
                     trust_override,
@@ -832,6 +852,7 @@ async fn run_session(
             (Mode::Json, _) => {
                 json::run_json_mode(
                     messages,
+                    images,
                     model,
                     account,
                     trust_override,

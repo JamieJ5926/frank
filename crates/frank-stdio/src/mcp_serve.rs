@@ -507,6 +507,7 @@ impl Serve<'_> {
             self.trust,
             flags,
             &messages,
+            Vec::new(),
             cancel,
             &mut |_| {},
             &mut |_| {},

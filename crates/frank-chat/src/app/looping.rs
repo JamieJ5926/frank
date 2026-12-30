@@ -82,14 +82,20 @@ impl super::Ui<'_> {
         {
             self.state.set_orchestrated(on);
         }
-        let sent = frank_headless::run::expand_chat_mentions(
+        let attached = frank_headless::run::expand_chat_mentions(
             &prompt,
             self.prefs.folder_mention_max_entries,
+            &self.prefs.read,
+            self.prefs.tools,
         );
         let result = self
             .turn(
                 chat,
-                Prompt::Text(sent, Vec::new(), frank_types::hook::PromptSource::Command),
+                Prompt::Text(
+                    attached.text,
+                    attached.images,
+                    frank_types::hook::PromptSource::Command,
+                ),
                 keys,
             )
             .await;

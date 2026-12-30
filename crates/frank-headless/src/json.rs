@@ -27,6 +27,7 @@ use crate::held::Held;
 /// 0, with the reason on stderr.
 pub async fn run_json_mode(
     messages: &[String],
+    images: Vec<frank_types::ImageContent>,
     model: Option<&str>,
     account: Option<&str>,
     trust_override: Option<bool>,
@@ -46,10 +47,11 @@ pub async fn run_json_mode(
     )
     .await
     {
-        Ok(Some(held)) => held_turns(&held, messages, &token, &failure).await,
+        Ok(Some(held)) => held_turns(&held, messages, images, &token, &failure).await,
         Ok(None) => {
             direct_turns(
                 messages,
+                images,
                 model,
                 account,
                 trust_override,
@@ -77,6 +79,7 @@ pub async fn run_json_mode(
 async fn held_turns(
     held: &Held,
     messages: &[String],
+    mut images: Vec<frank_types::ImageContent>,
     token: &CancellationToken,
     failure: &RefCell<Option<io::Error>>,
 ) -> Result<()> {
@@ -91,7 +94,7 @@ async fn held_turns(
             break;
         }
         let turn_error = held
-            .prompt(message, token, &mut |event: AgentEvent| {
+            .prompt(message, std::mem::take(&mut images), token, &mut |event: AgentEvent| {
                 emit(failure, token, &event);
             })
             .await?;
@@ -105,6 +108,7 @@ async fn held_turns(
 #[allow(clippy::too_many_arguments)]
 async fn direct_turns(
     messages: &[String],
+    images: Vec<frank_types::ImageContent>,
     model: Option<&str>,
     account: Option<&str>,
     trust_override: Option<bool>,
@@ -119,6 +123,7 @@ async fn direct_turns(
         trust_override,
         flags,
         messages,
+        images,
         token,
         &mut |header: &SessionHeader| emit(failure, token, header),
         &mut |event: AgentEvent| emit(failure, token, &event),

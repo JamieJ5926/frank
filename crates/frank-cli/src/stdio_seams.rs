@@ -80,7 +80,7 @@ impl HeldPrompt for CliHeldPrompt {
         cancel: &'a CancellationToken,
         on_event: &'a mut dyn FnMut(AgentEvent),
     ) -> Pin<Box<dyn Future<Output = Result<Option<String>>> + 'a>> {
-        Box::pin(self.0.prompt(text, cancel, on_event))
+        Box::pin(self.0.prompt(text, Vec::new(), cancel, on_event))
     }
 
     fn is_closed(&self) -> bool {

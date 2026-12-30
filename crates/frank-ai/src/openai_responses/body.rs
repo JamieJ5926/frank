@@ -81,6 +81,9 @@ pub(super) enum InputPart {
     OutputText {
         text: String,
     },
+    InputImage {
+        image_url: String,
+    },
 }
 
 /// The request body for one turn.
@@ -182,35 +185,60 @@ fn wire_input(model: &Model, context: &Context) -> (Option<String>, Vec<InputIte
                 }
             }
             Message::Assistant(assistant) => input.extend(assistant_items(assistant)),
-            Message::ToolResult(result) => input.push(InputItem::FunctionCallOutput {
-                call_id: result.tool_call_id.clone(),
-                output: tool_text(&result.content),
-            }),
+            Message::ToolResult(result) => {
+                input.push(InputItem::FunctionCallOutput {
+                    call_id: result.tool_call_id.clone(),
+                    output: tool_text(&result.content),
+                });
+                // A result's images follow it as a user item, as the chat-completions body sends them.
+                let images: Vec<InputPart> = result.content.iter().filter_map(image_part).collect();
+                if !images.is_empty() {
+                    let mut parts = vec![InputPart::InputText {
+                        text: "Attached image(s) from tool result:".to_owned(),
+                    }];
+                    parts.extend(images);
+                    input.push(InputItem::Message {
+                        role: "user",
+                        content: parts,
+                    });
+                }
+            }
         }
     }
     let instructions = (!system.is_empty()).then(|| system.join("\n\n"));
     (instructions, input)
 }
 
-/// A user message's items: its text parts as `input_text`. Image parts are not sent.
+/// A user message's items in block order: its text parts as `input_text`, its images as
+/// `input_image` with the image as a data URL.
 fn user_item(content: &UserMessageContent) -> Option<InputItem> {
-    let texts: Vec<String> = match content {
-        UserMessageContent::Text(text) => vec![text.clone()],
+    let parts: Vec<InputPart> = match content {
+        UserMessageContent::Text(text) => vec![InputPart::InputText { text: text.clone() }],
         UserMessageContent::Blocks(blocks) => blocks
             .iter()
             .filter_map(|block| match block {
-                UserContent::Text(text) if !text.text.is_empty() => Some(text.text.clone()),
-                UserContent::Text(_) | UserContent::Image(_) => None,
+                UserContent::Text(text) if !text.text.is_empty() => Some(InputPart::InputText {
+                    text: text.text.clone(),
+                }),
+                UserContent::Text(_) => None,
+                UserContent::Image(_) => image_part(block),
             })
             .collect(),
     };
-    (!texts.is_empty()).then(|| InputItem::Message {
+    (!parts.is_empty()).then(|| InputItem::Message {
         role: "user",
-        content: texts
-            .into_iter()
-            .map(|text| InputPart::InputText { text })
-            .collect(),
+        content: parts,
     })
+}
+
+/// An image block as an `input_image` part: a data URL of its base64 bytes.
+fn image_part(block: &UserContent) -> Option<InputPart> {
+    match block {
+        UserContent::Image(image) => Some(InputPart::InputImage {
+            image_url: format!("data:{};base64,{}", image.mime_type, image.data),
+        }),
+        UserContent::Text(_) => None,
+    }
 }
 
 /// An assistant message's items, in block order: each text block as an `output_text` message and

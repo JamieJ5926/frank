@@ -146,6 +146,8 @@ pub struct ChatPrefs {
     pub vim_mode: bool,
     /// The `read` limits, which also bound an image pasted with Ctrl+V.
     pub read: ReadToolSettings,
+    /// The `[tools]` output limits; a file `@`-mentioned in a chat message is cut to them, as `read` cuts it.
+    pub tools: frank_fmt::truncate::ToolLimits,
     /// Rows a page scroll keeps from the previous page, from app.toml `[chat]`.
     pub scroll_page_overlap_rows: usize,
     pub input_history_limit: usize,
@@ -255,6 +257,7 @@ impl ChatPrefs {
             busy_enter: settings.get::<ChatSettings>().busy_enter,
             vim_mode: settings.get::<TuiSettings>().vim_mode,
             read: settings.get::<ReadToolSettings>().clone(),
+            tools: app.tools,
             scroll_page_overlap_rows: app.chat.scroll_page_overlap_rows,
             input_history_limit: app.chat.input_history_limit,
             input_history_file_limit: settings.get::<ChatSettings>().input_history_file_limit,

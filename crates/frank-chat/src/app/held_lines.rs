@@ -158,13 +158,18 @@ impl super::Ui<'_> {
                 // The line keeps the number it was typed with, so a drain that refuses it puts it
                 // back ahead of the later lines typed while it was out.
                 self.sending_line = Some(line);
+                let attached = frank_headless::run::expand_chat_mentions(
+                    &text,
+                    self.prefs.folder_mention_max_entries,
+                    &self.prefs.read,
+                    self.prefs.tools,
+                );
+                let mut images = images;
+                images.extend(attached.images);
                 self.turn(
                     chat,
                     Prompt::Text(
-                        frank_headless::run::expand_chat_mentions(
-                            &text,
-                            self.prefs.folder_mention_max_entries,
-                        ),
+                        attached.text,
                         images,
                         source,
                     ),

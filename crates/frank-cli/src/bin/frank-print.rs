@@ -145,14 +145,23 @@ fn main() -> ExitCode {
     let mut candidates: Vec<String> = cli.print.iter().filter(|print| !print.is_empty()).cloned().collect();
     candidates.extend(cli.messages.iter().cloned());
     let (file_args, rest) = split_messages(&candidates);
-    let first = match run::assemble_message(rest.first().copied(), &file_args, stdin.as_deref()) {
-        Ok(text) => text,
+    let setup = match frank_runtime::runtime::setup::Setup::load(cli.trust) {
+        Ok(setup) => setup,
         Err(error) => {
             eprintln!("frank: {error:#}");
             return ExitCode::FAILURE;
         }
     };
-    let turns: Vec<String> = std::iter::once(first)
+    let read = setup.loaded.settings.get::<frank_settings::tool_tuning::ReadToolSettings>();
+    let assembled = match run::assemble_message(rest.first().copied(), &file_args, stdin.as_deref(), read, setup.app.tools) {
+        Ok(assembled) => assembled,
+        Err(error) => {
+            eprintln!("frank: {error:#}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let images = assembled.images;
+    let turns: Vec<String> = std::iter::once(assembled.text)
         .chain(rest.iter().skip(1).map(|message| (*message).to_owned()))
         .filter(|turn| !turn.trim().is_empty())
         .collect();
@@ -190,7 +199,7 @@ fn main() -> ExitCode {
     };
     let local = tokio::task::LocalSet::new();
     let shutdown = Arc::new(OnceLock::new());
-    let result = runtime.block_on(local.run_until(print_turn(&cli, &turns, &flags, &cancel, &shutdown, &daemon)));
+    let result = runtime.block_on(local.run_until(print_turn(&cli, &turns, images, &flags, &cancel, &shutdown, &daemon)));
     // Read before the archive wait: a signal that arrives during it did not cut the turn short.
     let interrupted = shutdown.get().is_some();
     // A turn stopped by a signal exits at once and leaves the rest to the archive pass.
@@ -291,6 +300,7 @@ fn list_models(trust: Option<bool>, pattern: Option<&str>) -> ExitCode {
 async fn print_turn(
     cli: &Cli,
     messages: &[String],
+    images: Vec<frank_types::ImageContent>,
     flags: &SessionFlags<'_>,
     cancel: &CancellationToken,
     shutdown: &Arc<OnceLock<Shutdown>>,
@@ -312,10 +322,11 @@ async fn print_turn(
     let model = cli.model.as_deref();
     let account = cli.account.as_deref();
     if cli.json {
-        json::run_json_mode(messages, model, account, cli.trust, flags, cancel, daemon).await
+        json::run_json_mode(messages, images, model, account, cli.trust, flags, cancel, daemon).await
     } else {
         run::run_print(
             messages,
+            images,
             model,
             account,
             cli.trust,

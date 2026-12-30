@@ -1,4 +1,4 @@
-use super::{assemble_message, chat_mentions};
+use super::{Attached, assemble_message, chat_mentions};
 use frank_fs::path_utils::resolve_read_path;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -76,9 +76,17 @@ fn fs_folder_entries(dir: &Path) -> std::io::Result<BTreeSet<String>> {
 
 /// Attach readable mentions using the same file blocks as print mode, and list each unique
 /// `@dir/` folder ahead of them.
-pub fn expand_chat_mentions(message: &str, folder_max: usize) -> String {
+pub fn expand_chat_mentions(
+    message: &str,
+    folder_max: usize,
+    read: &frank_settings::tool_tuning::ReadToolSettings,
+    limits: frank_runtime::truncate::ToolLimits,
+) -> Attached {
     let Ok(cwd) = std::env::current_dir() else {
-        return message.to_owned();
+        return Attached {
+            text: message.to_owned(),
+            images: Vec::new(),
+        };
     };
     let mut files: Vec<String> = Vec::new();
     let mut folders: Vec<String> = Vec::new();
@@ -92,15 +100,22 @@ pub fn expand_chat_mentions(message: &str, folder_max: usize) -> String {
             list.push(mention.path);
         }
     }
-    let assembled =
-        assemble_message(Some(message), &files, None).unwrap_or_else(|_| message.to_owned());
+    let assembled = assemble_message(Some(message), &files, None, read, limits).unwrap_or_else(|_| {
+        Attached {
+            text: message.to_owned(),
+            images: Vec::new(),
+        }
+    });
     if folders.is_empty() {
         return assembled;
     }
     let mut blocks = Vec::new();
     for folder in folders {
         let Ok(path) = resolve_read_path(&folder, &cwd) else {
-            return message.to_owned();
+            return Attached {
+                text: message.to_owned(),
+                images: Vec::new(),
+            };
         };
         let Ok(listing) = list_folder(&path, folder_max) else {
             continue;
@@ -123,6 +138,9 @@ pub fn expand_chat_mentions(message: &str, folder_max: usize) -> String {
         block.push_str("\n</folder>");
         blocks.push(block);
     }
-    blocks.push(assembled);
-    blocks.join("\n\n")
+    blocks.push(assembled.text);
+    Attached {
+        text: blocks.join("\n\n"),
+        images: assembled.images,
+    }
 }

@@ -994,11 +994,19 @@ impl Ui<'_> {
         self.state.fx_on_newest(FxSurface::NewMessage);
         self.state.attach_pasted_images(&images);
         self.sending_line = Some(self.next_line());
+        let attached = expand_chat_mentions(
+            &text,
+            self.prefs.folder_mention_max_entries,
+            &self.prefs.read,
+            self.prefs.tools,
+        );
+        let mut images = images;
+        images.extend(attached.images);
         if self
             .turn(
                 chat,
                 Prompt::Text(
-                    expand_chat_mentions(&text, self.prefs.folder_mention_max_entries),
+                    attached.text,
                     images,
                     frank_types::hook::PromptSource::Interactive,
                 ),

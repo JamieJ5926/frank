@@ -6167,6 +6167,7 @@ pub async fn prompt(
     trust_override: Option<bool>,
     flags: &SessionFlags<'_>,
     messages: &[String],
+    mut images: Vec<frank_types::ImageContent>,
     cancel: &CancellationToken,
     on_header: &mut dyn FnMut(&SessionHeader),
     on_event: &mut dyn FnMut(AgentEvent),
@@ -6198,8 +6199,9 @@ pub async fn prompt(
             break;
         }
         let start = produced.len();
+        // The first turn carries the run's images; `send_images` with none is `send`.
         let turn = chat
-            .send(text, cancel, &mut |event: AgentEvent| {
+            .send_images(text, std::mem::take(&mut images), cancel, &mut |event: AgentEvent| {
                 if let AgentEvent::AgentEnd { messages: ended } = &event {
                     produced.extend(ended.iter().cloned());
                 }

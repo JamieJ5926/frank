@@ -632,6 +632,7 @@ impl Held {
     pub async fn prompt(
         &self,
         text: &str,
+        images: Vec<frank_types::ImageContent>,
         cancel: &CancellationToken,
         on_event: &mut dyn FnMut(AgentEvent),
     ) -> Result<Option<String>> {
@@ -642,7 +643,7 @@ impl Held {
             .call(Op::Rpc(commands::rpc::Rpc {
                 command: serde_json::to_string(&RpcCommand::Prompt(Prompt {
                     message: text.to_owned(),
-                    images: Vec::new(),
+                    images,
                     streaming_behavior: None,
                     client_id: None,
                     source: frank_types::hook::PromptSource::Interactive,

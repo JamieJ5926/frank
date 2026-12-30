@@ -899,6 +899,7 @@ async fn probe_check<F: ReplyFailure>(model: &str, trust_override: Option<bool>)
         trust_override,
         &flags,
         &["Reply with the word ready.".to_string()],
+        Vec::new(),
         &cancel,
         &mut |_| {},
         &mut |_| {},
