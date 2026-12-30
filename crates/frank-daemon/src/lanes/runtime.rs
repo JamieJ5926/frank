@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use super::worker_process;
+use super::frank_path;
 use crate::orch::accounting::{Spend, TokenSplit};
 use frank_lanes::children::{
     LaneProgress, LaneReport, LaneSpawn, LaneSpawnError, LaneSpawner, Revive, Reviver, RoleRoute,
@@ -99,7 +99,7 @@ mod provider_slot;
 mod queued;
 mod throttle;
 mod turn;
-pub(super) use accum::Accum;
+use accum::Accum;
 pub(super) use playbook::seat_default_playbook;
 pub use counts::{Counts, Wait};
 
@@ -587,7 +587,7 @@ struct Converse<'a> {
     delegation: Option<frank_types::Delegation>,
     /// The caps the lane runs under, from its row.
     budget: SpawnBudget,
-    /// The approval mode the lane's row carries, handed to its chat and its worker process.
+    /// The approval mode the lane's row carries, handed to its chat.
     approval_mode: Option<frank_types::ApprovalMode>,
     /// The owning chat's approval journal the lane's row carries, handed to its chat.
     approval_target: Option<frank_lanes::children::ApprovalTarget>,

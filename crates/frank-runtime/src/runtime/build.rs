@@ -1404,7 +1404,6 @@ pub(super) fn wiring(mut tools: ToolSurface, call: &Call<'_>) -> Result<Wiring> 
         shared_approvals(
             call.lane.as_ref().and_then(|lane| lane.approval_target.as_ref()),
             call.lane.as_ref().map_or("", |lane| lane.requester),
-            flags.overrides,
         ),
         permission,
         super::lane_read_only(tools.lane_run.is_some(), &tools.definitions),

@@ -53,10 +53,10 @@ impl LaneRuntime {
         ));
         // This daemon's `frank` goes first on the lane's `PATH`, so a lane on a peer whose
         // daemon service `PATH` names no install still finds `frank`
-        // (`worker_process::frank_dir`).
+        // (`frank_path::frank_dir`).
         let frank_on_path =
-            worker_process::frank_dir(&self.generation.setup.global_only.settings, &self.agent_dir);
-        worker_process::prepend_frank_dir(&mut env, frank_on_path.as_deref());
+            frank_path::frank_dir(&self.generation.setup.global_only.settings, &self.agent_dir);
+        frank_path::prepend_frank_dir(&mut env, frank_on_path.as_deref());
         if let Some(build) = priority.and_then(|level| self.settings.priority.get(level)) {
             env.push(("BUILD_PRIORITY".to_owned(), build.build.clone()));
         }

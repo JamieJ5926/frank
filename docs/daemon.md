@@ -533,7 +533,7 @@ answers is removed.
 The serve loop's own future is polled only on its own wakes, not on lane wakes. Anything it must react to needs a waker in its `select!`.
 
 The daemon serves every in-process lane turn, every tool call and every RPC on one thread, the serve loop, a
-single-threaded tokio runtime. A read-only turn that `lanes.workerProcess` runs in a CLI subprocess is not on it.
+single-threaded tokio runtime.
 Blocking work there stalls the whole daemon and the chat until it returns. Nothing opens or writes the
 session archive (`sessions.sqlite`) on that thread:
 

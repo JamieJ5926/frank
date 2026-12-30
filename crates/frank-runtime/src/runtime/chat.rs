@@ -1018,7 +1018,6 @@ impl Chat {
             shared_approvals(
                 self.lane.as_ref().and_then(|lane| lane.approval_target.as_ref()),
                 self.lane.as_ref().map_or("", |lane| lane.requester.as_str()),
-                &self.overrides,
             ),
             if chat_hooks::extension_hooks_on(self.lane_extensions, settings) {
                 self.registry.permission_hook(&self.root)

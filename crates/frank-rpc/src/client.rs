@@ -90,28 +90,6 @@ pub fn decode_record(
     }
 }
 
-/// [`decode_record`] for a line that is one event, as `frank -p --mode json` writes them. The
-/// session header that mode writes first is not an event, so it is dropped with no line.
-pub fn decode_event(
-    line: &str,
-    logged: &mut bool,
-) -> Result<Option<AgentEvent>, serde_json::Error> {
-    match serde_json::from_str(line) {
-        Ok(event) => Ok(Some(event)),
-        Err(error) => match unlisted_tag(line, "/type") {
-            Some(tag) if tag == JSON_SESSION_HEADER => Ok(None),
-            Some(tag) => {
-                name_skipped(&tag, logged);
-                Ok(None)
-            }
-            None => Err(error),
-        },
-    }
-}
-
-/// The `type` of the session header `frank -p --mode json` writes (`SessionHeader::kind`).
-const JSON_SESSION_HEADER: &str = "session";
-
 /// The tag at `pointer` in `line` when `EventName` does not list it. `EventName` lists every
 /// `AgentEvent` tag, so `None` is a known tag or a line with no tag there. `ServerMsg::Event` is the
 /// only message with an `event` field, so `/event/type` is that event's tag.

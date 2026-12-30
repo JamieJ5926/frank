@@ -241,7 +241,7 @@ pub const ROWS: &[SettingMeta] = &[
         category: Category::Daemon,
         ty: SettingTy::Int,
         default: "600",
-        doc: "Seconds a lane started by a schedule may do nothing before the daemon cancels it, so a hung run does not hold back every later fire. The lane's error names the limit and this key. This is idle time, not run time: each event restarts the clock, and a lane is not idle while a tool call, model call, child, background job or build-slot ticket is open, or while it waits for a provider limit. A lane on another machine, a `lanes.workerProcess` lane and a revived lane are not cancelled. 0 is no limit. Read when the daemon starts.",
+        doc: "Seconds a lane started by a schedule may do nothing before the daemon cancels it, so a hung run does not hold back every later fire. The lane's error names the limit and this key. This is idle time, not run time: each event restarts the clock, and a lane is not idle while a tool call, model call, child, background job or build-slot ticket is open, or while it waits for a provider limit. A lane on another machine and a revived lane are not cancelled. 0 is no limit. Read when the daemon starts.",
         project_settable: false,
         apply: Apply::NewProcess,
         scope: Scope::Machine,

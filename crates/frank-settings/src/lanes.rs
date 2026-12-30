@@ -55,8 +55,6 @@ pub struct LanesSettings {
     pub retro_ledger: String,
     pub retro_script: String,
     pub compile_commands: Vec<String>,
-    /// The #295 pilot: when true, a read-only lane's turn runs in a `frank -p` child process instead of an in-process Chat. Default off.
-    pub worker_process: bool,
     pub refill: bool,
     pub push_on_settle: bool,
     pub pool_land: bool,
@@ -374,7 +372,7 @@ pub const ROWS: &[SettingMeta] = &[
         category: Category::Lanes,
         ty: SettingTy::Int,
         default: "120",
-        doc: "Seconds a lane may run past its wallSecs after it is sent the budget warning at 90 percent of that budget, to write what it has and report. The run is cut when the grace ends. 0 cuts at wallSecs with no warning. A lane run as a worker process (`lanes.workerProcess`) is cut at wallSecs with no warning and no grace.",
+        doc: "Seconds a lane may run past its wallSecs after it is sent the budget warning at 90 percent of that budget, to write what it has and report. The run is cut when the grace ends. 0 cuts at wallSecs with no warning.",
         project_settable: true,
         apply: Apply::NewProcess,
         scope: Scope::Agent,
@@ -596,16 +594,6 @@ pub const ROWS: &[SettingMeta] = &[
         default: r#"["cargo", "rustc"]"#,
         doc: "Command names whose processes, and every process they started, the lane CPU and memory report counts apart as compile work (`frank lane list` `cpu` and `rss`, `frank usage --sessions`). A name matches the last path part of the process's command.",
         project_settable: true,
-        apply: Apply::NewProcess,
-        scope: Scope::Machine,
-    },
-    SettingMeta {
-        id: "lanes.workerProcess",
-        category: Category::Lanes,
-        ty: SettingTy::Bool,
-        default: "false",
-        doc: "The #295 pilot: when true, a read-only lane that is not resumed runs its turn as a child process, `frank -p --mode json --allow read-only --model <lane model>`, with the job context and the task on stdin and the lane's cwd, instead of an in-process Chat. The child keeps a session file, so its calls count toward the day's spend ceilings. The child's last assistant text becomes the lane output and its usage the lane spend; a non-zero exit or a signal death settles the lane Failed with the stderr tail. The lane's wall cap ends the child at its deadline and the lane settles budget. Not carried over yet: a steer sent to a running child lane is accepted but not delivered; the child has only read, grep, find and ls; a seat's wallSecs does not clamp the child; the lane's spend caps are not enforced while it runs, and the daily ceilings are checked only when it is admitted. Default off, which leaves the lane path unchanged. Global layer only: the daemon reads no project layer.",
-        project_settable: false,
         apply: Apply::NewProcess,
         scope: Scope::Machine,
     },
@@ -977,7 +965,7 @@ followPollMs = 200
 yieldJobWaitSecs = 3600
 # Extra nudges after the first for a yield seat that stops without calling yield; each needs new tool calls since the previous nudge. 0 sends one nudge only.
 yieldNudgeRearms = 1
-# Seconds a lane may run past its wallSecs after it is sent the budget warning at 90 percent of that budget, to write what it has and report. The run is cut when the grace ends. 0 cuts at wallSecs with no warning. A lane run as a worker process (`lanes.workerProcess`) is cut at wallSecs with no warning and no grace.
+# Seconds a lane may run past its wallSecs after it is sent the budget warning at 90 percent of that budget, to write what it has and report. The run is cut when the grace ends. 0 cuts at wallSecs with no warning.
 budgetGraceSecs = 120
 # The most times in total the daemon asks a lane that stopped with text, without calling yield, to call yield before it ends the lane with 'ended without a yield'. After the first ask, a further ask needs tool progress since the last one (lanes.yieldNudgeRearms caps those). 0 asks never.
 yieldNudges = 2
@@ -1033,8 +1021,6 @@ refill = false
 pushOnSettle = true
 # Whether the daemon lands a pool unit's lane when it settles; false leaves pool lanes unlanded.
 poolLand = true
-# The #295 pilot: when true, a read-only lane's turn runs in a `frank -p` child process instead of an in-process Chat. Default off.
-workerProcess = false
 refillLoadFactor = 8
 # How many units may block in the build slot before refill holds the next unit; 0 is off.
 refillMaxWaiting = 0

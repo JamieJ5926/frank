@@ -129,9 +129,6 @@ pub struct Args {
     /// Override `tools.approvalMode` for this run.
     #[arg(long = "approval-mode", value_name = "MODE", value_parser = ["always-ask", "write", "project", "yolo"])]
     pub approval_mode: Option<String>,
-    /// Internal handoff from the daemon's read-only lane worker launcher.
-    #[arg(long, hide = true, requires = "print", value_parser = worker_approvals)]
-    pub worker_approvals: Option<(frank_lanes::children::ApprovalTarget, String)>,
     /// Connect `frank daemon ps` and `frank daemon attach` to this endpoint instead of the local
     /// socket: `tcp://IP:PORT`, the daemon's `daemon.listen` address.
     #[arg(long, global = true, value_name = "URL")]
@@ -1985,10 +1982,6 @@ fn expand_short_aliases(argv: Vec<OsString>) -> Vec<OsString> {
         }
     }
     out
-}
-
-fn worker_approvals(value: &str) -> Result<(frank_lanes::children::ApprovalTarget, String), String> {
-    serde_json::from_str(value).map_err(|error| error.to_string())
 }
 
 fn tool_allow(spec: &str) -> Result<ToolAllow, String> {

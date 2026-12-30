@@ -70,8 +70,6 @@ pub struct RunOverrides {
     pub read_roots: Vec<String>,
     /// `--approval-mode`, over `tools.approvalMode` for one run.
     pub approval_mode: Option<frank_types::ApprovalMode>,
-    /// Only a daemon worker gets the owning chat's journal and helper name.
-    pub worker_approvals: Option<(frank_lanes::children::ApprovalTarget, String)>,
     /// `--system-prompt`: replaces the preamble, tools and rules sections.
     pub system_prompt: Option<String>,
     /// `--append-system-prompt`, in order, in place of `APPEND_SYSTEM.md`.

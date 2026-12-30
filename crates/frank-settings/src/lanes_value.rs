@@ -69,7 +69,6 @@ pub fn value(settings: &Settings, id: &str) -> Option<String> {
         "lanes.retroLedger" => lanes.retro_ledger.clone(),
         "lanes.retroScript" => lanes.retro_script.clone(),
         "lanes.compileCommands" => lanes.compile_commands.join(", "),
-        "lanes.workerProcess" => lanes.worker_process.to_string(),
         "lanes.refill" => lanes.refill.to_string(),
         "lanes.pushOnSettle" => lanes.push_on_settle.to_string(),
         "lanes.poolLand" => lanes.pool_land.to_string(),

@@ -54,7 +54,7 @@ async fn project_lander(cwd: &Path) -> Option<frank_settings::task::ProjectLande
             return Ok(None);
         };
         Ok(Some(frank_settings::task::ProjectLander {
-            frank: worker_process::frank_binary()?,
+            frank: frank_path::frank_binary()?,
             checkout,
         }))
     })
@@ -591,8 +591,6 @@ impl LaneRuntime {
         // worse than that marking. `partial_needs_append` skips it when the session's last
         // assistant text already carries it, so a saved reply is not written twice; when the
         // session cannot be read it still appends, since a duplicate costs less than the loss.
-        // A worker-process lane has no chat here, so nothing writes for it in the daemon: that
-        // residual stays with the killed child's own session file.
         if matches!(outcome, LaneOutcome::Cancelled(_) | LaneOutcome::Failed(_))
             && let Some(chat) = &lane_chat
         {
@@ -2028,48 +2026,6 @@ impl LaneRuntime {
             .and_then(|row| row.label.clone())
             .filter(|label| !label.is_empty())
             .unwrap_or_else(|| lane.to_owned());
-        // A read-only lane (its row's `write` is false) that is not resumed runs as a `frank -p` child
-        // when `lanes.workerProcess` is on. A resumed lane's history is in its session file, which the
-        // child cannot read, so it keeps the in-process path. The child lane has no chat, so this
-        // returns before the chat is built or held.
-        if self.settings.get::<LanesSettings>().worker_process
-            && resume.is_none()
-            // A lane carrying a chain or routes runs in-process: a `-p` child resolves its own route and
-            // level.
-            && chain.is_empty()
-            && self.orch.borrow().lane(lane).is_some_and(|row| !row.write && row.role_routes.is_empty())
-            // A `-p` child cannot swap models.
-            && self.live.borrow().get(lane).is_none_or(|live| live.step.is_none())
-        {
-            // The child is started here, so the spawner's `ready` is answered before the run, as the
-            // chat path does once its send starts.
-            if let Some(ready) = ready.take() {
-                let _ = ready.send(Ok(()));
-            }
-            let session_dir = self.generation().setup.sessions_root(None)?;
-            let stamp = || {
-                if let Some(counts) = self.counts.borrow_mut().get_mut(lane) {
-                    counts.last_event_at = Some(now_ms());
-                }
-            };
-            return worker_process::run(
-                worker_process::Turn {
-                    approval_mode: *approval_mode,
-                    approvals: approval_target.as_ref().map(|target| (target, requester.as_str())),
-                    cwd,
-                    session_dir: &session_dir,
-                    model: *model,
-                    task,
-                    context: job_context.as_deref(),
-                    max_wall: caps.wall_secs.map(Duration::from_secs),
-                    shell: shell.as_ref(),
-                },
-                cancel,
-                accum,
-                &stamp,
-            )
-            .await;
-        }
         let depth = self.real_depth(lane);
         let gate_handoff = self.gate_handoff(lane);
         let result_check = self.result_check(lane);

@@ -649,7 +649,7 @@ impl LaneRuntime {
     }
 
     /// `schedule::idle_since` for `lane`. `None` too for a lane with no chat here: it is starting, or it
-    /// runs in a worker process or on another machine, where its open calls are not counted.
+    /// runs on another machine, where its open calls are not counted.
     pub(crate) fn idle_since(&self, lane: &str, slots: &Slots) -> Option<u64> {
         let live = self.live.borrow();
         let chat = live.get(lane)?.chat.as_ref()?;

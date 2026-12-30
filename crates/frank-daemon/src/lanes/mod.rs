@@ -4,6 +4,7 @@
 pub mod activity;
 pub mod agent_tree;
 pub mod external;
+mod frank_path;
 pub mod git_peer;
 pub mod judge_flags;
 pub mod outage;
@@ -18,7 +19,6 @@ pub mod report_file;
 pub mod settle;
 pub(crate) mod settings_watch;
 mod unit_seat;
-mod worker_process;
 
 pub use agent_tree::rows;
 pub use external::lanes_in_flight;

@@ -40,10 +40,6 @@ the rollup and, for the newest window the rollup does not cover, the `call` rows
   Trigger grouping always reads the `call` rows, so the groups sum to the total, and it runs the
   catch-up first, so a lane call the live write left `unknown` is stamped before the groups print. Example:
   `frank usage --since 24h --group-by trigger`.
-
-  With `lanes.workerProcess` on (off by default), a read-only lane runs as a separate `frank -p`
-  child whose session header names no lane, so its calls group as `chat`, not by the lane's
-  trigger.
 - `task`: the task a call worked on, with its tokens and cost: `frank usage --since 24h --by task`
   (`--by` is short for `--group-by`). The name is `lane_runs.unit` in the sessions archive, read at
   report time through the call's session: the `fix/<unit>` branch, else the lane's label. A reviewer

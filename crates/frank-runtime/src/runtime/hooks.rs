@@ -391,13 +391,8 @@ pub(super) fn project_rules(
 pub(super) fn shared_approvals(
     target: Option<&frank_lanes::children::ApprovalTarget>,
     requester: &str,
-    overrides: &crate::overrides::RunOverrides,
 ) -> Option<frank_agent::safety_gate::SharedApprovals> {
-    // A read-only worker runs in print mode without a LaneSpec.
-    let (target, requester) = match &overrides.worker_approvals {
-        Some((target, name)) => (target, name.as_str()),
-        None => (target?, requester),
-    };
+    let target = target?;
     Some(frank_agent::safety_gate::SharedApprovals {
         dir: target.dir.clone(),
         session: target.session.clone(),
