@@ -96,6 +96,18 @@ Each cell writes one folder, `--results/runs/<scenario>--<arm>--r<rep>/`. It hol
 
 A real run also appends a row to `seen.tsv` beside the simulator script. That file is tracked, so a real run leaves a one-line repo diff. A scenario already in seen.tsv needs `--rerun-because "<what changed>"`, which is refused when empty, or a different id.
 
+### One role alone: an instruction or tool change
+
+To compare two texts of one role, or two tool sets, do not run whole teams. Use `tools/pot-sim/lab.sh` as docs/pot-sim.md, "Test one role alone", says. An instruction change is three commands, with `FRANK_BIN` exported:
+
+```
+bash tools/pot-sim/lab.sh up NAME SCENARIOS
+bash tools/pot-sim/lab.sh compare NAME diag-plain EDITED --reps 3 --budget-usd 0.3 --cap-usd 2
+bash tools/pot-sim/lab.sh down NAME
+```
+
+It makes its own scratch agent dir and a sandboxed scratch daemon (macOS), so the Launch and Cleanup steps here do not apply to it. A tool change uses `lab.sh run` with two arms, such as `--arm diag-cells,diag-plain`.
+
 ### Which mode a unit needs
 
 A prompt, playbook, role, skill or model change takes Real mode, because only a real lane runs the prompt.
