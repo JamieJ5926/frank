@@ -437,6 +437,7 @@ async fn connect_entries(
         let task_name = name.clone();
         let task_config = config.clone();
         let task = tokio::spawn(async move {
+            let cancel = CancellationToken::new();
             let target = ConnectTarget {
                 app: &app,
                 caps: &caps,
@@ -445,6 +446,7 @@ async fn connect_entries(
                 cwd: &cwd,
                 agent_dir: &agent_dir,
                 root_session_id: &root,
+                cancel: &cancel,
             };
             if dormant
                 && task_config.frank.is_none()
@@ -485,26 +487,28 @@ async fn join_connects(
 
 /// Where one connect reaches its server: the settings it reads, the supervisor that runs a stdio
 /// child, and the directories a row resolves against.
-struct ConnectTarget<'a> {
-    app: &'a McpConfig,
-    caps: &'a McpSettings,
-    children: &'a ChildrenConfig,
-    supervisor: &'a Arc<SupervisorHandle>,
-    cwd: &'a Path,
-    agent_dir: &'a Path,
-    root_session_id: &'a str,
+pub struct ConnectTarget<'a> {
+    pub app: &'a McpConfig,
+    pub caps: &'a McpSettings,
+    pub children: &'a ChildrenConfig,
+    pub supervisor: &'a Arc<SupervisorHandle>,
+    pub cwd: &'a Path,
+    pub agent_dir: &'a Path,
+    pub root_session_id: &'a str,
+    /// Stops the connect when the caller's run is interrupted.
+    pub cancel: &'a CancellationToken,
 }
 
 /// Connects one server and gives up after `startup_wait_secs`. On the cap the connect is
 /// cancelled, and a client that connected anyway is stopped, so its child does not outlive the
 /// failure. The error names the cap.
-async fn connect_within(
+pub async fn connect_within(
     name: &str,
     config: &McpServerConfig,
     target: &ConnectTarget<'_>,
 ) -> Result<McpClient, String> {
     let app = target.app;
-    let cancel = CancellationToken::new();
+    let cancel = target.cancel.child_token();
     let mut connect = pin!(McpClient::connect(
         name,
         config,

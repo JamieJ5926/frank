@@ -17,7 +17,7 @@ use frank_mcp::mcp::config::{
     self, ExtScope, LoadedMcpConfig, McpExposure, McpServerEntry, McpTransport,
 };
 use frank_mcp::mcp::oauth::{self, AuthState};
-use frank_mcp::mcp::{ServerState, join_failure};
+use frank_mcp::mcp::{ConnectTarget, ServerState, connect_within, join_failure};
 use frank_settings::eval::ExtensionsSettings;
 use frank_settings::mcp::McpSettings;
 use frank_settings::secrets::SecretsSettings;
@@ -381,19 +381,17 @@ async fn connect_one(
     agent_dir: PathBuf,
     cancel: CancellationToken,
 ) -> Row {
-    let outcome = McpClient::connect(
-        &entry.name,
-        &entry.config,
-        &app,
-        &children,
-        &supervisor,
-        &cwd,
-        ROOT_SESSION_ID,
-        &agent_dir,
-        &caps,
-        &cancel,
-    )
-    .await;
+    let target = ConnectTarget {
+        app: &app,
+        caps: &caps,
+        children: &children,
+        supervisor: &supervisor,
+        cwd: &cwd,
+        agent_dir: &agent_dir,
+        root_session_id: ROOT_SESSION_ID,
+        cancel: &cancel,
+    };
+    let outcome = connect_within(&entry.name, &entry.config, &target).await;
     let auth = oauth::auth_state(&entry.config, &agent_dir, &entry.name);
     match outcome {
         Ok(client) => {
