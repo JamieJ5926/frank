@@ -109,7 +109,7 @@ pub fn run(from: Option<&str>, trust_override: Option<bool>) -> Result<()> {
         .iter()
         .map(|found| (found.name.clone(), found.definition.clone()))
         .collect();
-    mcp_manage::insert(&target, &definitions)?;
+    mcp_manage::insert(&target, &definitions, &setup.app.mcp)?;
     for found in &found {
         println!("imported {} from {}", found.name, found.source.display());
     }

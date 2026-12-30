@@ -7,7 +7,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use frank_mcp::mcp::config::validate_definition;
+use frank_mcp::mcp::config::{check_name_conflict, validate_definition};
 use frank_runtime::runtime::setup::Setup;
 use serde_json::{Map, Value};
 
@@ -16,10 +16,13 @@ pub fn add(trust: Option<bool>, name: &str, definition: &str) -> Result<()> {
     let value: Value = serde_json::from_str(definition).context("invalid server JSON")?;
     validate_definition(name, value.clone(), &setup.app.mcp).map_err(anyhow::Error::msg)?;
     let path = setup.agent_dir.join(&setup.app.mcp.config_file);
+    let mcp = &setup.app.mcp;
     update(&path, |servers| {
         if servers.contains_key(name) {
             bail!("MCP server {name:?} already exists");
         }
+        check_name_conflict(name, servers.keys().map(String::as_str), mcp)
+            .map_err(anyhow::Error::msg)?;
         servers.insert(name.to_owned(), value);
         Ok(())
     })?;
@@ -29,12 +32,18 @@ pub fn add(trust: Option<bool>, name: &str, definition: &str) -> Result<()> {
 
 /// Adds every definition the file does not already hold, in one locked write, so an interrupted
 /// import never leaves half the servers behind.
-pub fn insert(path: &Path, definitions: &[(String, Value)]) -> Result<()> {
+pub fn insert(
+    path: &Path,
+    definitions: &[(String, Value)],
+    mcp: &frank_config::app::McpConfig,
+) -> Result<()> {
     update(path, |servers| {
         for (name, definition) in definitions {
             if servers.contains_key(name) {
                 bail!("MCP server {name:?} already exists");
             }
+            check_name_conflict(name, servers.keys().map(String::as_str), mcp)
+                .map_err(anyhow::Error::msg)?;
             servers.insert(name.clone(), definition.clone());
         }
         Ok(())

@@ -484,15 +484,7 @@ fn add_server(
         return Ok(());
     }
     let config = validate(name, entry, mcp)?;
-    if let Some(other) = servers
-        .iter()
-        .find(|other| other.name != name && namespace(&other.name) == namespace(name))
-    {
-        return Err(fill(
-            &mcp.text.conflicting_name,
-            &[("name", name), ("other", other.name.as_str())],
-        ));
-    }
+    check_name_conflict(name, servers.iter().map(|server| server.name.as_str()), mcp)?;
     let server = McpServerEntry {
         name: name.to_owned(),
         scope,
@@ -510,6 +502,25 @@ fn add_server(
 /// Server names that differ only by `-` and `_` would share one tool namespace.
 fn namespace(name: &str) -> String {
     name.replace('-', "_")
+}
+
+/// The error `load` reports when a new server name shares a tool namespace with another configured
+/// server (the names differ only by `-` and `_`). `Ok` when no other name conflicts.
+pub fn check_name_conflict<'a>(
+    name: &str,
+    existing: impl IntoIterator<Item = &'a str>,
+    mcp: &frank_config::app::McpConfig,
+) -> Result<(), String> {
+    match existing
+        .into_iter()
+        .find(|other| *other != name && namespace(other) == namespace(name))
+    {
+        Some(other) => Err(fill(
+            &mcp.text.conflicting_name,
+            &[("name", name), ("other", other)],
+        )),
+        None => Ok(()),
+    }
 }
 
 fn apply_override(
