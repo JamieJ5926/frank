@@ -2277,7 +2277,7 @@ impl LaneRuntime {
         let (mut cut_messages, mut cut_waits, mut cut_jobs) = (Vec::new(), Vec::new(), Vec::new());
         if resume.is_some() {
             let bound = self.settings().get::<LanesSettings>().yield_job_wait_secs;
-            let history = chat.history_once()?;
+            let history = chat.seeded_history();
             for job_id in crate::registry::cut_foreground_jobs(&chat, &history) {
                 release();
                 eprintln!("frank-daemon: lane {lane} waits for job {job_id}, a foreground command the restart cut");
@@ -2571,7 +2571,8 @@ impl LaneRuntime {
                 let attempt = u64::from(rearm_budget - remaining_rearms) + 1;
                 eprintln!("frank-daemon: lane {lane} yield-nudge attempt={attempt} tools={tools_now} remaining_rearms={remaining_rearms}");
                 let mut nudge = yield_nudge_text(&accum.last_text);
-                if let Ok(history) = chat.history_once() {
+                {
+                    let history = chat.seeded_history();
                     let turn_history = history
                         .iter()
                         .rposition(|message| matches!(message, Message::User(_)))

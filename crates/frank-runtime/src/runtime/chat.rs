@@ -2681,6 +2681,13 @@ impl Chat {
             .messages)
     }
 
+    /// The messages the agent's transcript holds now, cloned, without reading the session file.
+    /// Between runs for a resume this is the window `assemble` installed with `replace_messages`:
+    /// the same `build_session_context_handoff` result `history_once` would rebuild from disk.
+    pub fn seeded_history(&self) -> Vec<Message> {
+        self.agent.with_messages(<[Message]>::to_vec)
+    }
+
     /// When the branch's newest assistant reply was written. See
     /// `SessionManager::last_reply_written_ms`.
     pub fn last_reply_written_ms(&self) -> Result<Option<u64>> {
