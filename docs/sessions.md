@@ -757,6 +757,8 @@ session (`-p` with `-c` or `--session`) keeps the recorded profile. The rule is 
 
 A chat's session folder is named for its working directory: `default_session_dir` gives `<sessions>/--<cwd>--`, with the cwd's leading `/` dropped and each `/`, `\` or `:` written as `-`. When a project moves and a symlink is left at its old path, the folder of that old path is read too. The id lookups (`frank sessions show`, `--session`, `--fork` and `--session-id`) and the `/resume` list for the project read the folder for the current path and every folder of an old path that is a symlink resolving to the project (`linked_session_dirs`, `crates/frank-session/src/session/store/paths.rs`). A folder is taken only when its old path is such a symlink: an unrelated project with the same name is not read, and neither is a folder whose old path is a real directory. New chats are written to the folder for the current path, a fork's copy included, and `-c` continues the newest chat in that folder only.
 
+An id prefix that names more than one session takes the newest and prints a note on stderr with the count and the matching ids; `frank sessions show` and `frank share` resolve ids this way (`SessionManager::find_by_id`).
+
 ## Moving a chat to another machine
 
 - `/attach MACHINE` goes on with the chat on that machine: the same session id, history and model. An empty chat has nothing to carry, so it opens the machine's own newest chat for the directory, or a new one.

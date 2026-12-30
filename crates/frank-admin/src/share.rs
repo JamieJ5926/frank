@@ -110,8 +110,9 @@ pub fn open_with(program: &str, path: &Path) -> Result<(), String> {
     }
 }
 
-/// A path when `target` names one, else the one session in the session directories whose id
-/// starts with it. A prefix that names two sessions is refused rather than guessed.
+/// A path when `target` names one, else the newest session in the session directories whose id
+/// starts with it. A prefix that names two sessions takes the newest and notes the matches on
+/// stderr.
 pub fn resolve(
     target: &str,
     session_dir: Option<&Path>,

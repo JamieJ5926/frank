@@ -1484,27 +1484,45 @@ impl SessionManager {
     }
 
     /// The session file in `dir` whose header id is exactly `id`, else the newest whose id starts
-    /// with `id`. With no such file, the local path of an offloaded session matching `id` the same
-    /// way, so that opening it reports the move.
+    /// with `id`, noting on stderr how many sessions matched and their ids when several did. With
+    /// no such file, the local path of an offloaded session matching `id` the same way, so that
+    /// opening it reports the move.
     pub fn find_by_id(dir: &Path, id: &str) -> Option<PathBuf> {
         let files: Vec<(PathBuf, SessionHeader)> = session_files(dir).collect();
-        files
-            .iter()
-            .find(|(_, header)| header.id == id)
-            .or_else(|| {
-                files
-                    .iter()
-                    .find(|(_, header)| !id.is_empty() && header.id.starts_with(id))
-            })
-            .map(|(path, _)| path.clone())
-            .or_else(|| {
-                let mut moved = moved_matching(dir, id);
-                if moved.is_empty() {
-                    return None;
+        if let Some((path, _)) = files.iter().find(|(_, header)| header.id == id) {
+            return Some(path.clone());
+        }
+        let matches: Vec<&(PathBuf, SessionHeader)> = if id.is_empty() {
+            Vec::new()
+        } else {
+            files
+                .iter()
+                .filter(|(_, header)| header.id.starts_with(id))
+                .collect()
+        };
+        if let Some((path, _)) = matches.first() {
+            let mut ids: Vec<&str> = Vec::new();
+            for (_, header) in &matches {
+                if !ids.contains(&header.id.as_str()) {
+                    ids.push(header.id.as_str());
                 }
-                let index = moved.iter().position(|(found, _)| found == id).unwrap_or(0);
-                Some(moved.swap_remove(index).1)
-            })
+            }
+            if ids.len() > 1 {
+                eprintln!(
+                    "frank: note: session prefix {id} matches {} sessions ({}); using the newest {}",
+                    ids.len(),
+                    ids.join(", "),
+                    ids[0],
+                );
+            }
+            return Some(path.clone());
+        }
+        let mut moved = moved_matching(dir, id);
+        if moved.is_empty() {
+            return None;
+        }
+        let index = moved.iter().position(|(found, _)| found == id).unwrap_or(0);
+        Some(moved.swap_remove(index).1)
     }
 
     /// The sessions in `dir`, newest first.

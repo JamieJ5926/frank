@@ -122,7 +122,7 @@ pub enum LaneCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Spawn one lane to run a task, and print its id and row.
+    /// Spawn one lane to run a task, and print its id; `--json` prints its row instead.
     Spawn(SpawnArgs),
     /// Deliver text to a running lane's inbox, steering it at its next round.
     Send {
