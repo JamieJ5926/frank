@@ -189,14 +189,14 @@ fn remote_path(settings: &Settings, agent_dir: &Path, f: &SilentFaultSettings) -
         .lines()
         .filter(|row| row.get(..19).is_some_and(|stamp| stamp >= cutoff.as_str()))
         .collect();
-    remote_path_check(&rows, f.max_fallback_pct)
+    remote_path_check(&rows, f.max_fallback_pct, f.window_minutes)
 }
 
 /// The rows in the window. A build claim is a row with a `priority=` token. A `fallback=local` row
 /// is a claim that ran on this Mac. Every `why=remote-*` token counts toward its reason, and the most
 /// frequent reason is the top one. The check fails when fallbacks are more than `max_fallback_pct`
 /// percent of the claims.
-fn remote_path_check(rows: &[&str], max_fallback_pct: u64) -> SilentFault {
+fn remote_path_check(rows: &[&str], max_fallback_pct: u64, window_minutes: u64) -> SilentFault {
     let mut claims = 0u64;
     let mut fallback = 0u64;
     let mut reasons: BTreeMap<&str, u64> = BTreeMap::new();
@@ -226,7 +226,7 @@ fn remote_path_check(rows: &[&str], max_fallback_pct: u64) -> SilentFault {
         count: fallback,
         worst: top.to_owned(),
         ok: fallback * 100 <= max_fallback_pct * claims,
-        detail: format!("fallback={fallback} why={top} ({top_count}) mac-share={share:.1}%"),
+        detail: format!("fallback={fallback} why={top} ({top_count}) mac-share={share:.1}% in the last {window_minutes} min; frank status counts build fallbacks over 24 h, machine-wide"),
         fix: REMOTE_FIX.to_owned(),
     }
 }

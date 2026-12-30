@@ -46,7 +46,7 @@ fn judge(archive: &Path, copy: &Path, every_secs: u64) -> Check {
         return Check::pass(
             NAME,
             format!(
-                "warning: copies of {} are off; set backup.sessionsSecs above 0 to turn them on",
+                "copies of {} are off; set backup.sessionsSecs above 0 to turn them on",
                 archive.display()
             ),
         );

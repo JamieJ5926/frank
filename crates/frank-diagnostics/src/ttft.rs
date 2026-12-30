@@ -132,6 +132,9 @@ fn table_text(rows: &[Row]) -> String {
             usage::ms_cell(row.mean_ttft_ms),
         ));
     }
+    if rows.is_empty() {
+        text.push_str("no calls\n");
+    }
     text
 }
 
