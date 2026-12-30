@@ -557,7 +557,8 @@ pub struct Attached {
 
 /// The message for one run: the piped text, then one block per `@file` argument, then `message`;
 /// parts joined by a blank line. An image goes as an image block, sized and encoded as `read` does;
-/// a file with NUL bytes is named with its path, since its bytes are not text; a text file over the
+/// a file with NUL bytes is named with its path, since its bytes are not text; a file that cannot be read
+/// is named with its error and the other parts still go; a text file over the
 /// `read` cut is cut the way `read` cuts it, with a note; an empty file is named.
 pub fn assemble_message(
     message: Option<&str>,
@@ -574,7 +575,10 @@ pub fn assemble_message(
         let shown = path.display();
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
-            Err(error) => bail!("cannot read {shown}: {error}"),
+            Err(error) => {
+                parts.push(format!("[File {shown} not attached: cannot read: {error}]"));
+                continue;
+            }
         };
         if bytes.is_empty() {
             parts.push(format!("[Empty file {shown}]"));
