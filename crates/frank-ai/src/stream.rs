@@ -79,8 +79,8 @@ pub struct StreamOptions {
 /// and the provider's setup failures, such as a failing credential command. A transport failure, a response-header timeout, a non-2xx response or a stream error frame
 /// before the first content block is also an `Err`, a `retry::ProviderError` that `retry` classifies.
 /// Every failure after content ends the reply with an `error` event and an `Error` or `Aborted` stop
-/// reason on the returned message. An account inside its send pause is sent nothing: the call is an
-/// `Err` at once that repeats the provider's refusal.
+/// reason on the returned message. A spent account is sent nothing: the call ends at once with
+/// [`crate::accounts`]'s quota `Err`, unless its key has been replaced since.
 ///
 /// `options.idle.first_token_millis()` bounds the wait for the reply's first content: when it runs
 /// out the request is aborted, the attempt is recorded in the usage ledger, and the
@@ -96,9 +96,49 @@ pub async fn stream(
     ledger: &mut Ledger<'_>,
     on_event: &mut dyn FnMut(AssistantMessageEvent),
 ) -> Result<AssistantMessage> {
-    if let Some(refused) = crate::accounts::refusal(endpoint.row, endpoint.account) {
+    if crate::accounts::refusal(endpoint.row, endpoint.account).is_some() {
+        // Its key may have been replaced since: read it again before refusing. The read is not
+        // kept, so a key replaced after this refusal is read when the mark ends, not the cached one.
+        crate::credentials::reread(endpoint.row, endpoint.account).await;
+        crate::credentials::drop_cached(endpoint.row, endpoint.account);
+        if let Some(refused) = crate::accounts::refusal(endpoint.row, endpoint.account) {
+            return Err(refused.into());
+        }
+    }
+    send(endpoint, options, context, level, cancel, ledger, on_event).await
+}
+
+/// [`stream`] for the request that asks whether a provider answers again: it is sent even past a
+/// payment-error mark, and a reply ends that account's mark. A live 429 hold still waits.
+pub async fn probe(
+    endpoint: Endpoint<'_>,
+    options: StreamOptions,
+    context: &Context,
+    level: ThinkingLevel,
+    cancel: &CancellationToken,
+    ledger: &mut Ledger<'_>,
+    on_event: &mut dyn FnMut(AssistantMessageEvent),
+) -> Result<AssistantMessage> {
+    if let Some(refused) = crate::accounts::probe_refusal(endpoint.row, endpoint.account) {
         return Err(refused.into());
     }
+    let reply = send(endpoint, options, context, level, cancel, ledger, on_event).await?;
+    if !matches!(reply.stop_reason, StopReason::Error | StopReason::Aborted) {
+        crate::accounts::answered(endpoint.row, endpoint.account);
+    }
+    Ok(reply)
+}
+
+/// The call [`stream`] documents, without its spent-account check.
+async fn send(
+    endpoint: Endpoint<'_>,
+    options: StreamOptions,
+    context: &Context,
+    level: ThinkingLevel,
+    cancel: &CancellationToken,
+    ledger: &mut Ledger<'_>,
+    on_event: &mut dyn FnMut(AssistantMessageEvent),
+) -> Result<AssistantMessage> {
     let relay;
     let stripping;
     let provider: &dyn Provider = if endpoint.row.relay.is_some() {

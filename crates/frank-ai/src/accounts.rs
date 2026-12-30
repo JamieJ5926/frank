@@ -22,10 +22,10 @@ use crate::retry::{ProviderError, RetryPolicy};
 mod cooldown;
 mod failure;
 mod local_fallback;
-mod pause;
 mod route_hop;
+mod spent;
 
-pub(crate) use pause::refusal;
+pub(crate) use spent::{answered, probe_refusal, refusal};
 
 use cooldown::{clear_window, extend, next_quota_cooldown};
 pub use failure::credential_failure;
@@ -390,8 +390,8 @@ struct Cooldown {
     /// The last failure was a quota error that named no wait, so nothing says when the holder can
     /// take a call again: its window is only the ladder's guess.
     unstated_quota: bool,
-    /// The open send pauses, per model key, a relayed row's apart. See `pause`.
-    pauses: BTreeMap<String, pause::Pause>,
+    /// The stated waits too long to sit out, per model key; `None` covers the whole account.
+    spent: BTreeMap<Option<String>, spent::Spent>,
 }
 
 /// The cooling windows of every account and account-less row in the process. A daemon runs all its
@@ -516,6 +516,9 @@ pub struct Route {
     bound: Option<String>,
     /// The longest Retry-After a route with nothing else to try waits for. See `limit_wait`.
     max_wait: Duration,
+    /// The account whose payment mark has just ended, due one check: the walk starts at it again
+    /// while it is available, so a funded sibling does not keep the route away from a top-up.
+    check_after_spent: Option<String>,
 }
 
 impl Route {
@@ -566,6 +569,7 @@ impl Route {
             relay_away: None,
             bound: None,
             max_wait: Duration::from_millis(RetryPolicy::default().max_delay_ms),
+            check_after_spent: None,
         };
         route.account = route.start(0);
         Ok(route)
@@ -682,7 +686,8 @@ impl Route {
         };
         let now = frank_types::now_ms();
         if self.moves + 1 < self.usable_from(now).0
-            || (self.next_hop().is_some() && self.fallback_on.admits(failure))
+            || (self.next_hop().is_some()
+                && (self.fallback_on.admits(failure) || self.spent_by_429(now)))
         {
             return;
         }
@@ -713,7 +718,7 @@ impl Route {
 
     /// Whether another account of the step that a 429 limited is free again within `max_wait`: its
     /// cooling window or its hold on the model ends by then, and neither its usage limit, a refused
-    /// login nor a quota error that named no wait keeps it out.
+    /// login, a spent mark nor a quota error that named no wait keeps it out.
     fn other_account_soon(&self, now_ms: u64) -> bool {
         let step = &self.steps[self.hop];
         let model = step.row.model.key().to_string();
@@ -723,6 +728,7 @@ impl Route {
             index != self.account
                 && !row.is_disabled_at(latest)
                 && self.barred(row).is_none()
+                && self.spent_until(self.hop, row, latest).is_none()
                 && cooldowns()
                     .get(&Holder::Account(row.label.clone()))
                     .is_none_or(|cooldown| {
@@ -996,6 +1002,7 @@ impl Route {
         }
         if failure.code != FailureCode::Transport
             && self.moves + 1 < accounts
+            && !self.step_spent(now_ms)
             && !self.leaves_held_step(failure, now_ms)
         {
             self.moves += 1;
@@ -1020,7 +1027,7 @@ impl Route {
                 && self.policy.fallback_after > 0
                 && self.failures >= self.policy.fallback_after);
         if may_move && let Some(hop) = next {
-            if !self.fallback_on.admits(failure) {
+            if !self.fallback_on.admits(failure) && !self.spent_by_429(now_ms) {
                 return Advance::Refused(NOT_ADMITTED);
             }
             // Without this hold the next call returns here: a drop cools none of the step's accounts.
@@ -1056,7 +1063,7 @@ impl Route {
             && step
                 .accounts
                 .iter()
-                .all(|row| self.unavailable(row, now_ms).is_some())
+                .all(|row| self.unavailable(self.hop, row, now_ms).is_some())
             && step
                 .accounts
                 .iter()
@@ -1132,10 +1139,17 @@ impl Route {
             return;
         }
         let accounts = &self.steps[self.hop].accounts;
+        if let Some(label) = self.check_after_spent.clone()
+            && let Some(index) = accounts.iter().position(|row| row.label == label)
+            && self.unavailable(self.hop, &accounts[index], now_ms).is_none()
+        {
+            self.account = index;
+            self.check_after_spent = None;
+        }
         let walk: Vec<(usize, Option<SkipReason>)> = (0..count)
             .map(|offset| {
                 let index = (self.account + offset) % count;
-                (index, self.unavailable(&accounts[index], now_ms))
+                (index, self.unavailable(self.hop, &accounts[index], now_ms))
             })
             .collect();
         // route_for_rows never builds a step whose accounts are all disabled, so `open` is not empty.
@@ -1257,13 +1271,21 @@ impl Route {
     /// 429 opened for it. A route with a later step moves on at once when `fallbackOn` admits a 429, as
     /// `advance_at` does, so such a call does not sit out a hold while a fallback step is open. A
     /// route that stays on its step waits. `None` when the call may go now, or when the hold is longer
-    /// than `max_wait`: the provider is asked, and `settle_limit` ends the call if it still refuses.
+    /// than `max_wait`: the provider is asked, and `settle_limit` ends the call if it still refuses. It is
+    /// `None` too when the account is spent past the hold, so waiting sends nothing.
     pub fn send_wait(&self, now_ms: u64) -> Option<Duration> {
         if self.next_hop().is_some() && self.fallback_on != FallbackOn::UsageLimit {
             return None;
         }
         let model = self.steps[self.hop].row.model.key().to_string();
         let held = (*cooldowns().get(&self.current_holder())?.holds.get(&model)?)?;
+        let account = self.steps[self.hop].accounts.get(self.account);
+        if account.is_some_and(|row| {
+            self.spent_until(self.hop, row, now_ms)
+                .is_some_and(|until| until > held)
+        }) {
+            return None;
+        }
         (held > now_ms)
             .then(|| Duration::from_millis(held - now_ms))
             .filter(|wait| *wait <= self.max_wait)
@@ -1281,12 +1303,14 @@ impl Route {
         }
     }
 
-    /// Why the account cannot take a call at `now_ms`, or `None` when it can.
-    fn unavailable(&self, row: &AccountRow, now_ms: u64) -> Option<SkipReason> {
+    /// Why the account cannot take a call of step `hop` at `now_ms`, or `None` when it can.
+    fn unavailable(&self, hop: usize, row: &AccountRow, now_ms: u64) -> Option<SkipReason> {
         if row.is_disabled_at(now_ms) {
             return Some(SkipReason::Disabled);
         }
-        if cooling_until(&Holder::Account(row.label.clone())).is_some_and(|until| until > now_ms) {
+        if cooling_until(&Holder::Account(row.label.clone())).is_some_and(|until| until > now_ms)
+            || self.spent_until(hop, row, now_ms).is_some()
+        {
             return Some(SkipReason::Cooling);
         }
         self.barred(row)
@@ -1312,7 +1336,7 @@ impl Route {
     fn current_open(&self, now_ms: u64) -> bool {
         let step = &self.steps[self.hop];
         match step.accounts.get(self.account) {
-            Some(row) => self.unavailable(row, now_ms).is_none(),
+            Some(row) => self.unavailable(self.hop, row, now_ms).is_none(),
             None => {
                 !cooling_until(&Holder::of(&step.row, None)).is_some_and(|until| until > now_ms)
             }
@@ -1338,7 +1362,7 @@ impl Route {
         best.map(|(_, index)| index)
     }
 
-    /// When every account on the step is cooling, one outside a send pause is used first, then the one
+    /// When every account on the step is cooling, one outside a spent mark is used first, then the one
     /// whose window ends first. Ties keep walk order.
     fn soonest_cooling(
         &self,
@@ -1352,15 +1376,13 @@ impl Route {
         {
             return None;
         }
-        walk.iter()
-            .map(|&(index, _)| index)
-            .min_by_key(|&index| {
-                let row = &accounts[index];
-                (
-                    self.paused_until(row, now_ms),
-                    cooling_until(&Holder::Account(row.label.clone())),
-                )
-            })
+        walk.iter().map(|&(index, _)| index).min_by_key(|&index| {
+            let row = &accounts[index];
+            (
+                self.spent_until(self.hop, row, now_ms),
+                cooling_until(&Holder::Account(row.label.clone())),
+            )
+        })
     }
 
     /// With `revert = cooldown-expiry`, a route that fell back returns to the primary step as soon
@@ -1371,8 +1393,8 @@ impl Route {
         }
         let primary = &self.steps[0].accounts;
         let open = if self.policy.retry_primary_each_request {
-            // Only a live Retry-After hold on step 0's model keeps the route off it.
-            // The retry branch intentionally bypasses `unavailable()` (quota/usage/auth), keeping only the Retry-After hold and disabled checks.
+            // Only a live Retry-After hold or spent mark on step 0's model keeps the route off it.
+            // The retry branch intentionally bypasses `unavailable()` (quota/usage/auth), keeping only the Retry-After hold, the spent mark and disabled checks.
             // It runs at `begin_call_at` before `repick_at`, which does not apply `revert`, so intra-call retries keep walking.
             let model = self.steps[0].row.model.key().to_string();
             let held = |holder: Holder| hold_live(&holder, &model, now_ms);
@@ -1380,7 +1402,9 @@ impl Route {
                 !held(Holder::of(&self.steps[0].row, None))
             } else {
                 primary.iter().any(|row| {
-                    !row.is_disabled_at(now_ms) && !held(Holder::Account(row.label.clone()))
+                    !row.is_disabled_at(now_ms)
+                        && !held(Holder::Account(row.label.clone()))
+                        && self.spent_until(0, row, now_ms).is_none()
                 })
             }
         } else {
@@ -1391,7 +1415,7 @@ impl Route {
                 && (primary.is_empty()
                     || primary
                         .iter()
-                        .any(|row| self.unavailable(row, now_ms).is_none()))
+                        .any(|row| self.unavailable(0, row, now_ms).is_none()))
         };
         if open {
             let from_hop = self.hop;
@@ -1431,13 +1455,13 @@ impl Route {
         let model = primary.row.model.key();
         let mut accounts = primary.accounts.iter();
         // An account is free, so only the step's own hold keeps the route off it.
-        if !hold && accounts.any(|row| self.unavailable(row, now_ms).is_none()) {
+        if !hold && accounts.any(|row| self.unavailable(0, row, now_ms).is_none()) {
             return format!("primary {model} still held: dropped connections");
         }
         let reasons: Vec<String> = primary
             .accounts
             .iter()
-            .map(|row| match self.unavailable(row, now_ms) {
+            .map(|row| match self.unavailable(0, row, now_ms) {
                 Some(SkipReason::Disabled) => format!("{} {:?}", row.label, SkipReason::Disabled),
                 _ if hold => format!("{} Retry-After hold", row.label),
                 Some(reason) => format!("{} {reason:?}", row.label),
@@ -1458,15 +1482,15 @@ impl Route {
 
     fn record_failure_on(&mut self, holder: Holder, failure: &ProviderError, now_ms: u64) {
         let policy = self.policy;
+        if self.record_spent(&holder, failure, now_ms) {
+            return;
+        }
         // Set before a quota error inside a still-open window returns early.
         cooldowns()
             .entry(holder.clone())
             .or_default()
             .unstated_quota = failure.code == FailureCode::Quota
             && failure.retry_after.is_none_or(|wait| wait.is_zero());
-        if self.pause_on(&holder, failure, now_ms) {
-            return;
-        }
         if failure.code == FailureCode::Quota {
             let mut shared = cooldowns();
             let cooldown = shared.entry(holder.clone()).or_default();
@@ -1474,10 +1498,17 @@ impl Route {
             if cooldown.until.is_some_and(|until| until > now_ms) {
                 return;
             }
+            let cap = if failure.retry_after.is_some_and(|wait| wait > self.max_wait) {
+                // The spent mark already holds this account; capping the window too lets a top-up
+                // be checked within `max_wait` when no revival probe is registered.
+                u64::try_from(self.max_wait.as_millis()).unwrap_or(u64::MAX)
+            } else {
+                policy.quota_max_ms
+            };
             let duration = match failure.retry_after.filter(|wait| !wait.is_zero()) {
                 Some(wait) => u64::try_from(wait.as_millis())
                     .unwrap_or(u64::MAX)
-                    .min(policy.quota_max_ms),
+                    .min(cap),
                 None => {
                     let (duration, level) = next_quota_cooldown(cooldown.level, policy);
                     cooldown.level = level;

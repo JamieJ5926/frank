@@ -61,6 +61,7 @@ fn row_route(
 }
 
 /// Repicks the account `route` starts on, then sends `prompt` once on it and answers the reply's text.
+/// The send is `stream::probe`: even a spent account is sent it, and a reply ends its mark.
 async fn answer(
     mut route: Route,
     prompt: &str,
@@ -83,7 +84,7 @@ async fn answer(
     };
     let mut calls = Vec::new();
     let mut ledger = Ledger::new(0, Purpose::Turn, &mut calls);
-    let reply = frank_ai::stream::stream(
+    let reply = frank_ai::stream::probe(
         Endpoint { row, account },
         StreamOptions {
             cache: CacheOptions {
@@ -121,8 +122,9 @@ async fn answer(
 
 /// Sends the outage probe on `selector`: one request, on the account at offset `account` of the row's
 /// rotation. The rotation covers every account of the row, not only its stored logins, so a recovered
-/// keychain login or saved key behind refused logins is probed too. The daemon passes the next offset
-/// on each due probe (`Outages::take_due`). The daemon decides which errors are still an outage
+/// keychain login or saved key behind refused logins is probed too. The probe is sent even to an
+/// account marked spent, and a reply ends that mark. The daemon passes the next offset on each due
+/// probe (`Outages::take_due`). The daemon decides which errors are still an outage
 /// (`revive::probe_answered`). `disabled` is `disabledProviders`.
 #[allow(clippy::too_many_arguments)]
 pub async fn run(

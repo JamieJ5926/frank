@@ -16,6 +16,7 @@ use std::sync::{LazyLock, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
+use sha2::{Digest, Sha256};
 use tokio::process::Command;
 
 use crate::accounts::{AccountCredential, AccountRow};
@@ -40,7 +41,63 @@ pub async fn api_key_for(row: &ModelRow, account: Option<&AccountRow>) -> Result
         Some(account) => Source::of_account(account),
         None => Source::of_row(row)?,
     };
-    key_for(&row.model.provider, &row.model.id, source).await
+    // A login file is told apart by its write time, not by its token.
+    let file = matches!(source, Source::LoginFile { .. } | Source::Oauth { .. });
+    let key = key_for(&row.model.provider, &row.model.id, source).await?;
+    if !file {
+        digests().insert(
+            digest_name(row, account),
+            Sha256::digest(key.as_bytes()).into(),
+        );
+    }
+    Ok(key)
+}
+
+/// A digest of the key each command, stored or environment credential last gave, by account label
+/// or, for a row's own credential, by `provider/id`. It tells a replaced key from a refused one.
+static DIGESTS: LazyLock<Mutex<HashMap<String, [u8; 32]>>> = LazyLock::new(Mutex::default);
+
+fn digests() -> MutexGuard<'static, HashMap<String, [u8; 32]>> {
+    DIGESTS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn digest_name(row: &ModelRow, account: Option<&AccountRow>) -> String {
+    account.map_or_else(
+        || row.model.key().to_string(),
+        |account| account.label.clone(),
+    )
+}
+
+/// The digest of the key `api_key_for` last returned for the account label or row key `name`.
+pub(crate) fn key_digest(name: &str) -> Option<[u8; 32]> {
+    digests().get(name).copied()
+}
+
+/// Reads the key of `account`, or of the row, again past the cache, so `key_digest` names the key
+/// the next request would send. Only a key this process has read before is read again: a relayed
+/// row reads none here. A login file is left alone: its write time tells a new sign-in.
+pub(crate) async fn reread(row: &ModelRow, account: Option<&AccountRow>) {
+    if matches!(
+        account.map(|account| &account.credential),
+        Some(AccountCredential::LoginFile { .. } | AccountCredential::Oauth { .. })
+    ) || key_digest(&digest_name(row, account)).is_none()
+    {
+        return;
+    }
+    drop_cached(row, account);
+    // A key that cannot be read is not a new key: the caller's refusal stands.
+    let _ = api_key_for(row, account).await;
+}
+
+/// Drops the cached key for `row` and `account`, so the next read sees a replaced key.
+pub(crate) fn drop_cached(row: &ModelRow, account: Option<&AccountRow>) {
+    let label = account.map_or("", |account| account.label.as_str());
+    if let Some(labels) = cache()
+        .get_mut(row.model.provider.as_str())
+        .and_then(|by_id| by_id.get_mut(row.model.id.as_str()))
+    {
+        labels.remove(label);
+    }
 }
 
 /// Returns the fresh login for `account`, resolved the same way `api_key_for` resolves its key: an
@@ -115,13 +172,7 @@ pub fn is_own_key(provider: &str, key: &str) -> bool {
 /// again. A provider calls this when the API answers 401, then calls `api_key_for` once more. An
 /// OAuth login is marked for a refresh instead, since the API rejected its access token.
 pub fn invalidate_for(row: &ModelRow, account: Option<&AccountRow>) {
-    let label = account.map_or("", |account| account.label.as_str());
-    if let Some(labels) = cache()
-        .get_mut(row.model.provider.as_str())
-        .and_then(|by_id| by_id.get_mut(row.model.id.as_str()))
-    {
-        labels.remove(label);
-    }
+    drop_cached(row, account);
     if let Some(AccountRow {
         credential: AccountCredential::Oauth { store },
         ..
