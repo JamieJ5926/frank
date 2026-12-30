@@ -62,6 +62,7 @@ fn config(arg_dir: &Path) -> JobsConfig {
         tool_nice: 0,
         capture_dir: arg_dir.join("jobs"),
         capture_extension: ".log".to_owned(),
+        owner: arg_dir.to_path_buf(),
     }
 }
 
@@ -200,7 +201,7 @@ async fn case_f3(arg_dir: &Path) -> bool {
         capture.display(),
         capture_initial.display()
     );
-    discard_journal(&journal);
+    discard_journal(&journal, arg_dir);
     let alive = process_alive(pgid as i32);
     let journal_text = std::fs::read_to_string(&journal).unwrap_or_default();
     let journal_kept = journal.exists() && journal_text.contains("persist");

@@ -334,9 +334,17 @@ impl Registry {
                 .is_some_and(|name| kept.contains(name));
             if path.extension().is_some_and(|ext| ext == "json") && !keep {
                 if frank_tools::jobs::journal_holds_answers(&path) {
-                    frank_tools::jobs::discard_jobs_keep_answers_sparing(&path, &spared);
+                    frank_tools::jobs::discard_jobs_keep_answers_sparing(
+                        &path,
+                        &spared,
+                        self.lanes.agent_dir(),
+                    );
                 } else {
-                    frank_tools::jobs::discard_journal_sparing(&path, &spared);
+                    frank_tools::jobs::discard_journal_sparing(
+                        &path,
+                        &spared,
+                        self.lanes.agent_dir(),
+                    );
                 }
             }
         }

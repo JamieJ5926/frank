@@ -184,7 +184,7 @@ impl Entry {
 
     /// The journal line for this entry, or `None` for a task: a task runs in the process that
     /// started it, so a reload has nothing to adopt and no exit file to read.
-    fn record(&self, id: &str) -> Option<journal::Record> {
+    fn record(&self, id: &str, owner: &Path) -> Option<journal::Record> {
         if self.task {
             return None;
         }
@@ -204,6 +204,7 @@ impl Entry {
             uncounted: self.uncounted,
             pty: self.pty,
             suppress: self.suppress,
+            owner: Some(owner.to_path_buf()),
         })
     }
 }
@@ -270,7 +271,7 @@ impl State {
         self.entries
             .iter()
             .filter(|(id, _)| !leaving.contains(id))
-            .filter_map(|(id, entry)| entry.record(id))
+            .filter_map(|(id, entry)| entry.record(id, &self.config.owner))
             .collect()
     }
 
@@ -460,6 +461,15 @@ impl Jobs {
     /// under a fresh job id.
     fn adopt_records(&self, state: &mut State, records: Vec<journal::Record>) {
         for record in records {
+            if !journal::owned_by(&record, &state.config.owner) {
+                // This registry's copy of the journal drops a record another agent folder's daemon
+                // wrote, so the notice shows once and the job is neither supervised nor ended here.
+                eprintln!(
+                    "frank: leaving job group {} alone: another agent folder started it",
+                    record.pgid
+                );
+                continue;
+            }
             let same_run = state.entries.get(&record.id).is_some_and(|entry| {
                 entry.pid == record.pgid && entry.started_unix_ms == record.started_unix_ms
             });
@@ -551,6 +561,7 @@ impl Jobs {
             uncounted,
             pty,
             suppress,
+            owner: _,
         } = record;
         let elapsed_ms = unix_ms_now().saturating_sub(started_unix_ms);
         let started = Instant::now()

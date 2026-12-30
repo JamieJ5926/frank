@@ -512,8 +512,18 @@ each session's registry, a session whose turn holds its chat, and each lane's re
 daemon, `frank`, `frank-print`, and a chat restart before its exec) calls `flush_journals`, so the removals queued so
 far are drained before it leaves.
 
+A daemon ends only the jobs its own agent folder's daemon started. Each journal record carries that folder as
+its `owner`, and a record is this daemon's only when its owner is this daemon's agent folder. A record whose
+owner is another agent folder is left alone: `end_jobs` neither kills its group nor removes its capture
+file, logs once that it left the group alone, and drops the record from this folder's copy of the journal;
+a registry that opens a journal (`Jobs::with_journal`) skips such a record the same way instead of adopting
+it. A record written before `owner` existed (an older build) is treated as this daemon's only while its
+capture file lies under this daemon's agent folder; any other legacy record is left alone as above. A
+normal restart, a `daemon stop --force` and start, or a binary swapped in place keep the same agent folder,
+so a daemon still ends or resumes the leftovers of its own earlier run.
+
 When a daemon discards a job journal (`discard_journal` or `discard_jobs_keep_answers` in
-`crates/frank-tools/src/jobs/journal.rs`), `end_jobs` kills each group it records as running and keeps the
+`crates/frank-tools/src/jobs/journal.rs`), `end_jobs` kills each of its own groups it records as running and keeps the
 capture file of a job that wrote no exit file (it was still running), and keeps the capture and `<log>.exit`
 file of any record whose capture file was modified less than 24 hours ago (`CAPTURE_KEEP_SECS`). Every older
 capture and its exit file are queued for removal. A journal with kept records is rewritten with those records only, so

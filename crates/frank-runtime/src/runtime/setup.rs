@@ -957,6 +957,7 @@ impl Setup {
             tool_nice: self.loaded.settings.get::<LanesSettings>().tool_nice,
             capture_dir,
             capture_extension: self.bash.job_capture_extension.clone(),
+            owner: self.agent_dir.clone(),
         };
         let jobs = match jobs {
             Some(existing) => Arc::clone(existing),

@@ -202,7 +202,7 @@ impl LaneRuntime {
                 max_age,
                 self.restart_budget_left(),
                 |row| {
-                    has_running_job(&self.journal_path(&row.id))
+                    has_running_job(&self.journal_path(&row.id), self.agent_dir())
                         || row.transcript.as_deref().is_some_and(tool_call_open)
                         || self.queued_local(row).is_some()
                 },
@@ -977,7 +977,7 @@ impl LaneRuntime {
         for path in entries.flatten().map(|entry| entry.path()) {
             let json = path.extension().is_some_and(|ext| ext == "json");
             if json && !keep.contains(&path) && !self.journal_owned(&path) {
-                discard_journal(&path);
+                discard_journal(&path, self.agent_dir());
             }
         }
     }
@@ -1722,7 +1722,7 @@ impl LaneRuntime {
             self.settings.get::<frank_settings::bash::BashSettings>().kill_grace_ms,
         );
         crate::lanes::settle::spawn_stop_lane(self.lane_scope(), lane.to_owned(), grace);
-        discard_journal(&self.journal_path(lane));
+        discard_journal(&self.journal_path(lane), self.agent_dir());
     }
 
     /// Runs a held lane once more on the chat its hold kept, so the completions its children

@@ -58,6 +58,11 @@ pub(super) struct Record {
     /// existed did not.
     #[serde(default)]
     pub(super) suppress: bool,
+    /// The agent folder of the daemon that started the job. A daemon ends only groups whose record
+    /// names its own agent folder. A line written before this field existed has none, and is taken
+    /// as this folder's only while its capture lies under this agent folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) owner: Option<PathBuf>,
 }
 
 /// A settled job's end as the journal writes it: `{"kind": "exited", "code": N}`, or `timedOut`,
@@ -371,21 +376,22 @@ pub fn journal_session_ids(path: &Path) -> Vec<String> {
 /// How long a settled job's capture is kept after the journal that named it is discarded.
 const CAPTURE_KEEP_SECS: u64 = 24 * 60 * 60;
 
-/// Ends a journal. A group its file records as running is killed only while its leader is still
-/// the process the record names, so a reused pid is never signalled, and each group killed is logged
-/// on stderr, since nothing else reports that a job died. A record whose capture is kept stays in
-/// the journal, which is rewritten with those records only so a later discard revisits it; with no
+/// Ends a journal. A group its file records as running is killed only while the record names this
+/// agent folder as its owner and its leader is still the process the record names, so another agent
+/// folder's job is never signalled and a reused pid is never signalled, and each group killed is
+/// logged on stderr, since nothing else reports that a job died. A record whose capture is kept
+/// stays in the journal, which is rewritten with those records only so a later discard revisits it; with no
 /// record kept, the journal is removed. A removal that fails is left behind: nothing can act on it
 /// here, and a leftover file costs only disk space.
-pub fn discard_journal(path: &Path) {
-    discard_journal_sparing(path, &[]);
+pub fn discard_journal(path: &Path, agent_dir: &Path) {
+    discard_journal_sparing(path, &[], agent_dir);
 }
 
 /// `discard_journal`, except the records whose group id is in `spared`: a kept journal holds those
 /// jobs, so their groups and captures are left as they are.
-pub fn discard_journal_sparing(path: &Path, spared: &[i32]) {
+pub fn discard_journal_sparing(path: &Path, spared: &[i32], agent_dir: &Path) {
     let journal = load(path);
-    let kept = end_jobs(path, journal.records, spared);
+    let kept = end_jobs(path, journal.records, spared, agent_dir);
     if kept.is_empty() {
         let _ = std::fs::remove_file(path);
     } else if let Err(error) = write(path, journal.next_id, &kept, &[]) {
@@ -398,15 +404,15 @@ pub fn discard_journal_sparing(path: &Path, spared: &[i32]) {
 
 /// Ends the jobs a journal names, as `discard_journal` does, and keeps its ask answers: the file is
 /// rewritten with the kept records and the answer lines, or removed when it holds neither.
-pub fn discard_jobs_keep_answers(path: &Path) {
-    discard_jobs_keep_answers_sparing(path, &[]);
+pub fn discard_jobs_keep_answers(path: &Path, agent_dir: &Path) {
+    discard_jobs_keep_answers_sparing(path, &[], agent_dir);
 }
 
 /// `discard_jobs_keep_answers`, except the records whose group id is in `spared`, as
 /// `discard_journal_sparing` does.
-pub fn discard_jobs_keep_answers_sparing(path: &Path, spared: &[i32]) {
+pub fn discard_jobs_keep_answers_sparing(path: &Path, spared: &[i32], agent_dir: &Path) {
     let journal = load(path);
-    let kept = end_jobs(path, journal.records, spared);
+    let kept = end_jobs(path, journal.records, spared, agent_dir);
     if kept.is_empty() && journal.answers.is_empty() {
         let _ = std::fs::remove_file(path);
     } else if let Err(error) = write(path, journal.next_id, &kept, &journal.answers) {
@@ -422,23 +428,33 @@ pub fn discard_jobs_keep_answers_sparing(path: &Path, spared: &[i32]) {
 /// than 24 hours keeps its capture and exit file. The records whose capture stays are returned so the
 /// caller writes them back into the journal. A persist record is returned whole and never killed or
 /// deleted: its service outlives the registry that journaled it.
-fn end_jobs(path: &Path, records: Vec<Record>, spared: &[i32]) -> Vec<Record> {
-    let records: Vec<Record> = records
+fn end_jobs(path: &Path, records: Vec<Record>, spared: &[i32], agent_dir: &Path) -> Vec<Record> {
+    let mut kept = Vec::new();
+    for record in records
         .into_iter()
         .filter(|record| !spared.contains(&(record.pgid as i32)))
-        .collect();
-    let mut alive = Vec::with_capacity(records.len());
-    for record in &records {
+    {
         if record.service == Some(ServiceMode::Persist) {
-            alive.push(false);
+            kept.push(record);
+            continue;
+        }
+        if !owned_by(&record, agent_dir) {
+            // Another agent folder's daemon started this job. This folder's copy of the journal
+            // drops the record, so the notice shows once, and neither the group nor its capture
+            // is touched.
+            eprintln!(
+                "frank: leaving job group {} from journal {} alone: another agent folder started it",
+                record.pgid,
+                path.display()
+            );
             continue;
         }
         let running = read_exit(&record.output).is_none();
         let same_leader = record
             .leader_start
             .is_some_and(|start| start_time(record.pgid as i32) == Some(start));
-        alive.push(running && same_leader);
-        if running && same_leader {
+        let alive = running && same_leader;
+        if alive {
             eprintln!(
                 "frank: killing job group {} from journal {}: no daemon resumes it",
                 record.pgid,
@@ -447,13 +463,6 @@ fn end_jobs(path: &Path, records: Vec<Record>, spared: &[i32]) -> Vec<Record> {
             if let Some(group) = Pgid::new(record.pgid) {
                 kill_group(group);
             }
-        }
-    }
-    let mut kept = Vec::new();
-    for (record, alive) in records.into_iter().zip(alive) {
-        if record.service == Some(ServiceMode::Persist) {
-            kept.push(record);
-            continue;
         }
         let fresh = std::fs::metadata(&record.output)
             .ok()
@@ -474,6 +483,29 @@ fn end_jobs(path: &Path, records: Vec<Record>, spared: &[i32]) -> Vec<Record> {
     kept
 }
 
+/// Whether `record` names a job that the daemon whose agent folder is `agent_dir` started: its
+/// owner is that folder, or, for a record written before `owner` existed, its capture lies under
+/// it.
+pub(super) fn owned_by(record: &Record, agent_dir: &Path) -> bool {
+    match &record.owner {
+        Some(owner) => same_dir(owner, agent_dir),
+        None => {
+            match (std::fs::canonicalize(&record.output), std::fs::canonicalize(agent_dir)) {
+                (Ok(capture), Ok(dir)) => capture.starts_with(dir),
+                _ => false,
+            }
+        }
+    }
+}
+
+fn same_dir(a: &Path, b: &Path) -> bool {
+    a == b
+        || match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        }
+}
+
 /// The group id of every record a journal file holds.
 pub fn job_pgids(path: &Path) -> Vec<i32> {
     load(path).records.iter().map(|record| record.pgid as i32).collect()
@@ -482,8 +514,11 @@ pub fn job_pgids(path: &Path) -> Vec<i32> {
 /// Whether a journal holds a job still running, by the test `discard_journal` kills by: a record with
 /// no exit file whose group leader is still the process the record names. A journal that cannot be read
 /// holds none.
-pub fn has_running_job(path: &Path) -> bool {
-    load(path).records.iter().any(leader_runs)
+pub fn has_running_job(path: &Path, agent_dir: &Path) -> bool {
+    load(path)
+        .records
+        .iter()
+        .any(|record| owned_by(record, agent_dir) && leader_runs(record))
 }
 
 /// Whether a record has no exit file and its group leader is still the process it names.

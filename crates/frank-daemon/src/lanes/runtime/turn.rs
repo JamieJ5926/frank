@@ -1601,7 +1601,7 @@ impl LaneRuntime {
                 }
                 self.orch.borrow_mut().set_hold(&lane, false);
                 if let Some(path) = &journal {
-                    discard_journal(path);
+                    discard_journal(path, self.agent_dir());
                 }
             }
         }

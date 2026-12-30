@@ -95,6 +95,8 @@ pub struct JobsConfig {
     pub capture_dir: PathBuf,
     /// The end of a capture file's name, such as `.log`.
     pub capture_extension: String,
+    /// The agent folder of the daemon that owns this registry; each journal record carries it.
+    pub owner: PathBuf,
 }
 
 /// What a job's supervisor needs to build the reply of a bash call that waits on it. The buffer is
