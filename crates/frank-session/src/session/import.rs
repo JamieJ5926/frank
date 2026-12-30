@@ -14,7 +14,7 @@ use frank_types::{
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use super::store::{SessionManager, millis_from_iso8601};
+use super::store::{SessionManager, flush_transcript_writer, millis_from_iso8601};
 
 pub struct Imported {
     /// The new session file.
@@ -81,6 +81,7 @@ fn persist(file: &Path, dir: &Path, mapped: Mapped) -> Result<Imported> {
     for message in mapped.messages {
         session.append_message(message)?;
     }
+    flush_transcript_writer();
     if !path.exists() {
         bail!(
             "{} has no user or assistant message, so no session was written",
