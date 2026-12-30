@@ -4,7 +4,7 @@
 
 use anyhow::Result;
 use frank_types::handover::{Piece, RoundRun, pieces};
-use frank_types::{AssistantContent, Message, UserMessageContent};
+use frank_types::{AssistantContent, Message, UserContent, UserMessageContent};
 use serde_json::Value;
 
 use super::entries::SessionEntry;
@@ -87,10 +87,7 @@ fn message_lines(message: &Message, round_open: bool) -> Vec<String> {
     match message {
         Message::System(system) => vec![format!("System: {}", one_line(&system.content))],
         Message::User(user) => {
-            vec![format!(
-                "User: {}",
-                one_line(&user_message_text(&user.content))
-            )]
+            vec![format!("User: {}", one_line(&content_text(&user.content)))]
         }
         Message::Custom(custom) if custom.custom_type == frank_types::ASK_ROUND_TYPE => {
             // A round Frank started: its one line, never as the user's words.
@@ -125,7 +122,7 @@ fn message_lines(message: &Message, round_open: bool) -> Vec<String> {
             lines
         }
         Message::ToolResult(result) => {
-            let content = user_message_text(&UserMessageContent::Blocks(result.content.clone()));
+            let content = parts_text(&result.content);
             vec![format!(
                 "Tool result: {} failed={} {}",
                 result.tool_call_id,
@@ -156,6 +153,26 @@ fn assistant_lines(text: &str, round_open: bool) -> Vec<String> {
         }
     }
     lines
+}
+
+/// The text of a user message: one text block as stored, blocks joined with a space and a
+/// picture shown as `[image]`, as `frank sessions show` prints them, so no picture is dropped.
+fn content_text(content: &UserMessageContent) -> String {
+    match content {
+        UserMessageContent::Text(text) => text.clone(),
+        UserMessageContent::Blocks(parts) => parts_text(parts),
+    }
+}
+
+fn parts_text(parts: &[UserContent]) -> String {
+    parts
+        .iter()
+        .map(|part| match part {
+            UserContent::Text(text) => text.text.clone(),
+            UserContent::Image(_) => "[image]".to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn one_line(text: &str) -> String {
