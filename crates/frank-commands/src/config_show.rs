@@ -224,23 +224,8 @@ pub async fn run(
 ) -> Result<()> {
     let setup = load_setup(std::env::current_dir()?, trust_override, overlay)?;
     let diagnostics = setup.selected_profile().diagnostics;
-    if !diagnostics.is_empty() {
-        for diagnostic in &diagnostics {
-            eprintln!("error: {diagnostic}");
-        }
-        let requested = format!("profile `{}`", setup.loaded.settings.active_profile);
-        let report = frank_runtime::runtime::setup::config_check::check(
-            &setup.agent_dir,
-            &setup.cwd.join(&setup.app.project_config_dir),
-            Some(setup.seed()),
-        );
-        for finding in report
-            .problems
-            .iter()
-            .filter(|line| line.contains(&requested))
-        {
-            eprintln!("config check: {finding}");
-        }
+    for diagnostic in &diagnostics {
+        eprintln!("error: {diagnostic}");
     }
     let model = Catalog::load(&setup.agent_dir)
         .and_then(|catalog| runtime::default_model_opt(&setup.loaded, &setup.app, &catalog))

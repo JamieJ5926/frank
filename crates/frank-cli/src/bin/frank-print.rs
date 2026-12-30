@@ -31,7 +31,7 @@ use frank_settings::Settings;
 use frank_settings::daemon::{DaemonSettings, PRINT_MALLOC_MARKER};
 use tokio_util::sync::CancellationToken;
 
-const USAGE: &str = "usage: frank-print [-p] [--mode json|text] [--model M] [--account A] [--approve|--no-approve] [--print-thoughts] [--no-session] [-c] [--session ID] [--list-models [PAT]] [--version] [--] MESSAGE...";
+const USAGE: &str = "usage: frank [-p] [--mode json|text] [--model M] [--account A] [--approve|--no-approve] [--print-thoughts] [--no-session] [-c] [--session ID] [--list-models [PAT]] [--version] [--] MESSAGE...";
 
 #[derive(Default)]
 struct Cli {
@@ -126,7 +126,7 @@ fn main() -> ExitCode {
     let cli = match parse(&argv) {
         Ok(cli) => cli,
         Err(reason) => {
-            eprintln!("frank-print: {reason}\n{USAGE}");
+            eprintln!("frank: {reason}\n{USAGE}");
             return ExitCode::from(2);
         }
     };
@@ -157,7 +157,7 @@ fn main() -> ExitCode {
         .filter(|turn| !turn.trim().is_empty())
         .collect();
     if turns.is_empty() {
-        eprintln!("frank-print: no message\n{USAGE}");
+        eprintln!("frank: no message: pass one as an argument, after -p, or on stdin\n{USAGE}");
         return ExitCode::from(2);
     }
     let overrides = print_options::print_options(
