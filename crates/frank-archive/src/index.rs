@@ -945,50 +945,58 @@ fn run_writer(path: &Path, receiver: Receiver<Job>, requeue: Sender<Job>) {
     let mut retired: Vec<Connection> = Vec::new();
     let mut last_drain: Option<Instant> = None;
     loop {
-        let first = match receiver.recv() {
+        let mut first = match receiver.recv() {
             Ok(job) => job,
             Err(_) => return,
         };
-        let mut batch = vec![first];
-        while let Ok(job) = receiver.try_recv() {
-            batch.push(job);
-        }
-        for job in &batch {
-            // A panicked job is logged and the writer goes on; a panicked catch-up ends its chain.
-            let written = panic::catch_unwind(AssertUnwindSafe(|| {
-                write_one(&mut held, &mut retired, path, job)
-            }));
-            match written {
-                Ok(Some(next)) => {
-                    let _ = requeue.send(next);
-                }
-                Ok(None) => {}
-                Err(_) => {
-                    eprintln!(
-                        "frank: index writer: a {} panicked; the writer goes on with the next job",
-                        job.kind()
-                    );
-                    job_failed(
-                        job,
-                        path,
-                        anyhow::anyhow!(
-                            "the day spend reading panicked; the index writer went on with the next job"
-                        ),
-                    );
+        loop {
+            let mut batch = vec![first];
+            while let Ok(job) = receiver.try_recv() {
+                batch.push(job);
+            }
+            for job in &batch {
+                // A panicked job is logged and the writer goes on; a panicked catch-up ends its chain.
+                let written = panic::catch_unwind(AssertUnwindSafe(|| {
+                    write_one(&mut held, &mut retired, path, job)
+                }));
+                match written {
+                    Ok(Some(next)) => {
+                        let _ = requeue.send(next);
+                    }
+                    Ok(None) => {}
+                    Err(_) => {
+                        eprintln!(
+                            "frank: index writer: a {} panicked; the writer goes on with the next job",
+                            job.kind()
+                        );
+                        job_failed(
+                            job,
+                            path,
+                            anyhow::anyhow!(
+                                "the day spend reading panicked; the index writer went on with the next job"
+                            ),
+                        );
+                    }
                 }
             }
-        }
-        // Commits remain immediately visible through WAL and SQLite automatic checkpointing handles
-        // WAL growth between rate-limited explicit drains.
-        if let Some((conn, _)) = held.as_ref() {
-            let now = Instant::now();
-            if last_drain.is_none()
-                || last_drain.is_some_and(|last| {
-                    now.duration_since(last) >= Duration::from_secs(WAL_DRAIN_INTERVAL_SECS)
-                })
-            {
-                drain_wal(conn);
-                last_drain = Some(now);
+            // With automatic checkpointing off on this connection, the explicit drain is what moves
+            // committed frames into the database. While work is queued, keep the rate limit; when the
+            // queue is empty the writer is about to block in recv(), so drain before going to sleep.
+            let next = receiver.try_recv();
+            if let Some((conn, _)) = held.as_ref() {
+                let now = Instant::now();
+                let due = last_drain.is_none()
+                    || last_drain.is_some_and(|last| {
+                        now.duration_since(last) >= Duration::from_secs(WAL_DRAIN_INTERVAL_SECS)
+                    });
+                if due || next.is_err() {
+                    drain_wal(conn);
+                    last_drain = Some(now);
+                }
+            }
+            match next {
+                Ok(job) => first = job,
+                Err(_) => break,
             }
         }
     }
@@ -1080,7 +1088,13 @@ fn write_job(
         Some(held) => held,
         None => {
             let opened = file_id(path);
-            (open(path, WRITER_BUSY_TIMEOUT_MS)?, opened)
+            let conn = open(path, WRITER_BUSY_TIMEOUT_MS)?;
+            // SQLite's automatic checkpoint copies every pending WAL frame into the database inside
+            // whichever commit crosses the page threshold. After a reader has held the log back that
+            // is a long write inside one call's write, which the writer's timer counts. The writer
+            // drains the WAL itself after each batch (`drain_wal`), outside the jobs.
+            conn.pragma_update(None, "wal_autocheckpoint", 0)?;
+            (conn, opened)
         }
     };
     // A panic that unwound through `conn` would drop the last connection to a WAL database by name
@@ -1173,6 +1187,9 @@ fn write_rows(conn: &Connection, path: &Path, job: &Job) -> anyhow::Result<Optio
         }
         Job::EnsureWideIndex { .. } => metrics::schema::ensure_wide_index(conn)?,
         Job::Flush { reply } => {
+            // The caller waits for this reply before exiting; checkpoint first so committed frames
+            // are not left for a later connection.
+            drain_wal(conn);
             let _ = reply.send(());
             return Ok(None);
         }
