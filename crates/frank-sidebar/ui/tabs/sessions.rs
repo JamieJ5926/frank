@@ -652,9 +652,10 @@ fn body(snap: &SessionSnapshot, width: u16) -> Body {
     } else {
         "n/a".to_owned()
     };
-    let subtitle = match snap.daemon {
-        DaemonAvailability::Available => "daemon · roots and projects",
-        DaemonAvailability::Unavailable => "daemon unavailable · disk only",
+    let subtitle = match (snap.loaded, snap.daemon) {
+        (false, _) => "loading",
+        (true, DaemonAvailability::Available) => "daemon · roots and projects",
+        (true, DaemonAvailability::Unavailable) => "daemon unavailable · disk only",
     };
     let head = [
         section_header("Sessions", usize::from(width), subtitle),

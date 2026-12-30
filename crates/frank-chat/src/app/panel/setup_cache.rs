@@ -52,11 +52,12 @@ static SETUP_STALE: Notify = Notify::const_new();
 /// Set when that signal is taken, until the next pull of the Models rows takes it.
 static STALE_LANDED: AtomicBool = AtomicBool::new(false);
 
-/// Waits until a publish would draw something no other event announces: the first session list, or
-/// settings a background walk found changed.
+/// Waits until a publish would draw something no other event announces: the first session list, a
+/// daemon probe's answer, or settings a background walk found changed.
 pub(in crate::app) async fn publish_inputs_landed() {
     tokio::select! {
         () = session_listings_landed() => {}
+        () = crate::app::sidebar_feed::sessions::probe_answered() => {}
         () = SETUP_STALE.notified() => STALE_LANDED.store(true, Ordering::Release),
     }
 }

@@ -10,6 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use tokio::sync::Notify;
+
 use frank_ai::catalog::USER_MODELS_FILE;
 use frank_archive::metrics;
 use frank_archive::metrics::query::{Filter, GroupBy, Report};
@@ -46,6 +48,14 @@ struct Held {
 
 static HELD: Mutex<Option<Held>> = Mutex::new(None);
 static IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+/// Signalled when a daemon probe stores its answer in HELD, so an idle chat publishes it.
+static PROBE_ANSWERED: Notify = Notify::const_new();
+
+/// Waits until a daemon probe has stored its answer. The publish reads HELD only when it runs, and
+/// nothing else announces the answer on an idle chat.
+pub(crate) async fn probe_answered() {
+    PROBE_ANSWERED.notified().await;
+}
 
 pub(super) fn publish(ui: &Ui<'_>) {
     // The chat's own phase, newer than the feed, says whether its session has an open turn. The feed
@@ -62,7 +72,10 @@ pub(super) fn publish(ui: &Ui<'_>) {
         .and_then(|document| Some((document.session.id.as_deref()?, document.session.state)));
     let (listings, loaded, read_failed) = listings(ui);
     let ids: Vec<String> = listings.iter().map(|listing| listing.id.clone()).collect();
-    let (facts, daemon) = held(ui, &ids);
+    let (facts, probed) = held(ui, &ids);
+    // The probe has not answered until `probed` is set: the tab shows its loading state until then.
+    let loaded = loaded && probed.is_some();
+    let daemon = probed.unwrap_or_default();
     let feed = ui.chat.feed();
     let rows = merged_rows(
         &listings,
@@ -158,7 +171,7 @@ fn listings(ui: &Ui<'_>) -> (Arc<Vec<SessionListing>>, bool, bool) {
     session_listings(dir.as_deref(), ui.sample)
 }
 
-fn held(ui: &Ui<'_>, ids: &[String]) -> (HashMap<String, Facts>, DaemonAvailability) {
+fn held(ui: &Ui<'_>, ids: &[String]) -> (HashMap<String, Facts>, Option<DaemonAvailability>) {
     let path = metrics_read(ui.agent_dir).path;
     let signature = format!("{}|{}", path.display(), ids.join(","));
     request(
@@ -179,12 +192,12 @@ fn request(
     busy: Option<u64>,
     socket: PathBuf,
     sample: Duration,
-) -> (HashMap<String, Facts>, DaemonAvailability) {
+) -> (HashMap<String, Facts>, Option<DaemonAvailability>) {
     let (facts, daemon) = {
         let slot = HELD.lock().unwrap();
         match slot.as_ref() {
             Some(held) if held.signature == signature && held.at.elapsed() < sample => {
-                return (held.facts.clone(), held.daemon);
+                return (held.facts.clone(), Some(held.daemon));
             }
             Some(held) => {
                 let facts = if held.signature == signature {
@@ -192,9 +205,9 @@ fn request(
                 } else {
                     HashMap::new()
                 };
-                (facts, held.daemon)
+                (facts, Some(held.daemon))
             }
-            None => (HashMap::new(), DaemonAvailability::Unavailable),
+            None => (HashMap::new(), None),
         }
     };
     if IN_FLIGHT
@@ -251,6 +264,7 @@ fn probe(signature: String, path: PathBuf, ids: Vec<String>, busy: Option<u64>, 
         facts,
         daemon,
     });
+    PROBE_ANSWERED.notify_one();
 }
 
 /// `metrics.busyTimeoutMs` from the settings under `agent_dir`, `None` when they do not load.
