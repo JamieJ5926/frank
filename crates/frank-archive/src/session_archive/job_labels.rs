@@ -281,6 +281,9 @@ const KIND_BACKFILL_DONE: &str = "SELECT EXISTS(SELECT 1 FROM main.label_kind_ba
 /// The one-time restart of the older-run labels for the project, the reviews and the price: older runs were labelled
 /// with no project, no reviews found by folder and no price counted (`folder_project`, `REVIEWS_OF_JOB`).
 const SOURCE_BACKFILL_DONE: &str = "SELECT EXISTS(SELECT 1 FROM main.label_source_backfill WHERE id = 1)";
+/// The one-time restart of the older-run labels for the review head: a review head of 7 to 39 characters was dropped, so
+/// its job got no review head and no size (`REVIEWS_OF_JOB`, `reviews_of`).
+const HEAD_BACKFILL_DONE: &str = "SELECT EXISTS(SELECT 1 FROM main.label_head_backfill WHERE id = 1)";
 
 /// The backlog cursor and the next batch of jobs after it, oldest first.
 fn backlog_batch(conn: &Connection) -> anyhow::Result<((i64, String), Vec<(i64, String)>)> {
@@ -572,7 +575,8 @@ pub(super) fn label_changed_jobs(
     conn.execute(BACKLOG_CURSOR, [])?;
     let kind_due = !conn.query_row(KIND_BACKFILL_DONE, [], |row| row.get::<_, bool>(0))?;
     let source_due = !conn.query_row(SOURCE_BACKFILL_DONE, [], |row| row.get::<_, bool>(0))?;
-    if kind_due || source_due {
+    let head_due = !conn.query_row(HEAD_BACKFILL_DONE, [], |row| row.get::<_, bool>(0))?;
+    if kind_due || source_due || head_due {
         let tx = conn.unchecked_transaction()?;
         if kind_due {
             tx.execute_batch(&format!(
@@ -584,6 +588,12 @@ pub(super) fn label_changed_jobs(
             tx.execute_batch(&format!(
                 "DELETE FROM main.label_history_cursor; \
                  INSERT INTO main.label_source_backfill (id, done_ms) VALUES (1, {now_ms});"
+            ))?;
+        }
+        if head_due {
+            tx.execute_batch(&format!(
+                "DELETE FROM main.label_history_cursor; \
+                 INSERT INTO main.label_head_backfill (id, done_ms) VALUES (1, {now_ms});"
             ))?;
         }
         tx.commit()?;
@@ -1182,7 +1192,7 @@ fn reviews_of(conn: &Connection, lane: &str) -> rusqlite::Result<Vec<Review>> {
         Ok(Review {
             run_id: row.get(0)?,
             started_ms: row.get(1)?,
-            head: head.filter(|head| head.len() == 40 && is_abbrev_hex_sha(head)),
+            head: head.filter(|head| head.len() >= 7 && is_abbrev_hex_sha(head)),
             range: row.get(3)?,
             brief: row.get(4)?,
             model: served_model(models.as_deref(), model.as_deref()),
