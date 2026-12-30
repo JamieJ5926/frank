@@ -26,7 +26,8 @@ use frank_rpc::commands::stdio::{
 use frank_rpc::commands::{self, entries::Op};
 use frank_rpc::host::{Broadcast, Host};
 use frank_rpc::port::{
-    CompactError, CompactionFailed, CycleDirection, ModelCycle, Navigated, ProfileReport, TreeError,
+    CompactError, CompactionFailed, CycleDirection, ModelCycle, Navigated, NothingToCompact,
+    ProfileReport, TreeError,
 };
 use frank_rpc::protocol::{MsgReceipt, QueuedTexts, RpcCompaction, RpcHandoff};
 use frank_session::session::{ForkAt, RewindOutcome, SessionKind, SessionListing};
@@ -824,7 +825,10 @@ impl super::ChatInner {
         };
         let data = reply.map_err(|error| match cancel.is_cancelled() {
             true => CompactError::Cancelled,
-            false => failed(error),
+            false => match NothingToCompact::from_error_text(&format!("{error:#}")) {
+                Some(reason) => CompactError::Nothing(reason),
+                None => failed(error),
+            },
         })?;
         self.refresh().await.map_err(failed)?;
         serde_json::from_value(data).map_err(|error| failed(error.into()))

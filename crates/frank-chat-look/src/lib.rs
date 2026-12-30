@@ -960,8 +960,6 @@ pub struct ChatLook {
     pub compaction_failed_status: String = "compactionFailedStatus",
     /// The reason `/compact` gives when the session is already compacted.
     pub compaction_already_reason: String = "compactionAlreadyReason",
-    /// The reason `/compact` gives when there is too little session to compact.
-    pub compaction_nothing_reason: String = "compactionNothingReason",
     /// The notice after `/compact` is cancelled.
     pub compaction_cancelled_status: String = "compactionCancelledStatus",
     /// The notice a `!` command typed during `/compact` draws. The command stays in the input.

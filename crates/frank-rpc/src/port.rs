@@ -108,6 +108,14 @@ pub enum NothingToCompact {
     KeptTail,
 }
 
+impl NothingToCompact {
+    /// The reason a daemon's refusal text names, when it is one of these. The daemon sends a refusal
+    /// as its message alone, so the client reads the reason back from that text.
+    pub fn from_error_text(text: &str) -> Option<Self> {
+        [Self::TooFewMessages, Self::KeptTail].into_iter().find(|reason| reason.to_string() == text)
+    }
+}
+
 impl fmt::Display for NothingToCompact {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {

@@ -20,7 +20,7 @@ use frank_chat_remote::remote::DAEMON_DRAINING;
 use frank_runtime::panel::{self, CatalogModel, PanelInputs};
 use frank_runtime::runtime::setup::{ROOT_ROLE, Setup, listing, load_rules};
 use frank_sidebar::models_roles_view::RoleSave;
-use frank_rpc::port::{CompactError, ModelChoice, NothingToCompact};
+use frank_rpc::port::{CompactError, ModelChoice};
 use frank_settings::{
     self,
     chat::BusyEnter,
@@ -2051,6 +2051,8 @@ impl super::Ui<'_> {
             Err(error) => {
                 self.restore_held();
                 let texts = self.state.texts();
+                // Nothing to compact is a plain notice, not a failure: a short chat is not an error.
+                let notice = matches!(error, CompactError::Nothing(_));
                 let row = match error {
                     CompactError::Failed(reason) => {
                         texts.compaction_failed_status.replace("{reason}", &reason)
@@ -2058,15 +2060,14 @@ impl super::Ui<'_> {
                     CompactError::Already => texts
                         .compaction_failed_status
                         .replace("{reason}", &texts.compaction_already_reason),
-                    CompactError::Nothing(NothingToCompact::TooFewMessages) => texts
-                        .compaction_failed_status
-                        .replace("{reason}", &texts.compaction_nothing_reason),
-                    CompactError::Nothing(reason @ NothingToCompact::KeptTail) => texts
-                        .compaction_failed_status
-                        .replace("{reason}", &reason.to_string()),
+                    CompactError::Nothing(reason) => reason.to_string(),
                     CompactError::Cancelled => texts.compaction_cancelled_status.clone(),
                 };
-                self.state.push_error(row);
+                if notice {
+                    self.state.push_notice(row);
+                } else {
+                    self.state.push_error(row);
+                }
             }
         }
         self.repush_refusal(refused);

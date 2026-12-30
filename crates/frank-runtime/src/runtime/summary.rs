@@ -909,12 +909,19 @@ impl Chat {
             let session = self.session.borrow();
             let owned = session.compaction_branch()?;
             let branch: Vec<&SessionEntry> = owned.iter().map(AsRef::as_ref).collect();
-            return Err(refusal(
+            // Over the threshold a nothing-to-compact is a failure: the context must compact. Its text
+            // is not the bare reason, so the daemon client reads it back as a failure, not a notice.
+            return Err(match refusal(
                 &branch,
                 &self.cut_settings(),
                 &self.limits,
                 Some(self.bash_run_context_bytes()),
-            ));
+            ) {
+                CompactError::Nothing(reason) if must_cut => CompactError::Failed(format!(
+                    "{reason}; the context is over the compaction threshold, so it must compact"
+                )),
+                refused => refused,
+            });
         };
         Ok(CompactOutcome {
             summary: landed.summary,

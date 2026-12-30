@@ -4,7 +4,7 @@
 //! with the screen that does the work.
 
 use chrono::Utc;
-use frank_rpc::port::{CompactError, NothingToCompact};
+use frank_rpc::port::CompactError;
 use frank_runtime::runtime::setup::Setup;
 use frank_settings::memory::MemorySettings;
 use frank_tui_chat::chat::Look;
@@ -204,24 +204,24 @@ async fn compact(chat: &Chat, setup: &Setup, rest: &str) -> Outcome {
                     &session::group_digits(out.estimated_tokens_after),
                 ),
         ),
-        Err(error) => Outcome::Failed(compact_failure(&texts, error)),
+        Err(error) => compact_outcome(&texts, error),
     }
 }
 
-/// The error row for a compaction that made no summary, the chat's `/compact` wording.
-fn compact_failure(texts: &frank_theme::chat_theme::Look, error: CompactError) -> String {
+/// The outcome of a compaction that made no summary, in the chat's `/compact` wording. Nothing to
+/// compact is a plain line, not a failure: a short chat is not an error.
+fn compact_outcome(texts: &frank_theme::chat_theme::Look, error: CompactError) -> Outcome {
     match error {
-        CompactError::Cancelled => texts.compaction_cancelled_status.clone(),
-        CompactError::Nothing(NothingToCompact::TooFewMessages) => texts
-            .compaction_failed_status
-            .replace("{reason}", &texts.compaction_nothing_reason),
-        CompactError::Nothing(reason @ NothingToCompact::KeptTail) => {
-            texts.compaction_failed_status.replace("{reason}", &reason.to_string())
+        CompactError::Cancelled => Outcome::Failed(texts.compaction_cancelled_status.clone()),
+        CompactError::Nothing(reason) => Outcome::Done(reason.to_string()),
+        CompactError::Already => Outcome::Failed(
+            texts
+                .compaction_failed_status
+                .replace("{reason}", &texts.compaction_already_reason),
+        ),
+        CompactError::Failed(reason) => {
+            Outcome::Failed(texts.compaction_failed_status.replace("{reason}", &reason))
         }
-        CompactError::Already => texts
-            .compaction_failed_status
-            .replace("{reason}", &texts.compaction_already_reason),
-        CompactError::Failed(reason) => texts.compaction_failed_status.replace("{reason}", &reason),
     }
 }
 
