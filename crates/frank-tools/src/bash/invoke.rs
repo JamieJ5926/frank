@@ -291,18 +291,6 @@ impl BashTool {
         // scratch agent dir must not silently reach the live daemon. The inherited name is
         // still removed by `unset()` before the pairs are applied.
         let withheld = self.unset();
-        // BSD grep -r blocks on a FIFO with no writer: skip devices unless GREP_OPTIONS is set.
-        if cfg!(target_os = "macos")
-            && !env.iter().any(|(name, _)| name == "GREP_OPTIONS")
-            && !withheld.iter().any(|name| name == "GREP_OPTIONS")
-            && std::env::var_os("GREP_OPTIONS").is_none()
-        {
-            set_env(
-                &mut env,
-                "GREP_OPTIONS".to_owned(),
-                "--devices=skip".to_owned(),
-            );
-        }
         // The build shims lead the PATH the shell is given after every edit above. A PATH the shell is
         // not given (withheld) gets none.
         let path = match env.iter().rev().find(|(name, _)| name == "PATH") {
