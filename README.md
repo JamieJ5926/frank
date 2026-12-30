@@ -100,7 +100,7 @@ If `frank` is not found, open a new terminal first: the installer adds `~/.local
 2. **Print mode.** `frank -p "your message"` prints the reply and exits. With no account there is no reply: it exits 1 and prints this line, which goes on to name every provider you can sign in to.
 
    ```text
-   frank: no credential: run `frank login <provider>` with one of anthropic, chatgpt, openai, google, ...
+   frank: no credential: run `frank login anthropic` or set ANTHROPIC_API_KEY; other providers: chatgpt, openai, google, openrouter, xai, deepseek, vercel-ai-gateway, zai, mistral, groq, together, cerebras, wafer (`frank login` lists them)
    ```
 
    For a reply with no account, go to step 3.
