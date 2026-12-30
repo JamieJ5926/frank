@@ -23,8 +23,13 @@ type QueuedInputs = Vec<(String, Vec<frank_types::ImageContent>)>;
 /// `ChatState::seed_rosters` reads. A client joining a session needs these, not every message on
 /// the branch.
 fn is_roster_result(result: &frank_types::ToolResultMessage) -> bool {
-    result.tool_name == frank_tools::todo::NAME.as_str()
-        || result.tool_name == frank_tools_lanes::tools::task::NAME.as_str()
+    is_roster_name(&result.tool_name)
+}
+
+/// Whether `name` is a tool whose result the chat's rosters fold.
+fn is_roster_name(name: &str) -> bool {
+    name == frank_tools::todo::NAME.as_str()
+        || name == frank_tools_lanes::tools::task::NAME.as_str()
 }
 
 /// Writes the todo sidecar of `child`, a session just forked from `parent` whose branch is
@@ -2678,6 +2683,15 @@ impl Chat {
             .borrow()
             .build_session_context_handoff(Some(self.bash_run_context_bytes()))?
             .messages)
+    }
+
+    /// The messages the daemon panel's seed reads from the session's context: the `todo` and
+    /// `task` tool results the context keeps, the newest assistant reply and where the newest
+    /// reply ends. Read without building the rest of the context.
+    pub fn panel_seed(&self) -> Result<Vec<Message>> {
+        self.session
+            .borrow()
+            .panel_seed_messages(&|name| is_roster_name(name))
     }
 
     /// The messages the agent's transcript holds now, cloned, without reading the session file.

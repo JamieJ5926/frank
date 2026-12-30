@@ -1630,7 +1630,7 @@ impl Source {
     /// longer holds. Without a panel attached it follows none, so this is also how the last panel's
     /// going releases every session.
     pub fn follow(&mut self, registry: &Registry, attached: bool) {
-        self.follow_seeding(registry, attached, |chat| chat.history_once());
+        self.follow_seeding(registry, attached, |chat| chat.panel_seed());
     }
 
     /// `follow`, with each new watching's seed read through `history`: the daemon reads the chat's

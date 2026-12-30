@@ -53,6 +53,11 @@ impl SessionReader {
         self.session.build_session_context_handoff(bash_run_cap)
     }
 
+    /// `SessionManager::context_message_count` over the copy.
+    pub fn context_message_count(&self) -> Result<usize> {
+        self.session.context_message_count()
+    }
+
     /// `SessionManager::context_page` over the copy.
     pub fn context_page(
         &self,
@@ -75,6 +80,11 @@ impl SessionReader {
     /// `SessionManager::branch_messages_roles` over the copy.
     pub fn branch_messages_roles(&self, roles: &[Role]) -> Result<Vec<Message>> {
         self.session.branch_messages_roles(roles)
+    }
+
+    /// `SessionManager::branch_messages_newest_first` over the copy.
+    pub fn branch_messages_newest_first(&self) -> impl Iterator<Item = Result<Message>> + '_ {
+        self.session.branch_messages_newest_first()
     }
 
     /// `SessionManager::branch_has_message_role` over the copy.

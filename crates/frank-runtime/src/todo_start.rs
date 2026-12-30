@@ -7,6 +7,7 @@
 //! Source: none (new code)
 
 use std::collections::HashSet;
+use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -22,7 +23,7 @@ use frank_types::{
 use tokio_util::sync::CancellationToken;
 
 use crate::prompt::{PromptTexts, Text};
-use frank_session::session::store::SessionManager;
+use frank_session::session::store::{SessionManager, SessionReader};
 use frank_session::session::todo::{TodoList, is_open};
 use frank_settings::todo::TodoSettings;
 use frank_tool_api::todo::{TodoPhase, phases_in};
@@ -100,7 +101,7 @@ impl Progress {
     /// Rebuild the current prompt's counters from its tool batches. A user message after a tool
     /// result or a reply with calls is a steer or harness reminder, not a new prompt. Older
     /// messages can supply the list at the prompt boundary and asks still waiting for an answer.
-    fn from_journal(session: &SessionManager, phases: Vec<TodoPhase>) -> anyhow::Result<Self> {
+    fn from_journal(session: &SessionReader, phases: Vec<TodoPhase>) -> anyhow::Result<Self> {
         let mut progress = Self {
             phases,
             ..Self::default()
@@ -225,7 +226,31 @@ struct TodoStart {
     list: TodoList,
     start_template: String,
     progress_template: String,
-    progress: Mutex<Progress>,
+    progress: Mutex<Seed>,
+}
+
+/// The progress, with the journal it is read from until something first reads it. The journal of
+/// the snapshot is read on the first event or call, not at mount, so an open pays nothing for a
+/// reminder the run has not reached yet; the snapshot is the session as mount saw it, so the
+/// progress is the one mount would have built.
+struct Seed {
+    progress: Progress,
+    journal: Option<SessionReader>,
+    journal_phases: Option<Vec<TodoPhase>>,
+}
+
+impl Deref for Seed {
+    type Target = Progress;
+
+    fn deref(&self) -> &Progress {
+        &self.progress
+    }
+}
+
+impl DerefMut for Seed {
+    fn deref_mut(&mut self) -> &mut Progress {
+        &mut self.progress
+    }
 }
 
 /// The reminder of one agent, empty when it is off.
@@ -243,14 +268,19 @@ pub(crate) fn mount(
     if !settings.reminders || !todo_offered {
         return Ok(Mounted(None));
     }
-    let progress = Progress::from_journal(session, list.phases())?;
+    let phases = list.phases();
+    let reader = session.reader()?;
     Ok(Mounted(Some(Arc::new(TodoStart {
         after: settings.start_after_calls,
         max: settings.reminders_max,
         list,
         start_template: texts.get(Text::TodoStartReminder).to_owned(),
         progress_template: texts.get(Text::TodoCompactionNote).to_owned(),
-        progress: Mutex::new(progress),
+        progress: Mutex::new(Seed {
+            progress: Progress::default(),
+            journal: Some(reader),
+            journal_phases: Some(phases),
+        }),
     }))))
 }
 
@@ -294,8 +324,20 @@ impl Mounted {
 }
 
 impl TodoStart {
-    fn progress(&self) -> MutexGuard<'_, Progress> {
-        self.progress.lock().unwrap_or_else(PoisonError::into_inner)
+    fn progress(&self) -> MutexGuard<'_, Seed> {
+        let mut seed = self.progress.lock().unwrap_or_else(PoisonError::into_inner);
+        if let (Some(reader), Some(phases)) = (seed.journal.take(), seed.journal_phases.take()) {
+            seed.progress = match Progress::from_journal(&reader, phases) {
+                Ok(progress) => progress,
+                Err(error) => {
+                    eprintln!(
+                        "frank: warning: could not read the journal for the todo progress: {error:#}"
+                    );
+                    Progress::default()
+                }
+            };
+        }
+        seed
     }
 
     fn observe(&self, event: &AgentEvent) {

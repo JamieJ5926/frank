@@ -150,11 +150,8 @@ impl RpcChat for Chat {
     }
 
     fn message_count(&self) -> impl Future<Output = Result<usize>> + use<> {
-        let cap = self.bash_run_context_bytes();
-        // Only the length leaves the closure, so the messages are freed on the pool thread.
-        self.read_off_loop(move |reader| {
-            Ok(reader.build_session_context_handoff(Some(cap))?.messages.len())
-        })
+        // The count reads the branch and the entry heads only: no message body is built.
+        self.read_off_loop(move |reader| reader.context_message_count())
     }
 
     fn branch_messages(&self) -> Result<Vec<Message>> {

@@ -775,12 +775,44 @@ struct EntryHead {
     assistant: Option<Arc<AssistantHead>>,
     /// A compaction's `first_kept_entry_id`, where the model's window starts.
     first_kept: Option<Arc<str>>,
-    /// A call entry's lane, `<root session id>#<child id>`, as its body keeps it. Read by
-    /// `SessionManager::call_lanes_after`, so a journal scan reads no body.
-    lane: Option<Arc<str>>,
+    /// What a walker reads of an entry besides its message: a call entry's lane,
+    /// `<root session id>#<child id>`, as its body keeps it (read by
+    /// `SessionManager::call_lanes_after`, so a journal scan reads no body), or a tool result's
+    /// tool name, so a caller that wants only a few tools' results skips the other bodies.
+    extra: Option<Arc<Extra>>,
+}
+
+/// The head-only fact of a call entry or a tool result; the two kinds never share one entry.
+enum Extra {
+    Lane(Arc<str>),
+    Tool { name: Arc<str>, call_id: Arc<str> },
 }
 
 impl EntryHead {
+    /// The lane of a call entry, as its body keeps it.
+    fn lane(&self) -> Option<&str> {
+        match self.extra.as_deref() {
+            Some(Extra::Lane(lane)) => Some(lane),
+            _ => None,
+        }
+    }
+
+    /// The tool name of a tool result.
+    fn tool_name(&self) -> Option<&str> {
+        match self.extra.as_deref() {
+            Some(Extra::Tool { name, .. }) => Some(name),
+            _ => None,
+        }
+    }
+
+    /// The call id a tool result answers.
+    fn tool_call_id(&self) -> Option<&str> {
+        match self.extra.as_deref() {
+            Some(Extra::Tool { call_id, .. }) => Some(call_id),
+            _ => None,
+        }
+    }
+
     fn of(entry: &SessionEntry, models: &mut ModelPool) -> Self {
         let mut head = EntryHead {
             id: Arc::from(entry.id()),
@@ -789,10 +821,16 @@ impl EntryHead {
             timestamp_ms: millis_from_iso8601(entry.timestamp()),
             assistant: None,
             first_kept: None,
-            lane: None,
+            extra: None,
         };
         match entry {
             SessionEntry::Message(message) => {
+                if let Message::ToolResult(result) = &message.message {
+                    head.extra = Some(Arc::new(Extra::Tool {
+                        name: Arc::from(result.tool_name.as_str()),
+                        call_id: Arc::from(result.tool_call_id.as_str()),
+                    }));
+                }
                 if let Message::Assistant(reply) = &message.message {
                     let tool_call_ids = reply
                         .content
@@ -814,7 +852,11 @@ impl EntryHead {
                 head.first_kept = Some(Arc::from(compaction.first_kept_entry_id.as_str()));
             }
             SessionEntry::Call(entry) => {
-                head.lane = entry.call.lane.as_deref().map(Arc::from);
+                head.extra = entry
+                    .call
+                    .lane
+                    .as_deref()
+                    .map(|lane| Arc::new(Extra::Lane(Arc::from(lane))));
             }
             _ => {}
         }
@@ -932,7 +974,7 @@ fn head_bytes(head: &EntryHead, counted: &mut HashSet<*const SessionModel>) -> u
     str_len(&head.id)
         + head.parent_id.as_deref().map_or(0, str_len)
         + head.first_kept.as_deref().map_or(0, str_len)
-        + head.lane.as_deref().map_or(0, str_len)
+        + head.lane().map_or(0, str_len)
         + assistant
         + 8
         + 64
@@ -2176,6 +2218,158 @@ impl SessionManager {
             thinking_level,
             model,
         })
+    }
+
+    /// The number of messages `build_session_context` returns, read from the entry heads without
+    /// building any message. Only a compaction that carries a system message reads its body, to
+    /// count that message.
+    pub fn context_message_count(&self) -> Result<usize> {
+        let branch = self.branch_slots(None);
+        let heads: Vec<&EntryHead> = branch.iter().map(|&index| &self.slots[index].head).collect();
+        let window = context_window(&heads);
+        // The calls the window's assistant replies make: a tool result whose call none of them
+        // answers is dropped from the context (`without_orphaned_tool_results`).
+        let mut called: HashSet<&str> = HashSet::new();
+        for &index in &window {
+            if matches!(heads[index].kind, Kind::Message(Role::Assistant))
+                && let Some(assistant) = &heads[index].assistant
+            {
+                for id in assistant.tool_call_ids.iter() {
+                    called.insert(id.as_str());
+                }
+            }
+        }
+        let mut count = 0;
+        let mut file = None;
+        for (position, &index) in window.iter().enumerate() {
+            let kind = heads[index].kind;
+            if !gives_context(kind) {
+                continue;
+            }
+            match kind {
+                Kind::Message(Role::ToolResult) => {
+                    if heads[index].tool_call_id().is_some_and(|id| called.contains(id)) {
+                        count += 1;
+                    }
+                }
+                Kind::Message(_) => count += 1,
+                Kind::Compaction if position == 0 => {
+                    // The summary, and the checkpoint system message when the compaction has one.
+                    count += 1;
+                    if let SessionEntry::Compaction(compaction) = &*self.body_with(branch[index], &mut file)?
+                        && compaction.system_message.is_some()
+                    {
+                        count += 1;
+                    }
+                }
+                Kind::BranchSummary => count += 1,
+                Kind::BashExecution { exclude_from_context } if !exclude_from_context => {
+                    count += 1;
+                }
+                _ => {}
+            }
+        }
+        Ok(count)
+    }
+
+    /// The messages of `build_session_context` that a panel's roster seed reads: every tool
+    /// result whose tool name `accept` takes that the context keeps (its call is made by a reply
+    /// in the window), the newest assistant reply, and where the newest message that ends a reply
+    /// is not that reply a bare user message at its place, so a walk newest first reads the same
+    /// end. Only those entries' bodies are read; the tool names and call ids come from the heads.
+    /// A prune record's reduced total for the newest reply is applied as `apply_prunes` applies
+    /// it.
+    pub fn panel_seed_messages(&self, accept: &dyn Fn(&str) -> bool) -> Result<Vec<Message>> {
+        let branch = self.branch_slots(None);
+        let heads: Vec<&EntryHead> = branch.iter().map(|&index| &self.slots[index].head).collect();
+        let window = context_window(&heads);
+        // The calls the window's assistant replies make, read from the heads without a body.
+        let mut called: HashSet<&str> = HashSet::new();
+        for &index in &window {
+            if matches!(heads[index].kind, Kind::Message(Role::Assistant))
+                && let Some(assistant) = &heads[index].assistant
+            {
+                for id in assistant.tool_call_ids.iter() {
+                    called.insert(id.as_str());
+                }
+            }
+        }
+        // The newest assistant reply, and the newest message that ends a reply (`end_of`): a
+        // reply ends at an assistant message, a user or custom message, a compaction's summary,
+        // a branch summary, or a `!` run's text. Newest first, so only the newest is read.
+        let mut newest_reply: Option<usize> = None;
+        let mut newest_end: Option<(usize, bool)> = None;
+        for (position, &index) in window.iter().enumerate().rev() {
+            let kind = heads[index].kind;
+            if !gives_context(kind) {
+                continue;
+            }
+            if matches!(kind, Kind::Message(Role::Assistant)) && newest_reply.is_none() {
+                newest_reply = Some(position);
+            }
+            if newest_end.is_none() {
+                match kind {
+                    Kind::Message(Role::Assistant) => newest_end = Some((position, true)),
+                    Kind::Message(Role::User) => newest_end = Some((position, false)),
+                    Kind::Message(_) => {}
+                    Kind::Compaction if position == 0 => newest_end = Some((position, false)),
+                    Kind::BranchSummary => newest_end = Some((position, false)),
+                    Kind::BashExecution { exclude_from_context } if !exclude_from_context => {
+                        newest_end = Some((position, false));
+                    }
+                    _ => {}
+                }
+            }
+            if newest_end.is_some() && newest_reply.is_some() {
+                break;
+            }
+        }
+        let mut picked: Vec<(usize, Message)> = Vec::new();
+        let mut file = None;
+        for (position, &index) in window.iter().enumerate() {
+            match heads[index].kind {
+                Kind::Message(Role::ToolResult) => {
+                    let wanted = heads[index].tool_name().is_some_and(accept);
+                    if !wanted {
+                        continue;
+                    }
+                    if let SessionEntry::Message(entry) = &*self.body_with(branch[index], &mut file)?
+                        && let Message::ToolResult(result) = &entry.message
+                        && called.contains(result.tool_call_id.as_str())
+                    {
+                        picked.push((position, entry.message.clone()));
+                    }
+                }
+                Kind::Message(Role::Assistant) if Some(position) == newest_reply => {
+                    if let SessionEntry::Message(entry) = &*self.body_with(branch[index], &mut file)? {
+                        picked.push((position, entry.message.clone()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some((_, Message::Assistant(reply))) =
+            picked.iter_mut().find(|(_, message)| matches!(message, Message::Assistant(_)))
+        {
+            for (_, record) in self.prune_records(&branch)? {
+                for reduced in &record.replies {
+                    if reduced.message_timestamp == reply.timestamp {
+                        reply.usage.total_tokens = Some(reduced.total_tokens);
+                    }
+                }
+            }
+        }
+        if let Some((position, false)) = newest_end {
+            picked.push((
+                position,
+                Message::User(frank_types::UserMessage {
+                    content: frank_types::UserMessageContent::Text(String::new()),
+                    timestamp: 0,
+                }),
+            ));
+        }
+        picked.sort_by_key(|(position, _)| *position);
+        Ok(picked.into_iter().map(|(_, message)| message).collect())
     }
 
     /// The `thinking_floor` a request over this session's leaf carries: the leading context messages

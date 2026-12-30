@@ -39,7 +39,7 @@ impl SessionManager {
         Ok(self.slots[start..]
             .iter()
             .filter(|slot| slot.head.kind == Kind::Call)
-            .filter_map(|slot| slot.head.lane.as_deref())
+            .filter_map(|slot| slot.head.lane())
             .collect())
     }
 }
