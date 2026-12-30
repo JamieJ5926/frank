@@ -19,6 +19,7 @@ use frank_session::session::todo::TodoList;
 use frank_settings::tool_tuning::ToolTuning;
 use frank_tool_api::api::{ToolEntry, ToolEnv, ToolHost};
 use frank_tool_api::dispatch::Catalog;
+use frank_tool_api::lane_watcher::LaneWatcher;
 use frank_tool_api::doc_lookup::DocLookup;
 use frank_tool_api::path_refusal::{PathRefusal, WalkEntry, WalkRefusal};
 use frank_tool_trait::types::{AgentTool, BoxFuture};
@@ -119,6 +120,8 @@ pub struct Services {
     pub find_judge: Option<Rc<dyn QueryJudge>>,
     /// The messaging `write` answers an agent's child through.
     pub child_mail: Option<Rc<dyn ChildMail>>,
+    /// The child lanes a `jobs` wait on a job also ends for, when its settled results arrive.
+    pub lanes: Option<Rc<dyn LaneWatcher>>,
     /// The mail arrivals `jobs` waits on.
     pub mail: Option<Rc<dyn MailWatcher>>,
     /// Where a device warning goes.

@@ -559,7 +559,7 @@ to the background, and the services `bash` names with `name`. Input: `action` (r
 `status`, `output`, `wait` or `cancel`), `jobId` (defaults to the newest job), `maxWaitSeconds` (for `wait`;
 default `bash.jobWaitDefaultSecs`, capped at `bash.jobWaitMaxSecs`), `maxBytes` (keep at most this
 many bytes of output, counted from the end). Use `jobs` with `wait` to wait on a background call;
-use `wait` when there is no job to name. A yield seat's lane does not need either: while one of its
+use `wait` when there is no job to name. A `wait` on a job also ends when one of this agent's child lanes settles: the answer says a child's result arrived and that the job is still running, and the job keeps running to its own end. A job's end and a broadcast or another agent's message do not end it. A yield seat's lane does not need either: while one of its
 background jobs runs (only a seat with the `jobs` tool can move a `bash` command to the background) the daemon holds the lane open, up to `lanes.yieldJobWaitSecs` (3600), and
 starts the lane's next turn with the job's completion notice when it exits. A job still running at
 that bound is stopped, and its output reaches the lane in that wake turn. So a lane with nothing

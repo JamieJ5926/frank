@@ -27,6 +27,7 @@ use frank_settings::web::{WebSearchSettings, WebfetchSettings};
 use frank_tool_api::api::{ToolDefinition, ToolEnv, ToolHost};
 use frank_tool_api::dispatch::{Catalog, GatedTool};
 use frank_tool_api::doc_lookup::DocLookup;
+use frank_tool_api::lane_watcher::LaneWatcher;
 use frank_tool_api::path_refusal::PathRefusal;
 use frank_tool_api::spill::SpillConfig;
 use frank_tool_media::media::{Kind, MediaTool};
@@ -476,6 +477,7 @@ fn base_services(env: &ToolEnv<'_, RunConfig, RunServices>) -> Result<Services> 
             }),
         })),
         child_mail,
+        lanes: services.subagents.clone().map(|lanes| lanes as Rc<dyn LaneWatcher>),
         mail: services.msg().map(|mount| {
             Rc::new(WaitMail {
                 hub: mount.hub.clone(),

@@ -57,6 +57,7 @@ fn build(env: &Env<'_>) -> anyhow::Result<Option<ToolDefinition>> {
     Ok(Some(ToolDefinition {
         tool: Box::new(JobsTool::new(
             env.host.services.jobs.clone(),
+            env.host.services.lanes.clone(),
             env.host.services.mail.clone(),
         )),
         prompt_snippet: Some(PROMPT_SNIPPET),

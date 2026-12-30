@@ -28,15 +28,22 @@ struct JobsArgs {
 pub struct JobsTool {
     definition: Tool,
     jobs: Arc<Jobs>,
+    /// This agent's child lanes, whose settled results end a `wait` on a job.
+    lanes: Option<Rc<dyn LaneWatcher>>,
     /// The mail a `wait` on a job ends for, as `WaitTool` takes it.
     mail: Option<Rc<dyn MailWatcher>>,
 }
 
 impl JobsTool {
-    pub fn new(jobs: Arc<Jobs>, mail: Option<Rc<dyn MailWatcher>>) -> Self {
+    pub fn new(
+        jobs: Arc<Jobs>,
+        lanes: Option<Rc<dyn LaneWatcher>>,
+        mail: Option<Rc<dyn MailWatcher>>,
+    ) -> Self {
         Self {
             definition: definition(&jobs.config()),
             jobs,
+            lanes,
             mail,
         }
     }
@@ -49,7 +56,11 @@ impl JobsTool {
             Action::Status => self.status(args.job_id).await,
             Action::Output => self.output(args.job_id, args.max_bytes).await,
             Action::Wait => {
-                let mut wake = WaitWake::for_job(self.jobs.clone(), self.mail.clone());
+                let mut wake = WaitWake::for_job(
+                    self.jobs.clone(),
+                    self.lanes.clone(),
+                    self.mail.clone(),
+                );
                 wait_for_job(
                     &self.jobs,
                     args.job_id,
@@ -168,6 +179,9 @@ const STEERED_NOTICE: &str = "A message arrived, so the wait ended.";
 /// What a wait says when a result arrived for this agent and ended it.
 const RESULT_ARRIVED_NOTICE: &str = "A result arrived, so the wait ended.";
 
+/// What a job wait says when a child of this agent settled and ended it.
+const CHILD_RESULT_NOTICE: &str = "A result from one of this agent's child lanes arrived, so the wait ended.";
+
 /// What a job wait says when the job is still running after the wait ended early. The wait ended
 /// before the job did, so the next step is a wait again.
 const JOB_KEEPS_RUNNING: &str = "The job is still running and has not finished. Wait for it again: it keeps running, and its result arrives as a message when it finishes.";
@@ -189,10 +203,10 @@ fn unrun_sentence(signals: CallSignals<'_>) -> Option<String> {
 }
 
 /// What ends a wait early besides its job's end and its bound: mail addressed to this agent
-/// (by its parent or by the root; for the root, any lane's addressed mail), and, for a duration
-/// wait only, a settled plain job no wait has handed over or a child result not yet drained. A
-/// wait on one job (`for_job`) ends for none of the last two, so a broadcast or another job's
-/// result does not end it. Subscribed when the call starts.
+/// (by its parent or by the root; for the root, any lane's addressed mail), a child result not yet
+/// drained, and, for a duration wait only, a settled plain job no wait has handed over. A wait on
+/// one job (`for_job`) ends for a child result and mail, not for another job's end, so a broadcast
+/// or another job's result does not end it. Subscribed when the call starts.
 pub struct WaitWake {
     jobs: Arc<Jobs>,
     jobs_settled: watch::Receiver<u64>,
@@ -231,22 +245,29 @@ impl WaitWake {
     }
 
     /// Subscribes to what ends a wait on one job: its own end (the caller's `jobs.wait`), its bound,
-    /// and mail addressed to this agent.
-    pub fn for_job(jobs: Arc<Jobs>, mail: Option<Rc<dyn MailWatcher>>) -> Self {
+    /// this agent's child results, and mail addressed to this agent.
+    pub fn for_job(
+        jobs: Arc<Jobs>,
+        lanes: Option<Rc<dyn LaneWatcher>>,
+        mail: Option<Rc<dyn MailWatcher>>,
+    ) -> Self {
         Self {
             job_only: true,
-            ..Self::new(jobs, None, mail)
+            ..Self::new(jobs, lanes, mail)
         }
+    }
+
+    /// Whether a settled child result of this agent is waiting to be drained. A peek that marks nothing.
+    fn child_result_ready(&self) -> bool {
+        self.lanes
+            .as_ref()
+            .is_some_and(|(lanes, _)| lanes.pending_results() > 0)
     }
 
     /// Whether a result is ready for this agent. Each source is a peek that marks nothing.
     fn ready(&self) -> bool {
-        (!self.job_only
-            && (self.jobs.plain_work().1 > 0
-                || self
-                    .lanes
-                    .as_ref()
-                    .is_some_and(|(lanes, _)| lanes.pending_results() > 0)))
+        (!self.job_only && self.jobs.plain_work().1 > 0)
+            || self.child_result_ready()
             || self.mail.as_ref().is_some_and(|(mail, _)| mail.pending())
     }
 
@@ -321,6 +342,14 @@ pub async fn wait_for_job(
                 Ok(outcome) if !outcome.running() => {
                     let notice = unrun_sentence(signals);
                     settled_result(&summary, &outcome, max_bytes, notice.as_deref())
+                }
+                _ if wake.child_result_ready() => {
+                    let mut ended = ended_notice(CHILD_RESULT_NOTICE, began);
+                    if let Some(sentence) = unrun_sentence(signals) {
+                        ended.push(' ');
+                        ended.push_str(&sentence);
+                    }
+                    steered_result(jobs, &summary, max_bytes, &ended).await
                 }
                 _ => {
                     let mut ended = ended_notice(STEERED_NOTICE, began);

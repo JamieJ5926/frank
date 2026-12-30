@@ -88,15 +88,19 @@ impl WaitTool {
             .map(|(hub, agent)| Rc::new(WaitMail { hub, agent }) as Rc<dyn MailWatcher>)
     }
 
+    /// This agent's child lanes as the waits watch them.
+    fn lanes(&self) -> Option<Rc<dyn LaneWatcher>> {
+        self.subagents.clone().map(|lanes| lanes as _)
+    }
+
     /// Subscribes to what ends a duration wait, at the call's start.
     fn wake(&self) -> WaitWake {
-        let lanes: Option<Rc<dyn LaneWatcher>> = self.subagents.clone().map(|lanes| lanes as _);
-        WaitWake::new(self.jobs.clone(), lanes, self.mail_watcher())
+        WaitWake::new(self.jobs.clone(), self.lanes(), self.mail_watcher())
     }
 
     /// Subscribes to what ends a wait on one job, at the call's start.
     fn wake_for_job(&self) -> WaitWake {
-        WaitWake::for_job(self.jobs.clone(), self.mail_watcher())
+        WaitWake::for_job(self.jobs.clone(), self.lanes(), self.mail_watcher())
     }
 
     async fn run(&self, args: &JsonObject, signals: CallSignals<'_>) -> Result<AgentToolResult> {
