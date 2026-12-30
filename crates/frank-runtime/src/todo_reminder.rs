@@ -152,16 +152,35 @@ fn names_playbook(brief: &str) -> bool {
     declared_playbook(brief).is_some()
 }
 
-/// Whether an item is nothing but the hand-in itself: every word is a hand-in word (`yield`, `report`, `hand in`,
-/// `ready`, `sha`, `write`, `and`, `then`, `the`, `your`), and it names `yield`, `report` or `hand in`.
-/// `Yield report`, `Report READY <sha>` and `Write report and yield` are the hand-in; `Yield report after verify`
-/// and `Run verification and yield` carry other work and stay owed.
+/// Whether an item is the hand-in itself: it opens with a report verb (`Yield`, `Report`, `Write`, `Open`, `Hand in`,
+/// `Submit`, `Finish`, `Return`, after an optional `Step N:`), names `yield`, `report` or `hand in`, and says no work
+/// word (a verb of running, checking, committing or reading, or `after` and `before`). A work word right after `per` or
+/// `exact` is a noun of the report (`per build`, `exact-diff`), not work. Its words after the verb
+/// describe the report's contents: `Yield report with verdict first, evidence, fix plan` and `Write report to vault and
+/// yield` are the hand-in; `Yield report after verify`, `Run verification and yield` and `Commit change and yield` carry
+/// other work and stay owed.
 fn is_hand_in_step(content: &str) -> bool {
-    const HAND_IN_WORDS: [&str; 11] = ["yield", "report", "hand", "in", "ready", "sha", "write", "and", "then", "the", "your"];
+    const LEAD_WORDS: [&str; 8] = ["yield", "report", "write", "open", "hand", "submit", "finish", "return"];
+    const WORK_WORDS: [&str; 25] = [
+        "run", "running", "verify", "verified", "check", "checked", "test", "commit", "push", "queue", "land",
+        "measure", "trace", "search", "start", "diff", "build", "prebuild", "after", "before", "wait",
+        "confirm", "locate", "patch", "review",
+    ];
     let lower = content.to_lowercase();
-    let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let mut words = lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).peekable();
+    if words.peek() == Some(&"step") {
+        words.next();
+        while words.peek().is_some_and(|w| w.chars().all(|c| c.is_ascii_digit())) {
+            words.next();
+        }
+    }
+    let words: Vec<&str> = words.collect();
     let names_step = words.iter().any(|w| matches!(*w, "yield" | "report")) || words.windows(2).any(|p| p == ["hand", "in"]);
-    names_step && words.iter().all(|w| HAND_IN_WORDS.contains(w))
+    names_step
+        && words.first().is_some_and(|w| LEAD_WORDS.contains(w))
+        && !words.iter().enumerate().any(|(i, w)| {
+            WORK_WORDS.contains(w) && !(i > 0 && matches!(words[i - 1], "per" | "exact"))
+        })
 }
 
 /// Whether an item was given up unfinished: dropped (a lane's `rm` drops too) or blocked.

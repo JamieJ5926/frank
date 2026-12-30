@@ -112,7 +112,10 @@ impl JobsTool {
     async fn cancel_job(&self, job_id: Option<String>) -> Result<AgentToolResult> {
         let summary = lookup(&self.jobs, job_id)?;
         let outcome = self.jobs.cancel_and_settle(&summary.id).await?;
-        Ok(settled_result(&summary, &outcome, None, None))
+        // The caller asked for the cancel; it did not fail. A job that failed or timed out still does.
+        let mut reply = settled_result(&summary, &outcome, None, None);
+        reply.is_error = is_error(&outcome) && !outcome.cancelled;
+        Ok(reply)
     }
 }
 

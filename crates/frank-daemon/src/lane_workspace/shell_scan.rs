@@ -573,6 +573,8 @@ pub(super) const READ_ONLY_OPS: &[&str] = &[
     "blame",
     "shortlog",
     "patch-id",
+    "diff-tree",
+    "count-objects",
 ];
 
 /// Ops whose word after them names the mode, and which read only in these modes: `git remote get-url

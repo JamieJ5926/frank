@@ -130,7 +130,7 @@ Proof standards:
 
 Stop the scratch daemon with the real binary by absolute path: `env HOME=$VL_SCRATCH/home FRANK_CODING_AGENT_DIR=$VL_SCRATCH/agent "$FRANK_BIN" daemon stop`. Never run `frank daemon stop`, because the wrapper would stop the live daemon.
 
-Remove the scratch root and the scratch agent dir by path, for example `rm -rf $VL_SCRATCH/root $VL_SCRATCH/agent`. Never remove them by process name and never use pkill. Never delete --results.
+Remove the scratch root and the scratch agent dir by their literal paths: print them with `echo "$VL_SCRATCH"`, then run `rm -rf <that path>/root` and `rm -rf <that path>/agent`, each in its own call. Never remove them by process name and never use pkill. Never delete --results.
 
 Keep the proof where it is cited from, for example $VL_SCRATCH/results. Evidence outlives cleanup.
 

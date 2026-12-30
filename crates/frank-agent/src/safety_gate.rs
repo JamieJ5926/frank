@@ -289,7 +289,7 @@ fn scan_deletes(
             }
             RmCall::Expands(target) => {
                 return Some(format!(
-                    "blocked by deny policy: recursive force delete of {}: the shell expands it into names the gate cannot read",
+                    "blocked by deny policy: recursive force delete of {}: the shell expands it into names the gate cannot read; name the literal paths in a plain `rm` call of its own, with no `$` variable or glob",
                     shown(&target)
                 ));
             }
@@ -318,7 +318,7 @@ fn scan_deletes(
                             Some((var, dirs)) if var == name => dirs,
                             _ => {
                                 return Some(format!(
-                                    "blocked by deny policy: recursive force delete of {}: the shell expands it into names the gate cannot read",
+                                    "blocked by deny policy: recursive force delete of {}: the shell expands it into names the gate cannot read; name the literal paths in a plain `rm` call of its own, with no `$` variable or glob",
                                     shown(target)
                                 ));
                             }

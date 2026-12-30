@@ -128,6 +128,15 @@ fn is_data_command(segment: &str) -> bool {
         .strip_prefix("/usr/bin/")
         .or_else(|| program.strip_prefix("/bin/"))
         .unwrap_or(program);
+    if program == "frank" {
+        // `frank kb map <words>` reads only the research map. Each word must be plain: an option or a
+        // glob that expands to one would be read as an option, so either keeps the refusal.
+        let rest: Vec<&str> = words.collect();
+        return matches!(rest.as_slice(), ["kb", "map", ..])
+            && rest[2..]
+                .iter()
+                .all(|word| !word.starts_with('-') && !word.contains(['*', '?', '[']));
+    }
     let has_short_flag =
         |word: &str, flag: char| word.starts_with('-') && !word.starts_with("--") && word.contains(flag);
     if program == "git" {

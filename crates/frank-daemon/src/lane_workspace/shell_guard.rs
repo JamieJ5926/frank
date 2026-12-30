@@ -441,6 +441,16 @@ fn only_prints(words: &[ShellWord]) -> bool {
                     || word.text.starts_with("--pre")
                     || word.text.starts_with("--hostname-bin")
             })
+        || program.text == "sort"
+            && !words
+                .iter()
+                .any(|word| word.expands || sort_option_writes_or_runs(&word.text))
+}
+
+/// Whether an option of `sort` may run a program (`--compress-program`) or write a file (`-o`,
+/// `--output`): every such option, and any abbreviation getopt takes for one, has an `o`.
+fn sort_option_writes_or_runs(word: &str) -> bool {
+    word.starts_with('-') && word.contains('o')
 }
 
 /// Whether a word of `text`, or a word of program text in it, names git.
@@ -672,7 +682,7 @@ const XARGS_VALUE_OPTIONS: &[&str] = &[
     "-I", "-J", "-L", "-n", "-P", "-E", "-s", "-d", "-a", "-R", "-S",
 ];
 
-/// Programs whose words are only ever data to them; [`only_prints`] adds `rg`.
+/// Programs whose words are only ever data to them; [`only_prints`] adds `rg` and `sort`.
 const DATA_ONLY: &[&str] = &[
     "echo", "printf", "grep", "egrep", "fgrep", "head", "tail", "wc", "cat", "ls", "cd", "pwd",
     "true", "false", "cut", "tr", "uniq", "sleep", ":",
@@ -951,6 +961,11 @@ fn inert(command: &str) -> bool {
                         token.contains('$')
                             || word.starts_with("--pre")
                             || word.starts_with("--hostname-bin")
+                    })
+                || name == "sort"
+                    && !tokens.iter().any(|token| {
+                        token.contains('$')
+                            || sort_option_writes_or_runs(&token.replace(['"', '\''], ""))
                     }))
                 && (name != "printf"
                     || !tokens.iter().any(|token| {
