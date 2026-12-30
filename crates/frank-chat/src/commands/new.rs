@@ -20,9 +20,19 @@ pub(super) const DEFS: &[CommandDef] = &[
         argument_hint: None,
         arguments: no_arguments,
     },
+    CommandDef {
+        command: Command::New,
+        timing: Timing::StopsReply {
+            why: "a new session replaces the session the reply runs in, so the reply stops first",
+        },
+        name: "clear",
+        description: "Start a new session (same as /new)",
+        argument_hint: None,
+        arguments: no_arguments,
+    },
 ];
 
-/// `/new`: starts a new session, cancellable while the new session starts.
+/// `/new` and `/clear`: starts a new session, cancellable while the new session starts.
 pub(in crate) async fn run(
     ui: &mut Ui<'_>,
     chat: &Chat,
