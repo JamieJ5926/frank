@@ -62,6 +62,12 @@ const NO_ROOM: &str = "the model window leaves no room for the summary request; 
 pub struct CompactionDetails {
     pub read_files: Vec<String>,
     pub modified_files: Vec<String>,
+    /// The route the summary took: `cached` (the chat's own request), `serialized` or `extractive`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<String>,
+    /// Why a `serialized` summary did not take the cached route: the first condition that refused it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
 }
 
 /// What `compact` summarises. `prepare` builds it from the branch without calling the model.
@@ -383,7 +389,7 @@ pub async fn compact(
     s: &CompactionSettings,
     lim: &CompactionLimits,
     instructions: Option<&str>,
-    chat: Option<ChatRequest>,
+    chat: Result<ChatRequest, &'static str>,
     cancel: &CancellationToken,
     calls: &mut Vec<Call>,
 ) -> Result<Compacted> {
@@ -455,7 +461,7 @@ pub async fn compact(
         })
     };
 
-    let (summary, usage) = if extractive {
+    let (summary, usage, route) = if extractive {
         let focus = instructions.filter(|text| !text.trim().is_empty());
         let text = extractive_text(
             previous,
@@ -466,11 +472,12 @@ pub async fn compact(
             focus,
             s,
         );
-        (text, Usage::default())
+        (text, Usage::default(), ("extractive", None))
     } else if turn_prefix.is_empty() {
         let ask = history_ask(kept_opening.as_deref())?;
         let mut chat = chat.and_then(|chat| InChat::take(chat, [&ask], request, s.summary_tokens, lim));
-        summarize(ask, s.summary_tokens, request, &mut chat, calls, cancel).await?
+        let (text, usage) = summarize(ask, s.summary_tokens, request, &mut chat, calls, cancel).await?;
+        (text, usage, summary_route(&chat))
     } else {
         // Both requests are built before either is sent, so the choice between the chat's own request
         // and the serialized prompts weighs the two together.
@@ -508,7 +515,7 @@ pub async fn compact(
             Some(history) => combine_usage(&history, &turn_usage),
             None => turn_usage,
         };
-        (summary, usage)
+        (summary, usage, summary_route(&chat))
     };
 
     let lists = file_lists(&file_ops);
@@ -517,6 +524,7 @@ pub async fn compact(
         format_file_operations(&lists),
         carried_block(&carried)
     );
+    let (route, refused) = route;
     Ok(Compacted {
         summary,
         first_kept_entry_id,
@@ -525,8 +533,19 @@ pub async fn compact(
         details: CompactionDetails {
             read_files: lists.read,
             modified_files: lists.modified,
+            route: Some(route.to_owned()),
+            refused: refused.map(str::to_owned),
         },
     })
+}
+
+/// The route a summary took, for its entry's details: `cached` when the chat's own request gave it, else
+/// `serialized` with the reason the cached route was refused or missed.
+fn summary_route(chat: &Result<InChat, &'static str>) -> (&'static str, Option<&'static str>) {
+    match chat {
+        Ok(_) => ("cached", None),
+        Err(reason) => ("serialized", Some(reason)),
+    }
 }
 
 /// The `## ` headings the handoff prompt asks the reply to use, read from the prompt itself so the
@@ -671,6 +690,8 @@ pub async fn handoff(
         details: CompactionDetails {
             read_files: lists.read,
             modified_files: lists.modified,
+            route: Some("serialized".to_owned()),
+            refused: Some("handoff".to_owned()),
         },
     })
 }
@@ -1182,7 +1203,7 @@ async fn summarize(
     ask: SummaryAsk,
     max_tokens: u64,
     request: &SummaryRequest<'_>,
-    chat: &mut Option<InChat>,
+    chat: &mut Result<InChat, &'static str>,
     calls: &mut Vec<Call>,
     cancel: &CancellationToken,
 ) -> Result<(String, Usage)> {
@@ -1192,17 +1213,18 @@ async fn summarize(
         setting: SUMMARY_CAP,
     };
     let mut missed = None;
-    if let Some(in_chat) = chat.as_mut()
+    if let Ok(in_chat) = chat
         && let Some(text) = ask.in_chat
     {
-        match in_chat.complete(label, text, &cap, request, calls, cancel).await? {
+        let miss = match in_chat.complete(label, text, &cap, request, calls, cancel).await? {
             Answer::Summary(text, usage) => return Ok((text, usage)),
-            Answer::Missed(miss) => missed = Some(miss),
-        }
+            Answer::Missed(miss) => miss,
+        };
         if cancel.is_cancelled() {
             bail!("{label} failed: cancelled before the serialized request");
         }
-        *chat = None;
+        *chat = Err(miss.reason);
+        missed = Some(miss);
     }
     complete_serialized(label, ask.prompt, cap, Purpose::Compaction, request, missed, calls, cancel).await
 }
@@ -1223,6 +1245,8 @@ enum Answer {
 struct Missed {
     spent: Option<Usage>,
     level: ThinkingLevel,
+    /// The condition that sent the request again, as the summary's `refused` detail names it.
+    reason: &'static str,
 }
 
 impl InChat {
@@ -1231,13 +1255,13 @@ impl InChat {
     /// own prices, reading the cached part of the chat once per ask and paying for the rest of it and the
     /// asks costs less than paying for the serialized prompts. `None` too when the row states no window,
     /// no cap or no price to tell by.
-    fn take<'a>(chat: ChatRequest, asks: impl IntoIterator<Item = &'a SummaryAsk>, request: &SummaryRequest<'_>, max_tokens: u64, lim: &CompactionLimits) -> Option<Self> {
+    fn take<'a>(chat: ChatRequest, asks: impl IntoIterator<Item = &'a SummaryAsk>, request: &SummaryRequest<'_>, max_tokens: u64, lim: &CompactionLimits) -> Result<Self, &'static str> {
         let model = &request.endpoint.row.model;
-        let window = u64::from(model.context_window?);
+        let window = u64::from(model.context_window.ok_or("the row states no context window")?);
         let row_cap = model.max_tokens.map_or(0, u64::from);
-        let cap = output_tokens(max_tokens, row_cap)?;
+        let cap = output_tokens(max_tokens, row_cap).ok_or("the row states no output cap")?;
         if !keeps_thinking_budget(model, request.level, chat.options.thinking, cap, row_cap) {
-            return None;
+            return Err("the thinking budget would change under the cap");
         }
         let count = |text: &str| text_len(text).div_ceil(lim.chars_per_token);
         // Priced as one request each, so a row with price tiers picks the tier each request falls in.
@@ -1254,14 +1278,20 @@ impl InChat {
         let system = count(request.system);
         let (mut in_chat, mut serialized) = (0i64, 0i64);
         for ask in asks {
-            let added = count(ask.in_chat.as_deref()?);
+            let added = count(ask.in_chat.as_deref().ok_or("an ask has no in-chat text")?);
             if chat.tokens + added + cap + lim.context_reserve_tokens > window {
-                return None;
+                return Err("the window cannot hold the request with its reply cap and reserve");
             }
-            in_chat = in_chat.saturating_add(price(chat.uncached + added, chat.tokens - chat.uncached)?);
-            serialized = serialized.saturating_add(price(system + count(&ask.prompt), 0)?);
+            in_chat = in_chat.saturating_add(
+                price(chat.uncached + added, chat.tokens - chat.uncached).ok_or("the row states no cache-read price")?,
+            );
+            serialized = serialized.saturating_add(price(system + count(&ask.prompt), 0).ok_or("the row states no price")?);
         }
-        (in_chat < serialized).then_some(Self { chat, cap })
+        if in_chat < serialized {
+            Ok(Self { chat, cap })
+        } else {
+            Err("the cached request costs no less than the serialized prompts")
+        }
     }
 
     /// Sends `text` as one user message at the end of the chat's request, with the options a turn is
@@ -1313,6 +1343,7 @@ impl InChat {
                 return Ok(Answer::Missed(Missed {
                     spent: None,
                     level: request.level,
+                    reason: "the context window was exceeded",
                 }));
             }
             Err(error) => return Err(error.context(format!("{label} failed"))),
@@ -1324,17 +1355,22 @@ impl InChat {
                 .is_some_and(|error| is_context_overflow(error) && !quota_exceeded(error));
         let summary = assistant_text(&reply.content);
         let resend = if thinking_took_cap(&reply, request.level, &row) {
-            Some(ThinkingLevel::Off)
-        } else if reply.stop_reason == StopReason::Length || overflowed || calls_tool(&reply) {
-            Some(request.level)
+            Some((ThinkingLevel::Off, "thinking took the reply cap"))
+        } else if reply.stop_reason == StopReason::Length {
+            Some((request.level, "the reply hit its length"))
+        } else if overflowed {
+            Some((request.level, "the context overflowed"))
+        } else if calls_tool(&reply) {
+            Some((request.level, "the reply called a tool"))
         } else {
             check_stop(label, &reply, self.cap, Some(self.cap), cap)?;
-            (!summary.lines().any(|line| line.starts_with("## "))).then_some(request.level)
+            (!summary.lines().any(|line| line.starts_with("## "))).then_some((request.level, "the reply lacks the asked headings"))
         };
         Ok(match resend {
-            Some(level) => Answer::Missed(Missed {
+            Some((level, reason)) => Answer::Missed(Missed {
                 spent: Some(reply.usage),
                 level,
+                reason,
             }),
             None => Answer::Summary(summary, reply.usage),
         })
@@ -1563,7 +1599,7 @@ async fn complete_serialized(
     let _end = request.inflight.clone().map(InflightGuard);
 
     let (mut spent, mut level) = match missed {
-        Some(Missed { spent, level }) => (spent, level),
+        Some(Missed { spent, level, .. }) => (spent, level),
         None => (None, request.level),
     };
     let reply = loop {

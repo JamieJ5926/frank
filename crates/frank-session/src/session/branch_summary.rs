@@ -165,6 +165,7 @@ pub fn finish(text: &str, file_ops: &FileOps) -> (String, CompactionDetails) {
         CompactionDetails {
             read_files: lists.read,
             modified_files: lists.modified,
+            ..CompactionDetails::default()
         },
     )
 }

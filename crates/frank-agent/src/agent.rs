@@ -927,15 +927,19 @@ impl Agent {
 
     /// The context the next turn request sends when nothing is added to the transcript, for a request
     /// that must read the prompt cache the chat's turns wrote. It is built as `run` and the loop build
-    /// theirs, request hooks included, so its bytes repeat the last request's. `None` when that cannot
+    /// theirs, request hooks included, so its bytes repeat the last request's. `Err`, with the reason, when that cannot
     /// hold: a run is in progress, no request was sent with this model, system prompt, tool list and
     /// history, or the last reply holds a tool call with no result, which a user message may not follow.
     /// The stored prefix is compared, never moved.
-    pub async fn next_request_context(&self, cancel: &CancellationToken) -> Option<Context> {
+    pub async fn next_request_context(&self, cancel: &CancellationToken) -> Result<Context, &'static str> {
         if self.is_streaming() || self.with_messages(last_call_unanswered) {
-            return None;
+            return Err("a run is in progress or its last call is unanswered");
         }
-        let sent = self.cache_prefix.borrow().clone()?;
+        let sent = self
+            .cache_prefix
+            .borrow()
+            .clone()
+            .ok_or("no request was sent with this model, system prompt, tool list and history")?;
         let context = Context {
             system_prompt: self.system_prompt(),
             messages: self.with_messages(<[Message]>::to_vec),
@@ -953,10 +957,10 @@ impl Agent {
             sent.advance(&context, model)
         };
         if changed.is_some() {
-            return None;
+            return Err("the request context changed since the last request");
         }
         let shaped = shape_request(&self.hooks, &context, cancel).await;
-        Some(shaped.unwrap_or(context))
+        Ok(shaped.unwrap_or(context))
     }
 
     /// Bytes the agent holds in RAM: the system prompt, the messages (an active run's finished

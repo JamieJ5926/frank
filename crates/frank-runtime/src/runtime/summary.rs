@@ -1193,11 +1193,14 @@ impl Chat {
         let outcome = loop {
             let mut calls = Vec::new();
             // Asked again for each attempt: a wait may outlive the cache, and a failover leaves its account.
-            let in_chat = !handoff && turn.compaction.summary == "llm" && route.shares_cache_with(&turn_route);
-            let chat = if in_chat {
-                self.cached_chat_request(&preparation, &route, level, turn.options, cancel).await?
+            let chat = if handoff {
+                Err("a handoff note has no in-chat route")
+            } else if turn.compaction.summary != "llm" {
+                Err("compaction.summary is not llm")
+            } else if !route.shares_cache_with(&turn_route) {
+                Err("the summary route differs from the chat's route")
             } else {
-                None
+                self.cached_chat_request(&preparation, &route, level, turn.options, cancel).await?
             };
             let request = self.summary_request(&route, level, turn.options, &spend);
             let outcome = compaction::compact(
@@ -1280,7 +1283,7 @@ impl Chat {
                     &settings,
                     &self.limits,
                     instructions,
-                    None,
+                    Err("the extractive fallback makes no model call"),
                     cancel,
                     &mut calls,
                 )
@@ -1553,7 +1556,8 @@ impl Chat {
     /// at its end, where the prompt cache of the chat's last turn holds all but the newest messages.
     /// `route` is where the chat's turns go. `None` when the summary would miss that cache: the newest reply is older than the
     /// cache lives, came from another model or ran at another thinking level, the row does not offer
-    /// `level` as it is, fast mode is on, or `next_request_context` has no such request. `None` too when
+    /// `level` as it is, fast mode is on, or `next_request_context` has no such request; each refusal is `Err`
+    /// with its reason, which the summary's entry records. `Err` too when
     /// the request no longer holds all of the messages to summarise (`Preparation::held_by`), because the
     /// serialized prompt reads them whole from the session. Whether using it fits the window and costs less
     /// is `compaction::compact`'s to say.
@@ -1564,29 +1568,46 @@ impl Chat {
         level: ThinkingLevel,
         options: StreamOptions,
         cancel: &CancellationToken,
-    ) -> Result<Option<compaction::ChatRequest>, CompactError> {
-        let ttl_ms = cache_ttl_ms(&route.row, route.account.as_ref(), options.cache.retention);
-        let Some(ttl_ms) = ttl_ms.filter(|_| !options.fast_mode && supported_levels(&route.row).contains(&level)) else {
-            return Ok(None);
+    ) -> Result<Result<compaction::ChatRequest, &'static str>, CompactError> {
+        let Some(ttl_ms) = cache_ttl_ms(&route.row, route.account.as_ref(), options.cache.retention) else {
+            return Ok(Err("the route keeps no prompt cache"));
         };
+        if options.fast_mode {
+            return Ok(Err("fast mode is on"));
+        }
+        if !supported_levels(&route.row).contains(&level) {
+            return Ok(Err("the row does not offer the summary's thinking level"));
+        }
         let compacted_at = self.latest_compaction_at()?;
         let counted = self.agent.with_messages(|messages| {
-            let (reply, tokens, uncached) = compaction::anchored_context(messages, &self.limits, compacted_at)?;
+            let Some((reply, tokens, uncached)) = compaction::anchored_context(messages, &self.limits, compacted_at) else {
+                return Err("no reply since the last compaction reports usage");
+            };
             let model = &route.row.model;
-            let cached = now_ms().saturating_sub(reply.timestamp) < ttl_ms
-                && reply.thinking_level.as_deref() == Some(level.name())
-                && reply.provider == model.provider
-                && reply.model == model.id
-                && reply.api == model.api;
-            cached.then_some((tokens, uncached))
+            if now_ms().saturating_sub(reply.timestamp) >= ttl_ms {
+                return Err("the newest reply is older than the cache");
+            }
+            if reply.thinking_level.as_deref() != Some(level.name()) {
+                return Err("the newest reply ran at another thinking level");
+            }
+            if reply.provider != model.provider || reply.model != model.id || reply.api != model.api {
+                return Err("the newest reply came from another model");
+            }
+            Ok((tokens, uncached))
         });
-        let Some((tokens, uncached)) = counted else {
-            return Ok(None);
+        let (tokens, uncached) = match counted {
+            Ok(counts) => counts,
+            Err(reason) => return Ok(Err(reason)),
         };
         // A request hook that shapes the context may ask the chat for something, as in a turn.
-        let context = self.while_serving(self.agent.next_request_context(cancel)).await;
-        let whole = context.filter(|context| preparation.held_by(&context.messages, &self.limits));
-        Ok(whole.map(|context| compaction::ChatRequest {
+        let context = match self.while_serving(self.agent.next_request_context(cancel)).await {
+            Ok(context) => context,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        if !preparation.held_by(&context.messages, &self.limits) {
+            return Ok(Err("the request does not hold every message to summarise"));
+        }
+        Ok(Ok(compaction::ChatRequest {
             context,
             options,
             tokens,
