@@ -453,7 +453,7 @@ pub fn page_rows() -> usize {
 pub use ui::tabs::{follow_config_cursor, set_config_cursor, set_more_row};
 
 /// Types `code` into the text field the shown tab has open: the Devices queue's filter line, the classic
-/// Settings filter or edit, or, for Esc alone, the Roles edit or model picker, which it closes. The host asks before its own column keys and [`key`], so Space, digits, `w`, `]`
+/// Settings filter or edit, or the Roles edit or model picker, which takes characters and Backspace; Enter falls through to the column. The host asks before its own column keys and [`key`], so Space, digits, `w`, `]`
 /// and `[` are text. False when no field is open or `code` is not one it takes.
 pub fn text_field_key(code: crossterm::event::KeyCode) -> bool {
     use crossterm::event::KeyCode;
@@ -462,8 +462,8 @@ pub fn text_field_key(code: crossterm::event::KeyCode) -> bool {
     }
     if ui::strip::builtin_id_at(active()) == Some("devices") {
         ui::tabs::devices::editing() && ui::tabs::devices::handle_key(code)
-    } else if code == KeyCode::Esc && ui::strip::builtin_id_at(active()) == Some("models") {
-        // Else the chat hands focus back on Esc and the draft or the picker stays open.
+    } else if matches!(code, KeyCode::Char(_) | KeyCode::Backspace | KeyCode::Esc) && ui::strip::builtin_id_at(active()) == Some("models") {
+        // Characters and Backspace reach the Roles draft or picker; Esc closes it, while Enter falls through to the column.
         (ui::tabs::models_roles_view::editing() || ui::tabs::models_roles_view::picking())
             && ui::tabs::models_roles_view::handle_key(code)
     } else {
