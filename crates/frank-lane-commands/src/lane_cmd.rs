@@ -36,6 +36,7 @@ use frank_rpc::protocol::{
 };
 use frank_rpc::remote::{RemoteLink, RemoteRow};
 use frank_tui::table::{self, Align};
+use frank_tui::utils::visible_width;
 use frank_tui_chat::chat::FooterLook;
 use frank_tui_chat::chat::footer::usd_text;
 use frank_types::ThinkingLevel;
@@ -570,7 +571,7 @@ pub async fn list(
         let body = if past_end {
             Ok(())
         } else {
-            print_rows(&lanes, &chat.cost_look(&setup), settings)
+            print_rows(&lanes, &chat.cost_look(&setup), settings, chat.table_width())
         };
         body.and_then(|()| {
             if let Some(footer) =
@@ -2195,106 +2196,260 @@ fn where_line(
     }
 }
 
-/// A header line, then one row per lane, the host column led by its glyph (`host_glyph`). `name` is the name the spawn gave it. `report` says whether the lane has a report yet,
-/// `workflow` is the workflow check's verdict once the lane settled, and `transcript` is the lane's session file.
-/// `cpu` and `rss` are a running lane's live children, `-` where the daemon sent none: the row
-/// `lane spawn` prints and a settled lane both have none. `mem` is the estimated bytes the daemon
-/// holds for the lane's chat and `foot` the daemon footprint share, both in MiB.
-fn print_rows(lanes: &[LaneRow], footer: &FooterLook, settings: &Settings) -> io::Result<()> {
-    daemon_out::line(format_args!(
-        "{:<12}  {:<4}  {:<24}  {:<12}  {:<32}  {:>5}  {:<16}  {:<7}  {:<28}  {:<9}  {:<16}  {:>10}  {:>12}  {:>7}  {:>8}  {:>8}  {:>8}  {:>8}  {:>8}  {:>8}  {:>8}  {:<10}  {:<9}  {:<6}  {:<16}  transcript  placed  error",
-        "lane",
-        "kind",
-        "name",
-        "host",
-        "parent",
-        "depth",
-        "seat", "tier",
-        "model",
-        "state",
-        "link",
-        "tokens",
-        "cost",
-        "cpu",
-        "rss",
-        "mem",
-        "foot",
-        "cpu_s",
-        "peak",
-        "cc_s",
-        "cc_peak",
-        "action",
-        "revivable",
-        "report",
-        "workflow"
-    ))?;
-    for row in lanes {
-        daemon_out::line(format_args!(
-            "{:<12}  {:<4}  {:<24}  {:<12}  {:<32}  {:>5}  {:<16}  {:<7}  {:<28}  {:<9}  {:<16}  {:>10}  {:>12}  {:>7}  {:>8}  {:>8}  {:>8}  {:>8}  {:>8}  {:>8}  {:>8}  {:<10}  {:<9}  {:<6}  {:<16}  {}  {}  {}",
-            row.lane,
-            match row.kind {
-                RowKind::Lane => "lane",
-                RowKind::Job => "job",
-            },
-            row.label.as_deref().unwrap_or("-"),
-            format!("{} {}", host_glyph(settings, &row.host), row.host),
-            row.parent.as_deref().unwrap_or("-"),
-            row.depth.saturating_add(1), // roster stores the first lane at 0; tools see 1
-            if row.seat.is_empty() {
-                "-"
+/// One column of `frank lane list`: its title, the width its cell is padded to (`0` leaves it
+/// unpadded), whether it is right-aligned, and whether it stays whole on a terminal.
+struct TableColumn {
+    title: &'static str,
+    width: usize,
+    right: bool,
+    whole: bool,
+}
+
+const fn column(title: &'static str, width: usize, right: bool, whole: bool) -> TableColumn {
+    TableColumn {
+        title,
+        width,
+        right,
+        whole,
+    }
+}
+
+/// The columns of `frank lane list`, in print order.
+const TABLE_COLUMNS: [TableColumn; 28] = [
+    column("lane", 12, false, true),
+    column("kind", 4, false, false),
+    column("name", 24, false, true),
+    column("host", 12, false, false),
+    column("parent", 32, false, false),
+    column("depth", 5, true, false),
+    column("seat", 16, false, false),
+    column("tier", 7, false, false),
+    column("model", 28, false, false),
+    column("state", 9, false, true),
+    column("link", 16, false, false),
+    column("tokens", 10, true, false),
+    column("cost", 12, true, false),
+    column("cpu", 7, true, false),
+    column("rss", 8, true, false),
+    column("mem", 8, true, false),
+    column("foot", 8, true, false),
+    column("cpu_s", 8, true, false),
+    column("peak", 8, true, false),
+    column("cc_s", 8, true, false),
+    column("cc_peak", 8, true, false),
+    column("action", 10, false, false),
+    column("revivable", 9, false, false),
+    column("report", 6, false, false),
+    column("workflow", 16, false, false),
+    column("transcript", 0, false, false),
+    column("placed", 0, false, false),
+    column("error", 0, false, false),
+];
+
+/// The cells of one lane row, in `TABLE_COLUMNS` order. `name` is the name the spawn gave it,
+/// `workflow` the workflow check's verdict once the lane settled, `transcript` the lane's session
+/// file. `cpu` and `rss` are a running lane's live children, `-` where the daemon sent none. `mem`
+/// is the estimated bytes the daemon holds for the lane's chat and `foot` the daemon footprint
+/// share, both in MiB.
+fn lane_cells(row: &LaneRow, footer: &FooterLook, settings: &Settings) -> Vec<String> {
+    vec![
+        row.lane.to_string(),
+        match row.kind {
+            RowKind::Lane => "lane",
+            RowKind::Job => "job",
+        }
+        .to_owned(),
+        row.label.as_deref().unwrap_or("-").to_owned(),
+        format!("{} {}", host_glyph(settings, &row.host), row.host),
+        row.parent.as_deref().unwrap_or("-").to_owned(),
+        // roster stores the first lane at 0; tools see 1
+        row.depth.saturating_add(1).to_string(),
+        if row.seat.is_empty() {
+            "-".to_owned()
+        } else {
+            row.seat.clone()
+        },
+        row.tier.as_str().to_owned(),
+        row.model.as_deref().unwrap_or("-").to_owned(),
+        if row.throttled {
+            "throttled".to_owned()
+        } else if row.stalled {
+            "stalled".to_owned()
+        } else {
+            state_word(row).to_owned()
+        },
+        row.remote
+            .as_ref()
+            .map_or_else(|| "-".to_owned(), |remote| link_word(&remote.link)),
+        row.tokens
+            .map_or("-".to_owned(), |tokens| tokens.to_string()),
+        row.cost_micros.map_or("-".to_owned(), |micros| {
+            i64::try_from(micros)
+                .ok()
+                .and_then(|micros| micros.checked_mul(1000))
+                .map_or_else(|| "n/a".to_owned(), |nano| usd_text(nano, footer))
+        }),
+        row.cpu.map_or("-".to_owned(), |cpu| format!("{cpu:.1}")),
+        row.rss.map_or("-".to_owned(), |rss| rss.to_string()),
+        row.in_daemon
+            .map_or("-".to_owned(), |b| format!("{:.1}", b as f64 / 1_048_576.0)),
+        row.daemon_footprint
+            .map_or("-".to_owned(), |b| format!("{:.1}", b as f64 / 1_048_576.0)),
+        row.procs
+            .map_or("-".to_owned(), |p| format!("{:.1}", p.cpu_secs)),
+        row.procs.map_or("-".to_owned(), |p| p.peak_rss.to_string()),
+        row.procs
+            .map_or("-".to_owned(), |p| format!("{:.1}", p.compile_cpu_secs)),
+        row.procs
+            .map_or("-".to_owned(), |p| p.compile_peak_rss.to_string()),
+        row.action.to_string(),
+        yes_no(row.revivable).to_owned(),
+        yes_no(row.report.is_some()).to_owned(),
+        row.workflow
+            .as_ref()
+            .map_or_else(|| "-".to_owned(), ToString::to_string),
+        row.transcript
+            .as_deref()
+            .map_or("-".into(), |path| path.display().to_string()),
+        if row.placed.is_empty() {
+            "-".to_owned()
+        } else {
+            row.placed.clone()
+        },
+        row.error
+            .as_deref()
+            .map_or_else(|| "-".to_owned(), |error| error.replace('\n', " ")),
+    ]
+}
+
+/// The columns a line shows, as indexes into `TABLE_COLUMNS`. Piped output (`width` `None`) shows
+/// all of them. On a terminal every `whole` column stays, and each other column is kept, in print
+/// order, only while the line still fits `width`. `measured` is each column's widest cell.
+fn shown_columns(measured: &[usize], width: Option<usize>) -> Vec<usize> {
+    let all: Vec<usize> = (0..TABLE_COLUMNS.len()).collect();
+    let Some(width) = width else {
+        return all;
+    };
+    let line_width = |picked: &[usize]| {
+        picked.iter().map(|&i| measured[i]).sum::<usize>() + 2 * picked.len().saturating_sub(1)
+    };
+    let mut picked: Vec<usize> = all
+        .iter()
+        .copied()
+        .filter(|&i| TABLE_COLUMNS[i].whole)
+        .collect();
+    for i in all {
+        if TABLE_COLUMNS[i].whole {
+            continue;
+        }
+        let mut candidate = picked.clone();
+        candidate.push(i);
+        candidate.sort_unstable();
+        if line_width(&candidate) <= width {
+            picked = candidate;
+        }
+    }
+    picked
+}
+
+/// A cell's width: its terminal cells on a terminal (a wide glyph such as the host's 💻 takes two),
+/// its characters when piped, as the format strings it replaces counted them.
+fn measure(cell: &str, terminal: bool) -> usize {
+    if terminal {
+        visible_width(cell)
+    } else {
+        cell.chars().count()
+    }
+}
+
+/// Pads a cell to `width` on the side its alignment names.
+fn pad_cell(cell: &str, width: usize, right: bool, terminal: bool) -> String {
+    let fill = " ".repeat(width.saturating_sub(measure(cell, terminal)));
+    if right {
+        fill + cell
+    } else {
+        cell.to_owned() + &fill
+    }
+}
+
+/// The width of one printed line: each shown cell padded to `pad(column)` (the last one not
+/// padded), two spaces between cells.
+fn line_length(shown: &[usize], line: &[String], terminal: bool, pad: impl Fn(usize) -> usize) -> usize {
+    let cells: usize = shown
+        .iter()
+        .enumerate()
+        .map(|(n, &i)| {
+            let len = measure(&line[i], terminal);
+            if n + 1 == shown.len() {
+                len
             } else {
-                row.seat.as_str()
-            },
-            row.tier.as_str(), row.model.as_deref().unwrap_or("-"),
-            if row.throttled {
-                "throttled".to_owned()
-            } else if row.stalled {
-                "stalled".to_owned()
-            } else {
-                state_word(row).to_owned()
-            },
-            row.remote
-                .as_ref()
-                .map_or_else(|| "-".to_owned(), |remote| link_word(&remote.link)),
-            row.tokens
-                .map_or("-".to_owned(), |tokens| tokens.to_string()),
-            row.cost_micros.map_or("-".to_owned(), |micros| {
-                i64::try_from(micros)
-                    .ok()
-                    .and_then(|micros| micros.checked_mul(1000))
-                    .map_or_else(|| "n/a".to_owned(), |nano| usd_text(nano, footer))
-            }),
-            row.cpu.map_or("-".to_owned(), |cpu| format!("{cpu:.1}")),
-            row.rss.map_or("-".to_owned(), |rss| rss.to_string()),
-            row.in_daemon
-                .map_or("-".to_owned(), |b| format!("{:.1}", b as f64 / 1_048_576.0)),
-            row.daemon_footprint
-                .map_or("-".to_owned(), |b| format!("{:.1}", b as f64 / 1_048_576.0)),
-            row.procs
-                .map_or("-".to_owned(), |p| format!("{:.1}", p.cpu_secs)),
-            row.procs.map_or("-".to_owned(), |p| p.peak_rss.to_string()),
-            row.procs
-                .map_or("-".to_owned(), |p| format!("{:.1}", p.compile_cpu_secs)),
-            row.procs
-                .map_or("-".to_owned(), |p| p.compile_peak_rss.to_string()),
-            row.action,
-            yes_no(row.revivable),
-            yes_no(row.report.is_some()),
-            row.workflow
-                .as_ref()
-                .map_or_else(|| "-".to_owned(), ToString::to_string),
-            row.transcript
-                .as_deref()
-                .map_or("-".into(), |path| path.display().to_string()),
-            if row.placed.is_empty() {
-                "-"
-            } else {
-                row.placed.as_str()
-            },
-            row.error
-                .as_deref()
-                .map_or_else(|| "-".to_owned(), |error| error.replace('\n', " ")),
-        ))?;
+                len.max(pad(i))
+            }
+        })
+        .sum();
+    cells + 2 * shown.len().saturating_sub(1)
+}
+
+/// A header line, then one row per lane, the host column led by its glyph (`host_glyph`). `width`
+/// is the terminal's width, or `None` when piped: a terminal shows only the columns that fit it.
+fn print_rows(
+    lanes: &[LaneRow],
+    footer: &FooterLook,
+    settings: &Settings,
+    width: Option<usize>,
+) -> io::Result<()> {
+    let header: Vec<String> = TABLE_COLUMNS
+        .iter()
+        .map(|column| column.title.to_owned())
+        .collect();
+    let mut lines = vec![header];
+    lines.extend(lanes.iter().map(|row| lane_cells(row, footer, settings)));
+    let terminal = width.is_some();
+    // Each column's widest cell, in the units `measure` counts.
+    let content: Vec<usize> = (0..TABLE_COLUMNS.len())
+        .map(|i| {
+            lines
+                .iter()
+                .map(|line| measure(&line[i], terminal))
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    let measured: Vec<usize> = content
+        .iter()
+        .zip(&TABLE_COLUMNS)
+        .map(|(&cells, column)| cells.max(column.width))
+        .collect();
+    let shown = shown_columns(&measured, width);
+    let last = shown.len() - 1;
+    // On a terminal the cells pad to their column widths while every line fits; once one would
+    // not, each cell pads only to its column's widest cell.
+    let padded_fits = width.is_none_or(|width| {
+        lines
+            .iter()
+            .all(|line| line_length(&shown, line, terminal, |i| TABLE_COLUMNS[i].width) <= width)
+    });
+    let pad_to = |i: usize| {
+        if padded_fits {
+            TABLE_COLUMNS[i].width
+        } else {
+            content[i]
+        }
+    };
+    for line in &lines {
+        let text = shown
+            .iter()
+            .enumerate()
+            .map(|(n, &i)| {
+                if n == last {
+                    line[i].clone()
+                } else {
+                    pad_cell(&line[i], pad_to(i), TABLE_COLUMNS[i].right, terminal)
+                }
+            })
+            .collect::<Vec<String>>()
+            .join("  ");
+        daemon_out::line(text)?;
     }
     Ok(())
 }

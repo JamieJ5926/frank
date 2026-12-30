@@ -31,8 +31,8 @@ use std::time::Duration;
 use frank_config::text::CommonText;
 use frank_session::session::{SessionEntry as TranscriptEntry, SessionManager};
 use frank_types::{
-    AssistantContent, JsonObject, Message, StopReason, TextContent, ToolCall, ToolResultMessage,
-    UserContent, UserMessage, UserMessageContent, now_ms,
+    AssistantContent, CustomMessage, JsonObject, Message, StopReason, TextContent, ToolCall,
+    ToolResultMessage, UserContent, UserMessageContent, now_ms,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -116,18 +116,23 @@ pub fn cut_mark_after_adopt(was_cut: bool, adopted: bool) -> bool {
     if adopted { false } else { was_cut }
 }
 
-/// Whether the transcript's last message is a finished assistant reply: one that stopped, hit the
-/// length limit or was refused. A reply that asks for tool results, is still pending, errored or
-/// was aborted is cut mid-turn, so the turn resumes.
+/// The harness notice a resumed turn is asked with. A custom message, so the chat screen, the history
+/// and the asks table never read it as something the user typed.
+const RESUMED_NOTICE_TYPE: &str = "resumed";
+
+/// Whether the transcript's last message is a reply that already answered: one that stopped, hit the
+/// length limit or was refused, or one that asks for no tool. A reply that asks for tools, or a tool
+/// result the model has not answered, is cut mid-turn, so the turn resumes.
 fn turn_finished(history: &[Message]) -> bool {
-    matches!(
-        history.last(),
-        Some(Message::Assistant(reply))
-            if matches!(
-                reply.stop_reason,
-                StopReason::Stop | StopReason::Length | StopReason::Refusal
-            )
-    )
+    match history.last() {
+        Some(Message::Assistant(reply)) => {
+            // A paused reply has no tool call yet, but its automatic continuation is still owed.
+            !matches!(reply.stop_reason, StopReason::Pause)
+                && (matches!(reply.stop_reason, StopReason::Stop | StopReason::Length | StopReason::Refusal)
+                    || !reply.content.iter().any(|block| matches!(block, AssistantContent::ToolCall(_))))
+        }
+        _ => false,
+    }
 }
 
 /// Whether the transcript owes a reply: the newest message entry is the user's ask with a model
@@ -356,7 +361,7 @@ impl Registry {
     /// its job reached, plus `[common] bashCut` when the restart ended a `pty: true` command, or,
     /// when no job is held, `[common] bashUnrecorded` for a bash call and
     /// `[common] aborted` for any other call, and run a turn that runs each cut
-    /// wait call again, then sends `[common] resumed` as the next user message.
+    /// wait call again, then adds `[common] resumed` as a harness notice.
     pub fn resume_cut_turns(self: &Rc<Self>, text: &CommonText) {
         for entry in self.entries() {
             if !entry.descriptor().cut_turn {
@@ -576,9 +581,18 @@ impl Registry {
         );
         // A turn cut while the model was answering already ends on the user's ask, and the
         // transcript is what the resumed turn is asked with: the note would ask it twice.
-        if !matches!(history.last(), Some(Message::User(_))) {
-            messages.push(Message::User(UserMessage {
+        // A restart cut during an earlier resume already left its notice as the last entry: no second one.
+        let already_noticed = match history.last() {
+            Some(Message::User(_)) => true,
+            Some(Message::Custom(custom)) => custom.custom_type == RESUMED_NOTICE_TYPE,
+            _ => false,
+        };
+        if !already_noticed {
+            messages.push(Message::Custom(CustomMessage {
+                custom_type: RESUMED_NOTICE_TYPE.to_owned(),
                 content: UserMessageContent::Text(text.resumed),
+                display: false,
+                details: Some(serde_json::json!({"origin": "frank-harness", "customType": RESUMED_NOTICE_TYPE})),
                 timestamp: now_ms(),
             }));
         }

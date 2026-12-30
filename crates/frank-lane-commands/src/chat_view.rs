@@ -12,6 +12,10 @@ pub trait ChatView {
     /// The footer look that colours the cost column of `frank lane list`.
     fn cost_look(&self, setup: &Setup) -> FooterLook;
 
+    /// The width in columns `frank lane list` fits its table to: the terminal's when stdout is a
+    /// terminal, `None` when the output is piped or the width is unknown.
+    fn table_width(&self) -> Option<usize>;
+
     /// The session in `transcript`, drawn as the chat draws it, as one string of lines.
     fn transcript(
         &self,

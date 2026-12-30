@@ -2,6 +2,7 @@
 //! chat's two reads (the cost look and the transcript render) as the `ChatView` seam.
 
 use std::ffi::OsString;
+use std::io::IsTerminal;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -60,6 +61,15 @@ impl ChatView for CliChat {
             cost_prefix: text.cost_prefix.clone(),
             ..FooterLook::default()
         }
+    }
+
+    fn table_width(&self) -> Option<usize> {
+        if !std::io::stdout().is_terminal() {
+            return None;
+        }
+        ratatui::crossterm::terminal::size()
+            .ok()
+            .map(|(columns, _)| usize::from(columns))
     }
 
     fn transcript(
