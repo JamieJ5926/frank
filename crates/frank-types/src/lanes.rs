@@ -226,17 +226,46 @@ pub fn yield_payload_text(data: &Option<serde_json::Value>) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("\n\n"))
 }
 
-/// The object a yield envelope's `data` holds: an object, or the JSON text of one.
+/// The object a yield envelope's `data` holds: an object, or the JSON text of one. Raw control
+/// characters inside the text's strings (a line break a model wrote into a string) are escaped when the
+/// text does not parse as it is.
 fn envelope_object(level: &serde_json::Value) -> Option<serde_json::Value> {
     match level.get("data")? {
         inner @ serde_json::Value::Object(_) => Some(inner.clone()),
         serde_json::Value::String(text) => {
-            serde_json::from_str::<serde_json::Value>(text.trim())
+            let text = text.trim();
+            serde_json::from_str::<serde_json::Value>(text)
+                .or_else(|_| serde_json::from_str(&escape_raw_control_in_strings(text)))
                 .ok()
                 .filter(serde_json::Value::is_object)
         }
         _ => None,
     }
+}
+
+/// The JSON text with each control character inside a string literal written as its `\u00XX` escape.
+fn escape_raw_control_in_strings(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_string = false;
+    let mut escaped = false;
+    for ch in text.chars() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            } else if (ch as u32) < 0x20 {
+                out.push_str(&format!("\\u{:04x}", ch as u32));
+                continue;
+            }
+        } else if ch == '"' {
+            in_string = true;
+        }
+        out.push(ch);
+    }
+    out
 }
 
 /// The innermost envelope of a yield: its `data` read down at most four levels, stopping at a level with a
