@@ -6,8 +6,11 @@
 //! project checkout resolves outside the allowed roots and is refused. Every other git line is
 //! left to the word-based rules in [`super::shell_guard`].
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use super::dot_git;
 use super::shell_guard::harmless_setting;
@@ -36,7 +39,8 @@ const LOCAL_OPS: &[&str] = &[
     "add", "am", "apply", "archive", "bisect", "blame", "branch", "bundle", "cat-file",
     "check-ignore", "checkout", "cherry", "cherry-pick", "clean", "clone", "commit", "commit-tree",
     "config", "count-objects", "describe", "diff", "diff-files", "diff-index", "diff-tree",
-    "fetch", "for-each-ref", "format-patch", "fsck", "gc", "grep", "hash-object", "help", "init",
+    "fast-import", "fetch", "for-each-ref", "format-patch", "fsck", "gc", "grep", "hash-object",
+    "help", "init",
     "ls-files", "ls-remote", "ls-tree", "merge", "merge-base", "mktag", "mktree", "mv",
     "name-rev", "notes", "pack-refs", "patch-id", "prune", "pull", "range-diff", "read-tree",
     "rebase", "reflog", "remote", "reset", "restore", "rev-list", "rev-parse", "revert", "rm",
@@ -136,11 +140,137 @@ fn resolve_word(base: &Path, word: &str) -> Option<PathBuf> {
     resolved(&joined)
 }
 
+/// `text` with shell redirections removed: each `<`, `>`, `>>`, `>&`, `<&`, `&>`, `&>>`, its
+/// optional leading file-descriptor digits and its target word. The shell passes none of them to
+/// git, and a redirect's file write is the sandbox's rule, not this allowance's.
+fn without_redirects(text: &str) -> String {
+    let cs: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < cs.len() {
+        let c = cs[i];
+        match c {
+            '\'' => {
+                out.push(c);
+                i += 1;
+                while i < cs.len() {
+                    out.push(cs[i]);
+                    let done = cs[i] == '\'';
+                    i += 1;
+                    if done {
+                        break;
+                    }
+                }
+            }
+            '"' => {
+                out.push(c);
+                i += 1;
+                while i < cs.len() {
+                    out.push(cs[i]);
+                    if cs[i] == '\\' && i + 1 < cs.len() {
+                        out.push(cs[i + 1]);
+                        i += 2;
+                        continue;
+                    }
+                    let done = cs[i] == '"';
+                    i += 1;
+                    if done {
+                        break;
+                    }
+                }
+            }
+            '\\' => {
+                out.push(c);
+                if i + 1 < cs.len() {
+                    out.push(cs[i + 1]);
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            '<' | '>' | '&' if c == '<' || c == '>' || cs.get(i + 1) == Some(&'>') => {
+                // The stream digits of `2>` belong to the redirect only at a word's start.
+                let bytes = out.as_bytes();
+                let mut start = out.len();
+                while start > 0 && bytes[start - 1].is_ascii_digit() {
+                    start -= 1;
+                }
+                let at_word_start = start == 0
+                    || out[..start].chars().last().is_some_and(|ch| {
+                        ch.is_whitespace() || matches!(ch, ';' | '|' | '&' | '(' | ')' | '<' | '>')
+                    });
+                if start < out.len() && at_word_start {
+                    out.truncate(start);
+                }
+                // The operator run, with `&` first only for `&>`.
+                let mut op_ends_amp = c == '&';
+                i += 1;
+                while i < cs.len() {
+                    match cs[i] {
+                        '<' | '>' | '&' => {
+                            op_ends_amp = cs[i] == '&';
+                            i += 1;
+                        }
+                        _ => break,
+                    }
+                }
+                // An fd duplication such as `2>&1` or `>&-` keeps its target attached.
+                if op_ends_amp
+                    && i < cs.len()
+                    && (cs[i].is_ascii_digit() || cs[i] == '-')
+                {
+                    while i < cs.len() && (cs[i].is_ascii_digit() || cs[i] == '-') {
+                        i += 1;
+                    }
+                } else {
+                    while i < cs.len() && matches!(cs[i], ' ' | '\t') {
+                        i += 1;
+                    }
+                    // Otherwise the target is the next word, glued or after blanks.
+                    if i < cs.len() && !matches!(cs[i], ';' | '|' | '&' | '<' | '>' | '(' | ')') {
+                        let mut quote: Option<char> = None;
+                        while i < cs.len() {
+                            let ch = cs[i];
+                            if let Some(open) = quote {
+                                if ch == open {
+                                    quote = None;
+                                } else if ch == '\\' && open == '"' && i + 1 < cs.len() {
+                                    i += 1;
+                                }
+                                i += 1;
+                                continue;
+                            }
+                            match ch {
+                                ' ' | '\t' | '\n' => break,
+                                '\'' | '"' => {
+                                    quote = Some(ch);
+                                    i += 1;
+                                }
+                                '\\' => i = (i + 2).min(cs.len()),
+                                ';' | '|' | '&' | '<' | '>' | '(' | ')' => break,
+                                _ => i += 1,
+                            }
+                        }
+                    }
+                }
+                out.push(' ');
+            }
+            _ => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
 /// `text` split into the words the shell hands the program: quotes removed, single-quoted text
 /// taken literally, `$FRANK_SCRATCH` and `${FRANK_SCRATCH}` expanded, any other expansion marking
 /// its word opaque, and globs, backticks, command substitutions, escapes and control blanks
 /// refused (`None`). `scratch` is the path `FRANK_SCRATCH` holds in the lane's shell.
-fn words_of(text: &str, scratch: &Path) -> Option<Vec<Word>> {
+fn words_of(text: &str, scratch: &Path, vars: &HashMap<String, String>) -> Option<Vec<Word>> {
+    let text = without_redirects(text);
+    let text = text.as_str();
     let scratch = scratch.to_string_lossy();
     let mut words = Vec::new();
     let mut word = Word {
@@ -180,14 +310,14 @@ fn words_of(text: &str, scratch: &Path) -> Option<Vec<Word>> {
                             _ => return None,
                         },
                         '`' => return None,
-                        '$' => push_expansion(&mut chars, &mut word, &scratch)?,
+                        '$' => push_expansion(&mut chars, &mut word, &scratch, vars)?,
                         ch => word.text.push(ch),
                     }
                 }
             }
             '$' => {
                 started = true;
-                push_expansion(&mut chars, &mut word, &scratch)?;
+                push_expansion(&mut chars, &mut word, &scratch, vars)?;
             }
             '\\' | '`' | ';' | '|' | '&' | '(' | ')' | '<' | '>' | '*' | '?' | '[' | ']' | '{'
             | '}' | '~' | '#' => return None,
@@ -209,6 +339,7 @@ fn push_expansion(
     chars: &mut std::iter::Peekable<std::str::Chars>,
     word: &mut Word,
     scratch: &str,
+    vars: &HashMap<String, String>,
 ) -> Option<()> {
     match chars.peek().copied()? {
         '{' => {
@@ -223,6 +354,8 @@ fn push_expansion(
             }
             if name == "FRANK_SCRATCH" {
                 word.text.push_str(scratch);
+            } else if let Some(value) = vars.get(&name) {
+                word.text.push_str(value);
             } else {
                 word.opaque = true;
             }
@@ -239,6 +372,8 @@ fn push_expansion(
             }
             if name == "FRANK_SCRATCH" {
                 word.text.push_str(scratch);
+            } else if let Some(value) = vars.get(&name) {
+                word.text.push_str(value);
             } else {
                 word.opaque = true;
             }
@@ -257,6 +392,7 @@ fn push_expansion(
 /// What earlier segments of the same command line made: a folder a plain `mkdir` created, or a
 /// repository an allowed `git init`, `git clone` or `git worktree add` creates. A later segment
 /// of the line may run in it though it does not exist yet when the line is read.
+#[derive(Clone)]
 pub(super) struct Line {
     dirs: Vec<PathBuf>,
     repos: Vec<PathBuf>,
@@ -296,25 +432,109 @@ impl Line {
     }
 }
 
-/// Track the directory later segments of the line start in: a plain `cd <dir>` sets it from the
-/// resolved target; any segment that could change it another way clears it, so no later git
-/// command is allowed on a stale directory.
-pub(super) fn track_cwd(
-    segment: &str,
-    current: &mut Option<PathBuf>,
-    scratch: Option<&Path>,
-    own: Option<&Path>,
-    line: &mut Line,
-) {
+/// One shell scope's directory, literal variables and folders its commands made. A child scope
+/// starts as a copy of its parent's state when the line first reaches it. The folders made are
+/// shared by every scope, since a folder inside the roots is a fact of the line whichever scope
+/// made it.
+#[derive(Clone)]
+struct State {
+    current: Option<PathBuf>,
+    vars: HashMap<String, String>,
+    line: Rc<RefCell<Line>>,
+}
+
+/// Follows the working directory, literal variables and made folders of each shell scope on a
+/// line, so a git command is judged against the directory ordinary shell reaches it in. Scope 0
+/// is the line's own shell and a child scope is a subshell, command substitution or pipeline
+/// component: a `cd` inside one cannot move a later sibling or the parent, while a `cd` before a
+/// pipeline or a `2>&1` still reaches the commands after it.
+pub(super) struct Resolver<'a> {
+    parents: &'a [usize],
+    states: Vec<Option<State>>,
+    scratch: Option<&'a Path>,
+    own: Option<&'a Path>,
+    initial: Option<PathBuf>,
+    made: Rc<RefCell<Line>>,
+}
+
+impl<'a> Resolver<'a> {
+    pub(super) fn new(
+        parents: &'a [usize],
+        cwd: Option<&Path>,
+        scratch: Option<&'a Path>,
+        own: Option<&'a Path>,
+    ) -> Resolver<'a> {
+        Resolver {
+            parents,
+            states: (0..parents.len().max(1)).map(|_| None).collect(),
+            scratch,
+            own,
+            initial: cwd.map(Path::to_path_buf),
+            made: Rc::new(RefCell::new(Line::new())),
+        }
+    }
+
+    fn state(&mut self, scope: usize) -> &mut State {
+        let last = self.parents.len().max(1) - 1;
+        let scope = if scope <= last { scope } else { 0 };
+        if self.states[scope].is_none() {
+            let parent = self.parents.get(scope).copied().unwrap_or(0);
+            // A subscript scope's parent is `usize::MAX`, past every real scope: it starts from
+            // the line's starting state, never from a directory the line reached later.
+            let inherited = if scope == 0 || parent == scope || parent > last {
+                State {
+                    current: self.initial.clone(),
+                    vars: HashMap::new(),
+                    line: Rc::clone(&self.made),
+                }
+            } else {
+                self.state(parent).clone()
+            };
+            self.states[scope] = Some(inherited);
+        }
+        self.states[scope].as_mut().expect("state was set above")
+    }
+
+    /// Follow this segment's `cd`, literal assignment or other directory change in its scope.
+    pub(super) fn track_cwd(&mut self, scope: usize, segment: &str) {
+        let (scratch, own) = (self.scratch, self.own);
+        track_cwd_in(self.state(scope), segment, scratch, own);
+    }
+
+    /// Whether this segment is a git command on a repository wholly inside the allowed roots.
+    pub(super) fn git_allowed(&mut self, scope: usize, segment: &str) -> bool {
+        let (scratch, own) = (self.scratch, self.own);
+        git_allowed_in(self.state(scope), segment, scratch, own)
+    }
+}
+
+/// Track the directory and literal variables later segments of the same scope start in: a plain
+/// `cd <dir>` sets the directory from the resolved target, a plain `NAME=<literal>` binds a
+/// variable, and any segment that could change either another way clears them, so no later git
+/// command is allowed on stale state.
+fn track_cwd_in(state: &mut State, segment: &str, scratch: Option<&Path>, own: Option<&Path>) {
     let Some(scratch) = scratch else {
         return;
     };
     let trimmed = segment.trim();
-    let Some(words) = words_of(trimmed, scratch) else {
-        // An unreadable segment can still be a `cd` written with a form this reader refuses.
+    let Some(words) = words_of(trimmed, scratch, &state.vars) else {
+        // A plain comment changes nothing.
+        if trimmed.starts_with('#') {
+            return;
+        }
+        // An unreadable segment can still be a `cd` written with a form this reader refuses, or an
+        // assignment that rebinds a tracked variable: no binding is trusted after it, and only a
+        // tainting assignment or a directory command clears the directory itself.
         let first = trimmed.split_whitespace().next().unwrap_or("");
-        if first == "cd" || CWD_CHANGERS.contains(&first) {
-            *current = None;
+        let assigned = first
+            .split_once('=')
+            .map(|(name, _)| name.strip_suffix('+').unwrap_or(name));
+        state.vars.clear();
+        if first == "cd"
+            || CWD_CHANGERS.contains(&first)
+            || assigned.is_some_and(is_tainting_name)
+        {
+            state.current = None;
         }
         return;
     };
@@ -322,24 +542,76 @@ pub(super) fn track_cwd(
         return;
     };
     // An assignment or export of a variable that changes where git or the shell looks changes what
-    // a later word means, and this reader cannot follow it: clear the directory for good.
+    // a later word means, and this reader cannot follow it: clear the state for good.
     let assigns_env = |word: &Word| {
         word.text
             .split_once('=')
-            .is_some_and(|(name, _)| is_tainting_name(name))
+            .and_then(|(name, _)| name.strip_suffix('+').or(Some(name)))
+            .is_some_and(is_tainting_name)
     };
     if first.opaque || words.iter().any(assigns_env) || sets_or_unsets_env(&words) {
-        *current = None;
+        state.current = None;
+        state.vars.clear();
         return;
     }
     let name = first.text.as_str();
+    // A segment of only plain assignments binds each literal value in this scope.
+    if words.iter().all(is_assignment_word) {
+        for word in &words {
+            record_assignment(state, &word.text);
+        }
+        return;
+    }
+    // `export NAME=value` and its kin bind, `unset NAME` clears; another form leaves the variable
+    // uncertain, so its binding goes.
+    if matches!(
+        name,
+        "export" | "declare" | "typeset" | "local" | "readonly" | "unset"
+    ) {
+        if words[1..].iter().any(|word| word.opaque) {
+            state.current = None;
+            state.vars.clear();
+            return;
+        }
+        for word in &words[1..] {
+            let text = word.text.as_str();
+            if name == "unset" {
+                let var = text.split_once('=').map_or(text, |(var, _)| var);
+                if is_tainting_name(var) {
+                    state.current = None;
+                }
+                state.vars.remove(var);
+            } else if text.split_once('=').is_some() {
+                record_assignment(state, text);
+            } else {
+                state.vars.remove(text);
+            }
+        }
+        return;
+    }
+    // A builtin that can set a variable makes every binding uncertain, but it leaves the
+    // directory where it was, so only the variables are cleared. `printf -v` takes the name as
+    // its first operand; a later word `-v...` is data.
+    if VARS_CHANGERS.contains(&name)
+        || name == "printf" && words.get(1).is_some_and(|word| word.text == "-v")
+    {
+        state.vars.clear();
+        return;
+    }
+    // A compound command keyword can hold a `cd` in its own segment, which this reader does not
+    // follow, so the directory is dropped too.
+    if COMPOUND_KEYWORDS.contains(&name) {
+        state.current = None;
+        state.vars.clear();
+        return;
+    }
     // A plain `mkdir` with paths inside the allowance roots creates folders a later `cd` or
     // `git -C` in the same line may enter. Any other option or word is not followed.
     if name == "mkdir" {
         let roots = Roots::new(Some(scratch), own);
         if roots.scratch.is_some()
             && words.iter().skip(1).all(|word| !word.opaque)
-            && let Some(base) = current.as_deref()
+            && let Some(base) = state.current.as_deref()
         {
             let made: Vec<PathBuf> = words
                 .iter()
@@ -349,7 +621,7 @@ pub(super) fn track_cwd(
                 .collect();
             if !made.is_empty() && made.iter().all(|path| roots.contains(path)) {
                 for path in made {
-                    line.note_dir(path);
+                    state.line.borrow_mut().note_dir(path);
                 }
             }
         }
@@ -357,21 +629,87 @@ pub(super) fn track_cwd(
     }
     if name == "cd" {
         let Some(word) = words.get(1).filter(|_| words.len() == 2 && !words[1].opaque) else {
-            *current = None;
+            state.current = None;
             return;
         };
-        let Some(base) = current.as_deref() else {
-            *current = None;
+        let Some(base) = state.current.clone() else {
+            state.current = None;
             return;
         };
         let roots = Roots::new(Some(scratch), own);
         // A folder that exists is taken as resolved; one the line is about to make is accepted
         // when it lies inside the allowance roots.
-        *current = resolve_word(base, &word.text).filter(|target| {
-            target.is_dir() || line.has_dir(target) || (roots.scratch.is_some() && roots.contains(target))
+        let next = resolve_word(&base, &word.text).filter(|target| {
+            target.is_dir()
+                || state.line.borrow().has_dir(target)
+                || (roots.scratch.is_some() && roots.contains(target))
         });
+        state.current = next;
     } else if CWD_CHANGERS.contains(&name) {
-        *current = None;
+        state.current = None;
+        state.vars.clear();
+    }
+}
+
+/// Shell builtins that can change a shell variable without moving the directory.
+const VARS_CHANGERS: &[&str] = &[
+    "read", "mapfile", "readarray", "getopts", "let", "set", "trap", "alias", "shopt",
+];
+
+/// Shell keywords of compound commands, which may hold a `cd` in the same segment.
+const COMPOUND_KEYWORDS: &[&str] = &[
+    "for", "while", "until", "select", "case", "if", "function", "coproc",
+];
+
+/// Whether a shell name is a variable name.
+fn is_shell_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Whether `word` is a plain `NAME=value` assignment that binds a literal value.
+fn is_assignment_word(word: &Word) -> bool {
+    !word.opaque
+        && word
+            .text
+            .split_once('=')
+            .is_some_and(|(name, _)| is_shell_name(name.strip_suffix('+').unwrap_or(name)))
+}
+
+/// Whether `value` is one literal word with no expansion, glob, quote or operator of its own, so
+/// substituting it can move no word boundary.
+fn is_literal_value(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().all(|c| {
+            !c.is_whitespace()
+                && !c.is_control()
+                && !matches!(
+                    c,
+                    '\'' | '"' | '$' | '`' | '\\' | ';' | '|' | '&' | '<' | '>' | '(' | ')' | '*'
+                        | '?' | '[' | ']' | '{' | '}' | '#'
+                )
+        })
+}
+
+/// Record one `NAME=value` or `NAME+=value` assignment in `state`: a tainting name clears the
+/// directory, a literal value is bound, and any other value drops the binding.
+fn record_assignment(state: &mut State, text: &str) {
+    let Some((name, value)) = text.split_once('=') else {
+        return;
+    };
+    let (name, appends) = match name.strip_suffix('+') {
+        Some(name) => (name, true),
+        None => (name, false),
+    };
+    if is_tainting_name(name) {
+        state.current = None;
+        state.vars.remove(name);
+        return;
+    }
+    if !appends && is_literal_value(value) {
+        state.vars.insert(name.to_owned(), value.to_owned());
+    } else {
+        state.vars.remove(name);
     }
 }
 
@@ -394,19 +732,18 @@ fn sets_or_unsets_env(words: &[Word]) -> bool {
         "export" | "unset" | "declare" | "typeset" | "local" | "readonly"
     ) && words.iter().skip(1).any(|word| {
         let name = word.text.split_once('=').map_or(word.text.as_str(), |(name, _)| name);
-        is_tainting_name(name)
+        is_tainting_name(name.strip_suffix('+').unwrap_or(name))
     })
 }
 
 /// Whether `segment` is a git command whose repository really lies in the lane's own scratch
-/// folder or in a folder under a temp root, and which is not a push. `current` is the directory
-/// the shell reaches this segment in (`None` when unknown).
-pub(super) fn git_allowed(
+/// folder or in a folder under a temp root, and which is not a push. `state` is its shell scope's
+/// directory, variables and made folders.
+fn git_allowed_in(
+    state: &mut State,
     segment: &str,
-    current: &Option<PathBuf>,
     scratch: Option<&Path>,
     own: Option<&Path>,
-    line: &mut Line,
 ) -> bool {
     let Some(scratch) = scratch else {
         return false;
@@ -418,16 +755,20 @@ pub(super) fn git_allowed(
     }
     // The directory the shell reaches this segment in: a real folder, or one this line makes
     // inside the roots.
-    let Some(dir) = current
+    let Some(dir) = state
+        .current
         .as_deref()
         .and_then(resolved)
-        .filter(|dir| dir.is_dir() || (line.has_dir(dir) && roots.contains(dir)))
+        .filter(|dir| dir.is_dir() || (state.line.borrow().has_dir(dir) && roots.contains(dir)))
     else {
         return false;
     };
-    let Some(words) = words_of(segment.trim(), scratch) else {
+    let Some(words) = words_of(segment.trim(), scratch, &state.vars) else {
         return false;
     };
+    let line_cell = Rc::clone(&state.line);
+    let mut line_guard = line_cell.borrow_mut();
+    let line = &mut *line_guard;
     // An opaque word could expand into an option git reads, so no allowance is given for a
     // segment holding one; the word-based rules decide it as before.
     if words.iter().any(|word| word.opaque) {
@@ -436,7 +777,14 @@ pub(super) fn git_allowed(
     let Some(first) = words.first() else {
         return false;
     };
-    if first.text != "git" {
+    // A git program named by an absolute path (`/usr/bin/git`) is git too.
+    let first_path = Path::new(&first.text);
+    let is_git_program = first.text == "git"
+        || first_path.is_absolute()
+            && first_path
+                .file_name()
+                .is_some_and(|name| name == std::ffi::OsStr::new("git"));
+    if !is_git_program {
         return false;
     }
     let mut dir = dir;
@@ -559,8 +907,26 @@ pub(super) fn git_allowed(
             ok
         }
         "config" => config_allowed(args, &dir, &git_dir, &work_tree, &roots, line),
+        "fast-import" => {
+            // `--allow-unsafe-features` lets the stream name files outside the repository, and
+            // `--relative-marks` resolves the marks paths against a base this check does not use.
+            const UNSAFE: &[&str] = &[
+                "--allow-unsafe-features",
+                "--relative-marks",
+                "--rewrite-submodules-from",
+                "--rewrite-submodules-to",
+            ];
+            !args.iter().any(|word| {
+                let name = word.text.split('=').next().unwrap_or(word.text.as_str());
+                name.len() > 2 && UNSAFE.iter().any(|option| option.starts_with(name))
+            }) && repo_ok(&dir, &git_dir, &work_tree, &roots, line)
+                && args_paths_allowed(args, &dir, &roots)
+        }
         "bundle" => {
-            repo_ok(&dir, &git_dir, &work_tree, &roots, line)
+            // `list-heads` reads the bundle file without a repository; `create` and `verify` use
+            // the repository here.
+            (plain_arg(args, 0) == Some("list-heads")
+                || repo_ok(&dir, &git_dir, &work_tree, &roots, line))
                 && bundle_allowed(args, &dir, &roots)
                 && args_paths_allowed(args, &dir, &roots)
         }
@@ -736,72 +1102,6 @@ fn init_target_ok(path: &Path, roots: &Roots) -> bool {
         }
         _ => false,
     }
-}
-
-/// Whether `command` holds a shell scope boundary outside quotes: a subshell or command
-/// substitution, a pipeline, or a background `&`. A `cd` inside one does not move the shell the
-/// later segments run in, and a folder one line made inside one is not there afterwards, so when
-/// one is present the git allowance keeps no directory or noted folder from earlier segments.
-pub(super) fn has_scope_boundary(command: &str) -> bool {
-    let mut chars = command.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => {
-                chars.next();
-            }
-            '\'' => {
-                for ch in chars.by_ref() {
-                    if ch == '\'' {
-                        break;
-                    }
-                }
-            }
-            '"' => {
-                while let Some(ch) = chars.next() {
-                    match ch {
-                        '\\' => {
-                            chars.next();
-                        }
-                        '"' => break,
-                        '`' => return true,
-                        '$' if chars.peek() == Some(&'(') => return true,
-                        _ => {}
-                    }
-                }
-            }
-            '(' | ')' | '{' | '}' | '`' => return true,
-            '$' if chars.peek() == Some(&'{') => {
-                chars.next();
-                let mut body = String::new();
-                for ch in chars.by_ref() {
-                    if ch == '}' {
-                        break;
-                    }
-                    body.push(ch);
-                }
-                // A substitution nested in the braces is a scope boundary like any other.
-                if body.contains("$(") || body.contains('`') {
-                    return true;
-                }
-            }
-            '|' => {
-                if chars.peek() == Some(&'|') {
-                    chars.next();
-                } else {
-                    return true;
-                }
-            }
-            '&' => {
-                if chars.peek() == Some(&'&') {
-                    chars.next();
-                } else if chars.peek() != Some(&'>') {
-                    return true;
-                }
-            }
-            _ => {}
-        }
-    }
-    false
 }
 
 /// Whether `name` is a plain branch name for `git init -b`: non-empty, no leading dash or slash,
@@ -1058,25 +1358,38 @@ fn config_allowed(
     file_target || repo_ok(dir, git_dir, work_tree, roots, line)
 }
 
-/// Whether `git bundle create <file>` writes its file inside `roots`.
+/// Whether `git bundle create <file>` writes its file, or `git bundle verify`/`list-heads`
+/// reads its file, inside `roots`.
 fn bundle_allowed(args: &[Word], dir: &Path, roots: &Roots) -> bool {
     let Some(sub) = plain_arg(args, 0) else {
         return false;
     };
-    if sub != "create" {
+    if !matches!(sub, "create" | "verify" | "list-heads") {
         return false;
     }
     let mut file: Option<&str> = None;
     for word in &args[1..] {
+        if word.opaque {
+            return false;
+        }
         let text = word.text.as_str();
         if text.starts_with('-') {
-            if !matches!(text, "-q" | "--quiet" | "--progress" | "--all" | "--branches" | "--tags") {
+            let flags: &[&str] = if sub == "create" {
+                &["-q", "--quiet", "--progress", "--all", "--branches", "--tags"]
+            } else {
+                &["-q", "--quiet", "--verbose"]
+            };
+            if !flags.contains(&text) {
                 return false;
             }
             continue;
         }
         if file.is_none() {
             file = Some(text);
+        } else if sub == "create" {
+            // Only `create` takes more positional words (`create <file> <rev-list-args>`);
+            // the read subcommands take ref patterns after the file.
+            continue;
         }
     }
     let Some(file) = file else {
@@ -1093,6 +1406,10 @@ fn args_paths_allowed(args: &[Word], dir: &Path, roots: &Roots) -> bool {
         "--output-directory",
         "--directory",
         "--separate-git-dir",
+        "--export-marks",
+        "--import-marks",
+        "--import-marks-if-exists",
+        "--export-pack-edges",
     ];
     let inside = |word: &str| resolve_word(dir, word).is_some_and(|path| roots.contains(&path));
     let mut at = 0;

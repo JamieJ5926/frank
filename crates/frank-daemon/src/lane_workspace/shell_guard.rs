@@ -9,9 +9,9 @@ use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
 
 use super::shell_scan::{
-    BLANKS, DEV_NULL, MAX_WRITTEN, READ_ONLY_OPS, ShellWord, command_segments, discards_output,
-    first_operand_at, line_reads_only, plain_words, reads_only, shell_words,
-    substituted_command_at, unquoted, writes_or_runs,
+    BLANKS, DEV_NULL, MAX_WRITTEN, READ_ONLY_OPS, ShellWord, command_segments,
+    command_segments_scoped, discards_output, first_operand_at, line_reads_only, plain_words,
+    reads_only, shell_words, substituted_command_at, unquoted, writes_or_runs,
 };
 use super::shell_git;
 use super::{GitError, common_git_dir};
@@ -81,8 +81,9 @@ pub fn shell_refusal(
     own: Option<&Path>,
 ) -> Option<String> {
     let own = own.or(cwd);
-    let segments = command_segments(command);
-    let mut current_dir = cwd.map(Path::to_path_buf);
+    let scoped = command_segments_scoped(command);
+    let segments = scoped.text;
+    let mut resolver = shell_git::Resolver::new(&scoped.parents, cwd, scratch, own);
     // The one test before the forms of `PRINTING_OPS` and of a lookup, which any other line is
     // refused without.
     let plain = plain_command(command);
@@ -102,19 +103,13 @@ pub fn shell_refusal(
                 (command.contains("<<") || command.contains('|')) && self::names_git(command)
             })
     };
-    let mut line = shell_git::Line::new();
-    // A grouped or substituted part of the line has its own directory scope: with one present no
-    // segment keeps an earlier segment's directory or the folder it noted.
-    let scope_boundary = shell_git::has_scope_boundary(command);
     for (index, segment) in segments.iter().enumerate() {
-        if scope_boundary && index > 0 {
-            current_dir = cwd.map(Path::to_path_buf);
-            line = shell_git::Line::new();
-        }
-        // A segment's directory (from a preceding `cd`) and an allowed git command in the lane's
-        // own scratch repository are read before the word-based rules below.
-        shell_git::track_cwd(segment, &mut current_dir, scratch, own, &mut line);
-        if shell_git::git_allowed(segment, &current_dir, scratch, own, &mut line) {
+        let scope = scoped.scope.get(index).copied().unwrap_or(0);
+        // A segment's directory (from an earlier `cd` of its shell scope) and an allowed git
+        // command in the lane's own scratch repository are read before the word-based rules
+        // below.
+        resolver.track_cwd(scope, segment);
+        if resolver.git_allowed(scope, segment) {
             continue;
         }
         let tokens: Vec<&str> = segment.split_whitespace().collect();
@@ -304,6 +299,8 @@ const HARMLESS_CONFIG: &[&str] = &[
     "http.lowspeedlimit",
     "http.lowspeedtime",
     "http.version",
+    "user.email",
+    "user.name",
 ];
 
 /// The git options that take the next word as their value, besides `-c` and `--config-env`.

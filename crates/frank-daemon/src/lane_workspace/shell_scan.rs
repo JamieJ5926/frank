@@ -28,16 +28,53 @@ use std::str::Chars;
 /// however it was quoted (`x='a[$(cmd)]'; echo $((x))`), so its body is also returned, after the
 /// other segments. The command text is read as written: a value assembled at run time is not seen.
 pub(super) fn command_segments(command: &str) -> Vec<String> {
+    command_segments_scoped(command).text
+}
+
+/// The command segments of one line in the order the shell starts them, each with the id of the
+/// shell scope it runs in. Scope 0 is the line's own shell; a subshell `( )`, a command
+/// substitution or backtick, and each component of a pipeline get a fresh scope whose parent in
+/// `parents` is the scope it starts in, so a `cd` inside one cannot move a later sibling's
+/// directory.
+pub(super) struct ScopedSegments {
+    pub(super) text: Vec<String>,
+    pub(super) scope: Vec<usize>,
+    pub(super) parents: Vec<usize>,
+}
+
+impl ScopedSegments {
+    fn new() -> ScopedSegments {
+        ScopedSegments {
+            text: Vec::new(),
+            scope: Vec::new(),
+            parents: vec![0],
+        }
+    }
+
+    fn new_scope(&mut self, parent: usize) -> usize {
+        let id = self.parents.len();
+        self.parents.push(parent);
+        id
+    }
+
+    fn push(&mut self, text: String, scope: usize) {
+        self.text.push(text);
+        self.scope.push(scope);
+    }
+}
+
+/// [`command_segments`] with the shell scope of each segment.
+pub(super) fn command_segments_scoped(command: &str) -> ScopedSegments {
     let src: Vec<char> = command.chars().collect();
-    let mut out = Vec::new();
-    scan(&src, &mut out);
+    let mut out = ScopedSegments::new();
+    scan(&src, &mut out, 0);
     scan_subscripts(&src, &mut out);
     out
 }
 
 /// Pushes the commands held by each substitution inside a `name[ ... ]` of `src` into `out`,
 /// whatever quoting surrounds it. A `[` with no matching `]` is not a subscript.
-fn scan_subscripts(src: &[char], out: &mut Vec<String>) {
+fn scan_subscripts(src: &[char], out: &mut ScopedSegments) {
     // The `[`s a failed scan left open, which no later scan can close either.
     let mut unmatched = vec![false; src.len()];
     let mut i = 1;
@@ -52,7 +89,10 @@ fn scan_subscripts(src: &[char], out: &mut Vec<String>) {
             && let Some((bodies, end)) = subscript_substitutions(src, i, &mut unmatched)
         {
             for body in bodies {
-                scan(body, out);
+                // Subscript scans run after the whole line is read, so they must not inherit a
+                // directory the line reached later: their parent is the line's starting state.
+                let scope = out.new_scope(usize::MAX);
+                scan(body, out, scope);
                 scan_subscripts(body, out);
             }
             i = end;
@@ -130,12 +170,17 @@ struct Heredoc {
     quoted: bool,
 }
 
-/// Walks one command text and pushes the commands it holds into `out`.
-fn scan(src: &[char], out: &mut Vec<String>) {
+/// Walks one command text and pushes the commands it holds into `out`. `scope` is the scope the
+/// text starts in; the scope stack and any pipeline follow the parens and pipes of this text.
+fn scan(src: &[char], out: &mut ScopedSegments, scope: usize) {
     let mut cur = String::new();
     // Offsets in `cur` just past the `&` of each `&>`.
     let mut splits: Vec<usize> = Vec::new();
     let mut heredocs: Vec<Heredoc> = Vec::new();
+    let mut stack: Vec<usize> = vec![scope];
+    // Whether the command being built is a component of a pipeline, so it runs in a subshell of
+    // the scope on top of `stack`.
+    let mut in_pipe = false;
     let mut i = 0;
     while i < src.len() {
         let c = src[i];
@@ -153,10 +198,11 @@ fn scan(src: &[char], out: &mut Vec<String>) {
                 cur.extend(src[i..end].iter());
                 i = end;
             }
-            '"' => i = scan_double_quoted(src, i, &mut cur, out),
+            '"' => i = scan_double_quoted(src, i, &mut cur, out, *stack.last().unwrap_or(&scope)),
             '$' if src.get(i + 1) == Some(&'(') => {
                 let (body, end) = substitution_body(src, i);
-                scan(body, out);
+                let child = out.new_scope(*stack.last().unwrap_or(&scope));
+                scan(body, out, child);
                 // Keep the substitution visible in this segment: the body is judged as its own
                 // segments above, but the outer words see its output spliced in, so a segment
                 // that lost the `$(...)` would read as plain words it is not.
@@ -165,13 +211,14 @@ fn scan(src: &[char], out: &mut Vec<String>) {
             }
             '`' => {
                 let (body, end) = backtick_body(src, i);
-                scan(body, out);
+                let child = out.new_scope(*stack.last().unwrap_or(&scope));
+                scan(body, out, child);
                 // As `$(...)` above: the outer words see the substitution's output spliced in.
                 cur.push('$');
                 i = end;
             }
             '\n' if !heredocs.is_empty() => {
-                flush(&mut cur, &mut splits, out);
+                close_clause(&mut cur, &mut splits, out, &stack, &mut in_pipe);
                 i += 1;
                 for heredoc in std::mem::take(&mut heredocs) {
                     i = heredoc_body_end(src, i, &heredoc);
@@ -207,8 +254,59 @@ fn scan(src: &[char], out: &mut Vec<String>) {
                 }
                 i += 1;
             }
-            ';' | '|' | '&' | '\n' | '(' | ')' => {
-                flush(&mut cur, &mut splits, out);
+            '|' => {
+                if src.get(i + 1) == Some(&'|') {
+                    close_clause(&mut cur, &mut splits, out, &stack, &mut in_pipe);
+                    i += 2;
+                } else {
+                    // Each pipeline component is a subshell of the scope on top of the stack.
+                    // `|&` is a pipe too, so its `&` is not a background operator.
+                    let parent = *stack.last().unwrap_or(&scope);
+                    let seg = out.new_scope(parent);
+                    flush(&mut cur, &mut splits, out, seg);
+                    in_pipe = true;
+                    i += if src.get(i + 1) == Some(&'&') { 2 } else { 1 };
+                }
+            }
+            '&' => {
+                if src.get(i + 1) == Some(&'&') {
+                    close_clause(&mut cur, &mut splits, out, &stack, &mut in_pipe);
+                    i += 2;
+                } else {
+                    // A background command runs in a subshell of the scope on top of the stack,
+                    // so a `cd` inside it cannot move a later command.
+                    let parent = *stack.last().unwrap_or(&scope);
+                    let seg = out.new_scope(parent);
+                    in_pipe = false;
+                    flush(&mut cur, &mut splits, out, seg);
+                    i += 1;
+                }
+            }
+            '(' => {
+                close_clause(&mut cur, &mut splits, out, &stack, &mut in_pipe);
+                let child = out.new_scope(*stack.last().unwrap_or(&scope));
+                stack.push(child);
+                i += 1;
+            }
+            ')' => {
+                close_clause(&mut cur, &mut splits, out, &stack, &mut in_pipe);
+                if stack.len() > 1 {
+                    stack.pop();
+                }
+                i += 1;
+            }
+            ';' => {
+                close_clause(&mut cur, &mut splits, out, &stack, &mut in_pipe);
+                i += 1;
+            }
+            '\n' => {
+                // A newline right after `|` continues the pipeline: the next command is still a
+                // component of it.
+                if in_pipe && cur.trim().is_empty() && splits.is_empty() {
+                    cur.clear();
+                } else {
+                    close_clause(&mut cur, &mut splits, out, &stack, &mut in_pipe);
+                }
                 i += 1;
             }
             _ => {
@@ -217,17 +315,35 @@ fn scan(src: &[char], out: &mut Vec<String>) {
             }
         }
     }
-    flush(&mut cur, &mut splits, out);
+    close_clause(&mut cur, &mut splits, out, &stack, &mut in_pipe);
+}
+
+/// Ends the clause being built: a pipeline component gets a fresh subshell scope of the scope on
+/// top of `stack`; any other command runs in that scope itself.
+fn close_clause(
+    cur: &mut String,
+    splits: &mut Vec<usize>,
+    out: &mut ScopedSegments,
+    stack: &[usize],
+    in_pipe: &mut bool,
+) {
+    let parent = stack.last().copied().unwrap_or(0);
+    let seg = if std::mem::take(in_pipe) {
+        out.new_scope(parent)
+    } else {
+        parent
+    };
+    flush(cur, splits, out, seg);
 }
 
 /// Appends the command `cur` holds to `out`, then each command that starts at one of `splits`,
 /// and empties both.
-fn flush(cur: &mut String, splits: &mut Vec<usize>, out: &mut Vec<String>) {
+fn flush(cur: &mut String, splits: &mut Vec<usize>, out: &mut ScopedSegments, scope: usize) {
     let suffixes = splits.drain(..).map(|at| &cur[at..]);
     for text in std::iter::once(cur.as_str()).chain(suffixes) {
         let text = text.trim_matches(BLANKS);
         if !text.is_empty() {
-            out.push(text.to_owned());
+            out.push(text.to_owned(), scope);
         }
     }
     cur.clear();
@@ -235,7 +351,13 @@ fn flush(cur: &mut String, splits: &mut Vec<usize>, out: &mut Vec<String>) {
 
 /// Copies the `"`-quoted text starting at `open` into `cur`, scanning any command substitution in
 /// it, and returns the index just past its closing quote.
-fn scan_double_quoted(src: &[char], open: usize, cur: &mut String, out: &mut Vec<String>) -> usize {
+fn scan_double_quoted(
+    src: &[char],
+    open: usize,
+    cur: &mut String,
+    out: &mut ScopedSegments,
+    scope: usize,
+) -> usize {
     cur.push('"');
     let mut i = open + 1;
     while i < src.len() {
@@ -254,14 +376,16 @@ fn scan_double_quoted(src: &[char], open: usize, cur: &mut String, out: &mut Vec
             }
             '$' if src.get(i + 1) == Some(&'(') => {
                 let (body, end) = substitution_body(src, i);
-                scan(body, out);
+                let child = out.new_scope(scope);
+                scan(body, out, child);
                 // As `$(...)` above: the outer words see the substitution's output spliced in.
                 cur.push('$');
                 i = end;
             }
             '`' => {
                 let (body, end) = backtick_body(src, i);
-                scan(body, out);
+                let child = out.new_scope(scope);
+                scan(body, out, child);
                 // As `$(...)` above: the outer words see the substitution's output spliced in.
                 cur.push('$');
                 i = end;
