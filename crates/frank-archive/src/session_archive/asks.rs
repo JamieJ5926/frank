@@ -29,13 +29,27 @@ macro_rules! ask_round {
 }
 pub(super) use ask_round;
 
-/// The terms of the live view of the user's messages after `role = 'user'`: a root transcript's messages
-/// that are not system text, skill text, background output, mail pointers or ask rounds, nor `injected`: the
-/// archive's `provenance` for a row a parent wrote into a child file (restart, repeat and `Root:` lines).
-// The lane filter: 8292 lane user messages pass the other terms and are not asks.
-pub(super) const TYPED: &str = concat!("instr(session_file,'/sessions/')>0 and (length(substr(session_file,instr(session_file,'/sessions/')+10)) - length(replace(substr(session_file,instr(session_file,'/sessions/')+10),'/','')))=1 and text not glob '<system*' and instr(text,'<system-notice>')=0 and text not glob '<skill*' and text not glob '<advisory*' and text not glob 'Background job*' and text not glob 'Your session was interrupted*' and text not glob 'The conversation history*' and text not like '%# Target%' and text not like '%<task-result%' and instr(text,'<mail-pointers>')=0 and coalesce(lane,'')='' and provenance is not 'injected' and not ", ask_round!("text"));
+/// Whether the message text `text` is the failure classifier's prompt (`tools/failure-classify.py`, opening as in
+/// `frank-session` `LEGACY_PROGRAM_PREFIXES_ANY_DATE`), bare or after a `<session-history>` recall block. Frank sends it
+/// itself; the user typed none of it.
+macro_rules! program_prompt {
+    ($text:literal) => {
+        concat!(
+            "(", $text, " glob 'Classify why this coding lane ended without landing its work. Choose one label from this list:*' or (", $text,
+            " glob '<session-history>*' and instr(", $text, ", '</session-history>' || char(10)) > 0 and ltrim(substr(", $text, ", instr(", $text,
+            ", '</session-history>' || char(10)) + 19), char(10) || ' ' || char(9) || char(13)) glob 'Classify why this coding lane ended without landing its work. Choose one label from this list:*'))"
+        )
+    };
+}
 
-/// Takes the ask rounds out of the ask rows. A row only rounds named is deleted. A row a typed message names
+/// The terms of the live view of the user's messages after `role = 'user'`: a root transcript's messages
+/// that are not system text, skill text, background output, mail pointers, ask rounds or the failure classifier's
+/// prompt, nor `injected`: the archive's `provenance` for a row a parent wrote into a child file (restart, repeat and
+/// `Root:` lines).
+// The lane filter: 8292 lane user messages pass the other terms and are not asks.
+pub(super) const TYPED: &str = concat!("instr(session_file,'/sessions/')>0 and (length(substr(session_file,instr(session_file,'/sessions/')+10)) - length(replace(substr(session_file,instr(session_file,'/sessions/')+10),'/','')))=1 and text not glob '<system*' and instr(text,'<system-notice>')=0 and text not glob '<skill*' and text not glob '<advisory*' and text not glob 'Background job*' and text not glob 'Your session was interrupted*' and text not glob 'The conversation history*' and text not like '%# Target%' and text not like '%<task-result%' and instr(text,'<mail-pointers>')=0 and coalesce(lane,'')='' and provenance is not 'injected' and not ", ask_round!("text"), " and not ", program_prompt!("text"));
+
+/// Takes the ask rounds and the failure classifier's prompts out of the ask rows. A row only rounds or prompts name is deleted. A row a typed message names
 /// too keeps its other mentions, and its first and last times move to them; its text and outcome stay.
 // The stored times carry the pass's UTC offset, so each moves by the minutes between the two messages.
 pub(super) const REMOVE_ROUNDS: &str = concat!(
@@ -45,6 +59,8 @@ WITH mention AS (
   SELECT a.id AS ask, j.key AS place, j.value AS message, m.timestamp_ms / 60000 AS minute,
     coalesce(",
     ask_round!("m.text"),
+    " or ",
+    program_prompt!("m.text"),
     ", 0) AS is_round
   FROM user_asks a CROSS JOIN json_each('[' || a.msg_ids || ']') j
     LEFT JOIN session_messages m ON m.id = j.value)

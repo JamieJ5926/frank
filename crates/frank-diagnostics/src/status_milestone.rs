@@ -741,6 +741,7 @@ enum Kind {
     PartLanded,
     Running,
     Stuck,
+    Unread,
     NotStarted,
     NoJob,
 }
@@ -752,6 +753,7 @@ impl Kind {
             Self::PartLanded => "part landed, not finished",
             Self::Running => "running",
             Self::Stuck => "stuck",
+            Self::Unread => "unread",
             Self::NotStarted => "not started",
             Self::NoJob => "no job on record",
         }
@@ -774,6 +776,11 @@ impl State {
         Self { kind: Kind::Stuck, reason: Some(reason.into()) }
     }
 
+    /// A row whose archive read failed: not stuck, its lanes were never read.
+    fn unread() -> Self {
+        Self { kind: Kind::Unread, reason: Some("the session archive could not be read".to_owned()) }
+    }
+
     /// The state as the table prints it: the label, then `: reason` when stuck.
     fn text(&self) -> String {
         match &self.reason {
@@ -787,11 +794,7 @@ impl State {
 /// Only qualifying branch work ahead of that landing can supersede it.
 fn state_of(lanes: &[Joined], answered: bool, landed: Option<&(usize, Landed)>, archive_read: bool) -> State {
     if lanes.is_empty() {
-        return if archive_read {
-            State::of(Kind::NotStarted)
-        } else {
-            State::stuck("the session archive could not be read")
-        };
+        return if archive_read { State::of(Kind::NotStarted) } else { State::unread() };
     }
     let running: Vec<&LaneRow> = lanes.iter().filter_map(|joined| joined.running()).collect();
     if let Some(newest) = running.first() {
@@ -863,7 +866,7 @@ fn chat_state(
         return state_of(lanes, answered, landed, asks_read);
     }
     if !asks_read {
-        State::stuck("the session archive could not be read")
+        State::unread()
     } else if row.answered {
         State::of(Kind::Done)
     } else {
@@ -1294,12 +1297,13 @@ impl Ask {
 fn summary(milestone: &str, installed: Option<&str>, asks: &[Ask]) -> String {
     let count = |kind: Kind| asks.iter().filter(|ask| ask.state.kind == kind).count();
     format!(
-        "{milestone}: {} asks: {} done, {} part landed, {} running, {} stuck, {} not started, {} no job on record; installed build {}",
+        "{milestone}: {} asks: {} done, {} part landed, {} running, {} stuck, {} unread, {} not started, {} no job on record; installed build {}",
         asks.len(),
         count(Kind::Done),
         count(Kind::PartLanded),
         count(Kind::Running),
         count(Kind::Stuck),
+        count(Kind::Unread),
         count(Kind::NotStarted),
         count(Kind::NoJob),
         installed.map_or_else(|| "unknown".to_owned(), short8),

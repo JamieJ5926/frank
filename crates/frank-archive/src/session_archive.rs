@@ -787,7 +787,6 @@ pub fn open(path: &Path, busy_timeout_ms: u64) -> anyhow::Result<Connection> {
         }
         std::thread::sleep(LOCK_POLL);
     }
-    relay_links::drop_old_relay_link(&conn)?;
     conn.execute_batch(&format!(
         "{DDL}{}{}{}{}{}{PROGRAM_DDL}{}{}{}{LANE_RESULTS_DDL}",
         history_import::DDL,
@@ -991,7 +990,7 @@ pub fn open(path: &Path, busy_timeout_ms: u64) -> anyhow::Result<Connection> {
         "session_messages_tool_lane",
         "verdict_lane",
         "review_runs_session_key",
-        "user_asks_rounds_removed",
+        "user_asks_prompts_removed",
     ] {
         migrate |= !has_index(name)?;
     }
@@ -1181,11 +1180,12 @@ pub fn open(path: &Path, busy_timeout_ms: u64) -> anyhow::Result<Connection> {
             [],
         )?;
     }
-    // Once per database: takes the ask rounds older builds read as typed out of the asks, and this index, which
-    // holds no row, marks it done.
-    if !has_index("user_asks_rounds_removed")? {
+    // Once per database: takes the ask rounds and the failure classifier's prompts older builds read as typed out of
+    // the asks, and this index, which holds no row, marks it done. The marker is new so that archives which already
+    // carry the old `user_asks_rounds_removed` marker run it too.
+    if !has_index("user_asks_prompts_removed")? {
         tx.execute_batch(asks::REMOVE_ROUNDS)?;
-        tx.execute("CREATE INDEX user_asks_rounds_removed ON user_asks(id) WHERE id IS NULL", [])?;
+        tx.execute("CREATE INDEX user_asks_prompts_removed ON user_asks(id) WHERE id IS NULL", [])?;
     }
     tx.commit()?;
     Ok(conn)

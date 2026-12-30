@@ -266,9 +266,9 @@ pub fn word_lanes(conn: &Connection, chats: &[ChatAsk], since_ms: i64) -> anyhow
             quotes.push((file.clone(), started_ms, false, held));
         }
     }
-    // An archive no newer pass has opened for writing has no `relay_link` table yet.
+    // An archive no newer pass has opened for writing has no `relay_word_link` table yet.
     let relayed: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'relay_link')",
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'relay_word_link')",
         [],
         |row| row.get(0),
     )?;
@@ -279,7 +279,9 @@ pub fn word_lanes(conn: &Connection, chats: &[ChatAsk], since_ms: i64) -> anyhow
         // not an id the archive reused.
         let mut statement = conn.prepare(
             "SELECT sm.id, sm.session_file, sm.timestamp_ms, sm.text FROM (
-               SELECT relay_id, max(relay_entry) AS relay_entry FROM relay_link GROUP BY relay_id) l
+               SELECT relay_id, max(relay_entry) AS relay_entry FROM relay_word_link
+               WHERE relay_id IN (SELECT id FROM session_messages WHERE timestamp_ms >= ?1)
+               GROUP BY relay_id) l
              JOIN session_messages sm ON sm.id = l.relay_id AND sm.entry_id = l.relay_entry
              WHERE sm.timestamp_ms >= ?1",
         )?;

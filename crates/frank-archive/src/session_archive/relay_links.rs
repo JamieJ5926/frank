@@ -17,12 +17,13 @@ use super::issue_lanes::{WORD_LINK_MIN, quoted_spans};
 
 /// One row per relayed message and typed message it repeats. `relay_entry` and `typed_entry` are the
 /// `session_messages.entry_id` of those rows, so an id the archive later reuses for another message is not the row
-/// that was linked. `relay_fill.done` is the highest `relay_id` the fill has looked at.
-pub(super) const RELAY_LINK_DDL: &str = "CREATE TABLE IF NOT EXISTS relay_link (
+/// that was linked. `relay_word_fill.done` is the highest `relay_id` the fill has looked at. The names are new: an
+/// older build writes its own tables under the old names, which nothing here reads.
+pub(super) const RELAY_LINK_DDL: &str = "CREATE TABLE IF NOT EXISTS relay_word_link (
   relay_id INTEGER NOT NULL, relay_entry TEXT NOT NULL, typed_id INTEGER NOT NULL, typed_entry TEXT NOT NULL,
   PRIMARY KEY (relay_id, typed_id));
-CREATE INDEX IF NOT EXISTS relay_link_typed ON relay_link(typed_id);
-CREATE TABLE IF NOT EXISTS relay_fill (
+CREATE INDEX IF NOT EXISTS relay_word_link_typed ON relay_word_link(typed_id);
+CREATE TABLE IF NOT EXISTS relay_word_fill (
   id INTEGER PRIMARY KEY CHECK (id = 1), done INTEGER NOT NULL);";
 
 /// The most quoting relays one write transaction covers; the first fill of an old archive takes several.
@@ -48,28 +49,22 @@ struct Typed {
     words: String,
 }
 
-/// The relay_link table an earlier build wrote, which held the quotes themselves. It is dropped so the fill writes
-/// the current table, which holds only ids. No table of that name existed before the earlier build.
-pub(super) fn drop_old_relay_link(conn: &Connection) -> rusqlite::Result<()> {
-    let held: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('relay_link') WHERE name = 'spans')",
-        [],
-        |row| row.get(0),
-    )?;
-    if held {
-        conn.execute_batch("DROP TABLE relay_link; DROP TABLE IF EXISTS relay_fill;")?;
-    }
-    Ok(())
+/// Drops the tables earlier builds wrote (the quotes themselves, or typed-ask ids filled before the program prompts
+/// were left out). Nothing reads them now. An older build still running may create them again; the next pass drops
+/// them again. Only the archive pass calls this, under its judge lock, so no shared open waits on the drop.
+fn drop_old_tables(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch("DROP TABLE IF EXISTS relay_link; DROP TABLE IF EXISTS relay_fill;")
 }
 
-/// Fills `relay_link` for every message the archive took in since the last fill. A message sent at or after
+/// Fills `relay_word_link` for every message the archive took in since the last fill. A message sent at or after
 /// `started_ms`, when this archive pass began, waits for the next pass: the pass may have read its chat before the
 /// message it quotes was typed. Every message in the archive counts, not only those since `decision.askSince`:
 /// `frank status --asks` lists chat asks from the milestone's own start date, which can be earlier. Reads run
 /// outside any transaction and each write is short.
 pub(super) fn fill(conn: &Connection, started_ms: i64) -> anyhow::Result<()> {
+    drop_old_tables(conn)?;
     let mut done: i64 = conn.query_row(
-        "SELECT coalesce((SELECT done FROM relay_fill WHERE id = 1), 0)",
+        "SELECT coalesce((SELECT done FROM relay_word_fill WHERE id = 1), 0)",
         [],
         |row| row.get(0),
     )?;
@@ -98,7 +93,7 @@ pub(super) fn fill(conn: &Connection, started_ms: i64) -> anyhow::Result<()> {
         let locked = Instant::now();
         {
             let mut insert = tx.prepare(
-                "INSERT OR IGNORE INTO relay_link (relay_id, relay_entry, typed_id, typed_entry)
+                "INSERT OR IGNORE INTO relay_word_link (relay_id, relay_entry, typed_id, typed_entry)
                  VALUES (?1, ?2, ?3, ?4)",
             )?;
             for (relay, sources) in found {
@@ -108,7 +103,7 @@ pub(super) fn fill(conn: &Connection, started_ms: i64) -> anyhow::Result<()> {
             }
         }
         tx.execute(
-            "INSERT INTO relay_fill (id, done) VALUES (1, ?1)
+            "INSERT INTO relay_word_fill (id, done) VALUES (1, ?1)
              ON CONFLICT(id) DO UPDATE SET done = excluded.done",
             params![upto],
         )?;
