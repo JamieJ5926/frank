@@ -1,7 +1,8 @@
 use super::cost_split::{self, account_cost_expr, account_tokens_expr, paid_cost_expr};
 use super::tokens::{
-    LANE_KEY, MAX_AGE_MS, MAX_PATCH_SLICES, MODEL_KEY, Measures, PATCH_ROWS, Plan, SEAT_KEY,
-    SLICE_MS, TAIL_MS, WINDOW, Window, add, add_keyed, data_version, scan_filtered, scan_rows,
+    AccountSums, KEY_SEP, LANE_KEY, MAX_AGE_MS, MAX_PATCH_SLICES, MODEL_KEY, Measures, PATCH_ROWS,
+    Plan, SEAT_KEY, SLICE_MS, TAIL_MS, WINDOW, Window, account_key_expr, add, add_account,
+    add_keyed, data_version, scan_filtered, scan_rows,
 };
 use anyhow::Context;
 use frank_panel_wire::{TokenTally, TokenUsage};
@@ -25,9 +26,7 @@ pub fn token_usage(
     let now = plan.now;
     let since = plan.usage.since;
     let min_since = plan.min_since();
-    let Plan {
-        usage, windows, ..
-    } = &mut plan;
+    let Plan { usage, windows, .. } = &mut plan;
 
     // Each window's start may fall inside a slice; calls before the start must be out, so that
     // slice's groups cannot be added whole and are instead read and filtered by row.
@@ -42,14 +41,15 @@ pub fn token_usage(
     let paid = paid_cost_expr("call.provider")?;
     let list = account_cost_expr("call.provider")?;
     let account = account_tokens_expr("call.provider")?;
+    let account_key = account_key_expr()?;
     let mut statement = tx.prepare(&format!(
         "SELECT ts_ms / {SLICE_MS} AS bucket, {MODEL_KEY}, {SEAT_KEY}, {LANE_KEY}, COUNT(*), \
          COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0), \
          COALESCE(SUM(cache_read_tokens), 0), COALESCE(SUM(cache_write_tokens), 0), \
          COALESCE(SUM(reasoning_tokens), 0), SUM(cost_nano), \
          SUM(CASE WHEN outcome = 'ok' THEN 1 ELSE 0 END), \
-         SUM({paid}), SUM({list}), COALESCE(SUM({account}), 0) \
-         FROM call {WINDOW} GROUP BY bucket, 2, 3, 4"
+         SUM({paid}), SUM({list}), COALESCE(SUM({account}), 0), {account_key} AS account_key \
+         FROM call {WINDOW} GROUP BY bucket, 2, 3, 4, account_key"
     ))?;
     let mut rows = statement.query([min_since, now])?;
     while let Some(row) = rows.next()? {
@@ -62,6 +62,7 @@ pub fn token_usage(
         let count: i64 = row.get(4)?;
         let tokens = |index| row.get::<_, i64>(index).map(|value| value as u64);
         let measures = Measures {
+            account_key: row.get_ref(15)?.as_str_or_null()?,
             calls: count as u64,
             ok: row.get::<_, i64>(11)? as u64,
             input: tokens(5)?,
@@ -128,11 +129,68 @@ pub fn token_usage(
         )?;
     }
     drop(tx);
+    let accounts = take_accounts(&mut plan);
     let mut found = plan.finish(row_cap);
     if let Some(found) = found.as_mut() {
-        fill_account_use(conn, since, now, found)?;
+        // Nothing is cached here, so every quota window is read from its rows.
+        fill_account_use(
+            conn,
+            since,
+            now,
+            &accounts,
+            &BTreeMap::new(),
+            now + 1,
+            found,
+        )?;
     }
     Ok(found)
+}
+
+/// The account sums of each window of `plan`: the usage window, then each range.
+fn take_accounts(plan: &mut Plan) -> Vec<AccountSums> {
+    std::iter::once(&mut plan.usage)
+        .chain(plan.windows.iter_mut())
+        .map(|window| std::mem::take(&mut window.accounts))
+        .collect()
+}
+
+/// One account's sums over `[start, end]`: the cached `slices` that lie whole inside it, none before
+/// `lo`, and the rows of the rest.
+fn account_sums(
+    conn: &Connection,
+    slices: &BTreeMap<i64, Slice>,
+    lo: i64,
+    now: i64,
+    (provider, account): (&str, &str),
+    (start, end): (i64, i64),
+) -> anyhow::Result<AccountSums> {
+    let mut sums = AccountSums::new();
+    let first = floor_slice(start.max(lo) + SLICE_MS - 1);
+    let stop = floor_slice(end.min(now) + 1);
+    let mut edges = [(start, end), (0, -1)];
+    if first < stop {
+        edges = [(start, first - 1), (stop, end)];
+        let prefix = format!("{provider}{KEY_SEP}{account}{KEY_SEP}");
+        for slice in slices.range(first..stop).map(|(_, slice)| slice) {
+            for (key, sum) in &slice.accounts {
+                if key.starts_with(&prefix) {
+                    add_account(&mut sums, key, *sum);
+                }
+            }
+        }
+    }
+    for (from, to) in edges {
+        if from <= to {
+            scan_filtered(
+                conn,
+                "WHERE call.provider = ?1 AND call.account = ?2 AND ts_ms >= ?3 AND ts_ms <= ?4 \
+                 AND copied = 0",
+                rusqlite::params![provider, account, from, to],
+                |_, _, measures| measures.add_account_to(&mut sums),
+            )?;
+        }
+    }
+    Ok(sums)
 }
 
 /// Sets the account-use text of `totals` and of each tally in the given slices, by the tally's exact key:
@@ -161,11 +219,15 @@ fn apply_use_texts(
 
 /// Fills the account-use text of the usage window (`since..=now`), and of each usage range over its own span
 /// before `now`: the totals, the by-model, by-seat and by-lane rows, and the rest rows the ranges fold into `other`.
-/// One read of the account windows gives every text.
+/// `accounts` holds each window's sums, in that order; a quota window is summed from `slices`, which
+/// start at or after `lo`, and the rows beside them.
 fn fill_account_use(
     conn: &Connection,
     since: i64,
     now: i64,
+    accounts: &[AccountSums],
+    slices: &BTreeMap<i64, Slice>,
+    lo: i64,
     usage: &mut TokenUsage,
 ) -> anyhow::Result<()> {
     let windows: Vec<(i64, i64)> = std::iter::once((since, now + 1))
@@ -176,7 +238,9 @@ fn fill_account_use(
             )
         }))
         .collect();
-    let texts = cost_split::use_texts_windows(conn, &windows)?;
+    let texts = cost_split::use_texts_windows(conn, &windows, accounts, |account, span| {
+        account_sums(conn, slices, lo, now, account, span)
+    })?;
     let (main, range_texts) = texts
         .split_first()
         .context("account-use texts for the usage window")?;
@@ -225,18 +289,21 @@ struct Fingerprint {
     attribution: i64,
 }
 
-/// The hash of a row's `[model, seat, lane]` keys. `slice_fp` weights each group's hash by its row count, so
-/// the two sums agree exactly.
-fn attribution_hash(keys: [&str; 3]) -> i64 {
+/// The hash of a row's `[model, seat, lane, account]` keys, the last empty for a row with no account
+/// key. `slice_fp` weights each group's hash by its row count, so the two sums agree exactly.
+fn attribution_hash(keys: [&str; 3], account_key: Option<&str>) -> i64 {
     let mut hasher = DefaultHasher::new();
     keys.hash(&mut hasher);
+    account_key.unwrap_or("").hash(&mut hasher);
     hasher.finish() as i64
 }
 
 impl Fingerprint {
     fn add_row(&mut self, ts: i64, keys: [&str; 3], m: &Measures) {
         self.count += 1;
-        self.attribution = self.attribution.wrapping_add(attribution_hash(keys));
+        self.attribution = self
+            .attribution
+            .wrapping_add(attribution_hash(keys, m.account_key));
         self.ts_sum += ts;
         self.input += m.input as i64;
         self.output += m.output as i64;
@@ -277,6 +344,7 @@ struct Slice {
     by_model: HashMap<String, TokenTally>,
     by_seat: HashMap<String, TokenTally>,
     by_lane: HashMap<String, TokenTally>,
+    accounts: AccountSums,
 }
 
 impl Slice {
@@ -286,6 +354,7 @@ impl Slice {
         add_keyed(&mut self.by_model, keys[0], m);
         add_keyed(&mut self.by_seat, keys[1], m);
         add_keyed(&mut self.by_lane, keys[2], m);
+        m.add_account_to(&mut self.accounts);
     }
 
     /// Adds `from`'s rows to this slice, as adding each of them with `add` would have.
@@ -295,6 +364,7 @@ impl Slice {
         merge_map(&mut self.by_model, &from.by_model);
         merge_map(&mut self.by_seat, &from.by_seat);
         merge_map(&mut self.by_lane, &from.by_lane);
+        merge_accounts(&mut self.accounts, &from.accounts);
     }
 }
 
@@ -341,14 +411,15 @@ fn starts(lo: i64, hi: i64) -> impl Iterator<Item = i64> {
 /// The rows are grouped by their keys, so each group contributes its row count times its key hash, the same
 /// sum `Fingerprint::add_row` builds row by row.
 fn slice_fp(conn: &Connection, start: i64) -> anyhow::Result<Fingerprint> {
+    let account_key = account_key_expr()?;
     let mut statement = conn.prepare(&format!(
         "SELECT {MODEL_KEY}, {SEAT_KEY}, {LANE_KEY}, COUNT(*), COALESCE(SUM(ts_ms), 0), \
          COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0), \
          COALESCE(SUM(cache_read_tokens), 0), COALESCE(SUM(cache_write_tokens), 0), \
          COALESCE(SUM(reasoning_tokens), 0), COALESCE(SUM(cost_nano), 0), \
          COALESCE(SUM(cost_nano IS NULL), 0), \
-         COALESCE(SUM(CASE WHEN outcome = 'ok' THEN 1 ELSE 0 END), 0) \
-         FROM call {WINDOW} GROUP BY 1, 2, 3"
+         COALESCE(SUM(CASE WHEN outcome = 'ok' THEN 1 ELSE 0 END), 0), {account_key} AS account_key \
+         FROM call {WINDOW} GROUP BY 1, 2, 3, account_key"
     ))?;
     let mut fp = Fingerprint::default();
     let mut rows = statement.query([start, start + SLICE_MS - 1])?;
@@ -361,7 +432,8 @@ fn slice_fp(conn: &Connection, start: i64) -> anyhow::Result<Fingerprint> {
         let count: i64 = row.get(3)?;
         fp = fp.plus(Fingerprint {
             count,
-            attribution: attribution_hash(keys).wrapping_mul(count),
+            attribution: attribution_hash(keys, row.get_ref(13)?.as_str_or_null()?)
+                .wrapping_mul(count),
             ts_sum: row.get(4)?,
             input: row.get(5)?,
             output: row.get(6)?,
@@ -418,6 +490,12 @@ fn merge_map(into: &mut HashMap<String, TokenTally>, from: &HashMap<String, Toke
     }
 }
 
+fn merge_accounts(into: &mut AccountSums, from: &AccountSums) {
+    for (key, sum) in from {
+        add_account(into, key, *sum);
+    }
+}
+
 /// Adds the slice starting at `ts` to `window`, its series bucket and its totals and tables.
 fn merge_slice(window: &mut Window, ts: i64, slice: &Slice) {
     merge_tally(&mut window.totals, &slice.totals);
@@ -428,6 +506,7 @@ fn merge_slice(window: &mut Window, ts: i64, slice: &Slice) {
     merge_map(&mut window.by_model, &slice.by_model);
     merge_map(&mut window.by_seat, &slice.by_seat);
     merge_map(&mut window.by_lane, &slice.by_lane);
+    merge_accounts(&mut window.accounts, &slice.accounts);
 }
 
 /// Whether the row's slice at `k` is answered from the cache rather than read: it lies fully inside
@@ -509,7 +588,11 @@ fn plan_patch(
     lo: i64,
     now: i64,
 ) -> anyhow::Result<Option<Patch>> {
-    let Marks { count, max_rowid, min_ts } = marks;
+    let Marks {
+        count,
+        max_rowid,
+        min_ts,
+    } = marks;
     let held = prev.marks;
     if count < held.count
         || max_rowid < held.max_rowid
@@ -678,9 +761,7 @@ pub fn token_usage_cached(
         }
     }
     let mut fresh: BTreeMap<i64, Slice> = BTreeMap::new();
-    let Plan {
-        usage, windows, ..
-    } = &mut plan;
+    let Plan { usage, windows, .. } = &mut plan;
     for (from, to) in merged {
         scan_rows(&tx, from, to, |ts, keys, measures| {
             let k = floor_slice(ts);
@@ -713,7 +794,7 @@ pub fn token_usage_cached(
         merge_trusted(window, &slices, now);
     }
     slices.extend(fresh);
-    cache.filled = Some(Filled {
+    let filled = cache.filled.insert(Filled {
         window_days,
         min_slice: lo,
         full_at,
@@ -724,9 +805,10 @@ pub fn token_usage_cached(
         slices,
     });
     drop(tx);
+    let accounts = take_accounts(&mut plan);
     let mut found = plan.finish(row_cap);
     if let Some(found) = found.as_mut() {
-        fill_account_use(conn, since, now, found)?;
+        fill_account_use(conn, since, now, &accounts, &filled.slices, lo, found)?;
     }
     Ok(found)
 }

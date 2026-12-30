@@ -8,7 +8,9 @@ use frank_panel_wire::{
 use rusqlite::Connection;
 use std::collections::HashMap;
 
-use super::cost_split::{account_cost_expr, account_tokens_expr, paid_cost_expr};
+use super::cost_split::{
+    account_condition, account_cost_expr, account_tokens_expr, paid_cost_expr,
+};
 
 pub use super::tokens_cache::{TokenCacheData, token_usage, token_usage_cached};
 
@@ -25,6 +27,41 @@ pub(super) const SEAT_KEY: &str = "COALESCE(role, 'unassigned')";
 
 /// A by-lane key: the lane, or `root`.
 pub(super) const LANE_KEY: &str = "COALESCE(lane, 'root')";
+
+/// What joins the parts of an account key.
+pub(super) const KEY_SEP: char = '\u{1f}';
+
+/// The account key of an account-kind row that names its account: provider, account, then the
+/// by-model, by-seat and by-lane keys, joined by `KEY_SEP`; NULL for every other row.
+pub(super) fn account_key_expr() -> anyhow::Result<String> {
+    let account = account_condition("call.provider")?;
+    Ok(format!(
+        "CASE WHEN call.account IS NOT NULL AND {account} THEN call.provider || char(31) || call.account \
+         || char(31) || {MODEL_KEY} || char(31) || {SEAT_KEY} || char(31) || {LANE_KEY} END"
+    ))
+}
+
+/// The account-use measures of the rows that share one account key.
+#[derive(Debug, Default, Clone, Copy)]
+pub(super) struct AccountSum {
+    /// Input + output + cache tokens.
+    pub(super) tokens: i64,
+    /// The calls whose outcome is `ok`.
+    pub(super) ok: u64,
+}
+
+/// The account-use sums of a set of rows, by account key; a key is present when a row has it.
+pub(super) type AccountSums = HashMap<String, AccountSum>;
+
+/// Adds `sum` to `key`'s entry, allocating the key only the first time it is seen.
+pub(super) fn add_account(sums: &mut AccountSums, key: &str, sum: AccountSum) {
+    if let Some(held) = sums.get_mut(key) {
+        held.tokens += sum.tokens;
+        held.ok += sum.ok;
+    } else {
+        sums.insert(key.to_string(), sum);
+    }
+}
 
 /// The width of one slice: the gcd of every series bucket, so no bucket splits a slice. The grouped scan of
 /// `token_usage` groups by it, and the cache keeps one aggregate per slice.
@@ -50,7 +87,9 @@ pub fn data_version(conn: &Connection) -> rusqlite::Result<i64> {
 
 /// The token measures summed over a set of `call` rows. A NULL token column reads as 0; a NULL cost stays
 /// absent. `calls` is 1 for a single row and `ok` is 1 when its outcome is `ok`.
-pub(super) struct Measures {
+pub(super) struct Measures<'a> {
+    /// The account key of the rows, `None` when they have none.
+    pub(super) account_key: Option<&'a str>,
     pub(super) calls: u64,
     pub(super) ok: u64,
     pub(super) input: u64,
@@ -65,6 +104,19 @@ pub(super) struct Measures {
     pub(super) list_cost_nano: Option<i64>,
     /// Input + output + cache tokens of the account-kind rows.
     pub(super) account_tokens: u64,
+}
+
+impl Measures<'_> {
+    /// Adds these rows to their account key's entry of `sums`, when they have one.
+    pub(super) fn add_account_to(&self, sums: &mut AccountSums) {
+        if let Some(key) = self.account_key {
+            let sum = AccountSum {
+                tokens: self.account_tokens as i64,
+                ok: self.ok,
+            };
+            add_account(sums, key, sum);
+        }
+    }
 }
 
 pub(super) fn add(tally: &mut TokenTally, m: &Measures) {
@@ -111,6 +163,7 @@ pub(super) struct Window {
     pub(super) by_model: HashMap<String, TokenTally>,
     pub(super) by_seat: HashMap<String, TokenTally>,
     pub(super) by_lane: HashMap<String, TokenTally>,
+    pub(super) accounts: AccountSums,
 }
 
 impl Window {
@@ -125,15 +178,20 @@ impl Window {
             by_model: HashMap::new(),
             by_seat: HashMap::new(),
             by_lane: HashMap::new(),
+            accounts: AccountSums::new(),
         }
     }
 
     pub(super) fn add(&mut self, ts: i64, keys: [&str; 3], m: &Measures) {
         add(&mut self.totals, m);
-        add(&mut self.series[(ts / self.bucket - self.first) as usize], m);
+        add(
+            &mut self.series[(ts / self.bucket - self.first) as usize],
+            m,
+        );
         add_keyed(&mut self.by_model, keys[0], m);
         add_keyed(&mut self.by_seat, keys[1], m);
         add_keyed(&mut self.by_lane, keys[2], m);
+        m.add_account_to(&mut self.accounts);
     }
 
     /// The buckets, oldest first: every bucket from the one holding `since` through the one holding
@@ -276,11 +334,12 @@ pub(super) fn scan_filtered(
     let paid = paid_cost_expr("call.provider")?;
     let list = account_cost_expr("call.provider")?;
     let account = account_tokens_expr("call.provider")?;
+    let account_key = account_key_expr()?;
     let mut statement = conn.prepare(&format!(
         "SELECT ts_ms, {MODEL_KEY}, {SEAT_KEY}, {LANE_KEY}, input_tokens, output_tokens, \
          cache_read_tokens, cache_write_tokens, reasoning_tokens, cost_nano, \
          CASE WHEN outcome = 'ok' THEN 1 ELSE 0 END, \
-         {paid}, {list}, {account} \
+         {paid}, {list}, {account}, {account_key} \
          FROM call {filter}"
     ))?;
     let mut rows = statement.query(params)?;
@@ -296,6 +355,7 @@ pub(super) fn scan_filtered(
                 .map(|value| value.unwrap_or(0) as u64)
         };
         let measures = Measures {
+            account_key: row.get_ref(14)?.as_str_or_null()?,
             calls: 1,
             ok: row.get::<_, i64>(10)? as u64,
             input: tokens(4)?,

@@ -3,6 +3,7 @@
 //! limit, so their cost is only what the calls would cost at list price, and their use is read as a
 //! share of the plan's window. `local` and `unknown` providers are in neither.
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use rusqlite::types::Value;
@@ -15,7 +16,7 @@ use super::query::{
     Covered, Filter, GroupBy, ReadSource, Report, conditions, covered_buckets, rollup_conditions,
     where_clause,
 };
-use super::tokens::{LANE_KEY, MODEL_KEY};
+use super::tokens::{AccountSums, KEY_SEP};
 
 /// The kind of a provider the shipped table names; `unknown` for any other.
 pub fn kind_of(provider: &str) -> anyhow::Result<ProviderKind> {
@@ -51,12 +52,18 @@ pub fn account_condition(col: &str) -> anyhow::Result<String> {
 
 /// `cost_nano` of the paid rows, NULL elsewhere, so a SUM reads only the money the user pays.
 pub fn paid_cost_expr(col: &str) -> anyhow::Result<String> {
-    Ok(format!("CASE WHEN {} THEN cost_nano END", paid_condition(col)?))
+    Ok(format!(
+        "CASE WHEN {} THEN cost_nano END",
+        paid_condition(col)?
+    ))
 }
 
 /// `cost_nano` of the account rows, NULL elsewhere: what those calls would cost at list price.
 pub fn account_cost_expr(col: &str) -> anyhow::Result<String> {
-    Ok(format!("CASE WHEN {} THEN cost_nano END", account_condition(col)?))
+    Ok(format!(
+        "CASE WHEN {} THEN cost_nano END",
+        account_condition(col)?
+    ))
 }
 
 /// Input + output + cache read + cache write tokens of the account rows, NULL elsewhere.
@@ -264,22 +271,34 @@ pub fn attach_account_use(
 /// The account-use texts of one window, each keyed by the tally key it is shown on: `models` by
 /// `provider/model`, `seats` by seat and `lanes` by lane.
 #[derive(Debug, Default, Clone)]
-pub struct UseTexts {
+pub(super) struct UseTexts {
     pub totals: Option<String>,
     pub models: HashMap<String, String>,
     pub seats: HashMap<String, String>,
     pub lanes: HashMap<String, String>,
 }
 
+/// The places of the by-model, by-seat and by-lane keys in an account key, after provider and account.
+const MODEL_PART: usize = 2;
+const SEAT_PART: usize = 3;
+const LANE_PART: usize = 4;
+
+fn key_parts(key: &str) -> [&str; 5] {
+    let mut parts = key.split(KEY_SEP);
+    std::array::from_fn(|_| parts.next().unwrap_or_default())
+}
+
 /// Account-use text for each window `(since_ms, until_ms)` over the account-kind calls: totals and by
-/// model (`provider/model`), seat and lane groups. Lane texts are keyed by the token tally's lane key,
-/// `COALESCE(lane, 'root')`, so they match the Usage tab's lane tallies. All windows are read together so
-/// the rate-limit and snapshot readings, active accounts and per-account quota-window tokens are queried
-/// once. Only the `call` and account-quota tables are read: no temp table and no full report is built, so
-/// the read-only daemon feed can run it.
-pub fn use_texts_windows(
+/// model (`provider/model`), seat and lane groups, keyed as the Usage tab's tallies are. `sums` holds
+/// each window's account sums, read by the token scan, and `read` the sums of one `(provider, account)`
+/// over a quota window `[start, end]`, asked once per account and window. The readings come from the
+/// `call` and account-quota tables: no temp table and no full report is built, so the read-only daemon
+/// feed can run it.
+pub(super) fn use_texts_windows(
     conn: &Connection,
     windows: &[(i64, i64)],
+    sums: &[AccountSums],
+    mut read: impl FnMut((&str, &str), (i64, i64)) -> anyhow::Result<AccountSums>,
 ) -> anyhow::Result<Vec<UseTexts>> {
     if windows.is_empty() {
         return Ok(Vec::new());
@@ -289,18 +308,24 @@ pub fn use_texts_windows(
         .fold((i64::MAX, i64::MIN), |(lo, hi), &(since, until)| {
             (lo.min(since), hi.max(until))
         });
-    let active = windows
+    // An account is active in a window when it has an `ok` call there.
+    let active: Vec<HashSet<(String, String)>> = sums
         .iter()
-        .map(|&(since, until)| {
-            let filter = Filter {
-                since_ms: Some(since),
-                until_ms: Some(until),
-                ..Filter::default()
-            };
-            active_accounts(conn, &filter, false)
-                .map(|pairs| pairs.into_iter().collect::<HashSet<_>>())
+        .map(|sums| {
+            let pairs: HashSet<(&str, &str)> = sums
+                .iter()
+                .filter(|(_, sum)| sum.ok > 0)
+                .map(|(key, _)| {
+                    let [provider, account, ..] = key_parts(key);
+                    (provider, account)
+                })
+                .collect();
+            pairs
+                .into_iter()
+                .map(|(provider, account)| (provider.to_owned(), account.to_owned()))
+                .collect()
         })
-        .collect::<anyhow::Result<Vec<_>>>()?;
+        .collect();
     if active.iter().all(HashSet::is_empty) {
         return Ok(vec![UseTexts::default(); windows.len()]);
     }
@@ -308,26 +333,25 @@ pub fn use_texts_windows(
     for (found, &(_, until)) in readings.iter_mut().zip(windows) {
         keep_current(found, until);
     }
-    let models = period_tokens(conn, windows, &active, span, MODEL_KEY)?;
-    let seats = period_tokens(conn, windows, &active, span, GroupBy::Seat.key_sql())?;
-    let lanes = period_tokens(conn, windows, &active, span, LANE_KEY)?;
     let mut quota = QuotaCache::new();
     let mut texts = Vec::with_capacity(windows.len());
-    for (((models, seats), lanes), readings) in models.iter().zip(&seats).zip(&lanes).zip(&readings)
-    {
+    for ((sums, active), readings) in sums.iter().zip(&active).zip(&readings) {
+        let models = period_tokens(sums, active, MODEL_PART);
+        let seats = period_tokens(sums, active, SEAT_PART);
+        let lanes = period_tokens(sums, active, LANE_PART);
         texts.push(UseTexts {
-            totals: totals_text(models, readings),
-            models: group_texts(conn, models, readings, MODEL_KEY, &mut quota)?,
-            seats: group_texts(conn, seats, readings, GroupBy::Seat.key_sql(), &mut quota)?,
-            lanes: group_texts(conn, lanes, readings, LANE_KEY, &mut quota)?,
+            totals: totals_text(&models, readings),
+            models: group_texts(&models, readings, MODEL_PART, &mut quota, &mut read)?,
+            seats: group_texts(&seats, readings, SEAT_PART, &mut quota, &mut read)?,
+            lanes: group_texts(&lanes, readings, LANE_PART, &mut quota, &mut read)?,
         });
     }
     Ok(texts)
 }
 
-/// The account-kind tokens of one group key per window: `key -> (provider, account, tokens)` rows, kept
-/// for the accounts active in that window with a call in it, zero tokens included. `None` keys a NULL group.
-type PeriodMap = HashMap<Option<String>, Vec<(String, String, i64)>>;
+/// The account-kind tokens of one window per group key: `key -> (provider, account) -> tokens`, kept for
+/// the accounts active in that window with a call in it, zero tokens included.
+type PeriodMap<'a> = HashMap<&'a str, BTreeMap<(&'a str, &'a str), i64>>;
 
 /// The readings of each window, from the same sources as `readings`, read for all windows together: one
 /// snapshot query over `span`, and one header query per account over `span`. A reading is kept for a
@@ -375,7 +399,8 @@ fn window_readings(
         }
     }
 
-    // A header reading replaces a snapshot only when it is later, as `readings` does.
+    // A header reading replaces a snapshot only when it is later, as `readings` does. `+call.account`
+    // keeps SQLite off each account's whole history, so the rate-limit index drives the search.
     let accounts: BTreeSet<&str> = active
         .iter()
         .flatten()
@@ -383,7 +408,7 @@ fn window_readings(
         .collect();
     let mut headers = conn.prepare(
         "SELECT call.provider, call.ts_ms, call.rate_limit FROM call \
-         WHERE call.copied = 0 AND call.account = ?1 AND call.ts_ms BETWEEN ?2 AND ?3 \
+         WHERE call.copied = 0 AND +call.account = ?1 AND call.ts_ms BETWEEN ?2 AND ?3 \
            AND call.rate_limit LIKE '%ratelimit-unified%' \
          ORDER BY call.ts_ms DESC",
     )?;
@@ -438,59 +463,26 @@ fn windows_holding(
     held
 }
 
-/// The account-kind tokens of each window, per group of `key_sql` over the `call` columns, in one query
-/// over `span`: the rows of the active accounts with a call in the window, zero tokens included. Each
-/// window reads two columns, its token SUM then its call COUNT. `key_sql` is one of the by-model,
-/// by-seat or by-lane keys, so each group's key is its tally key.
-fn period_tokens(
-    conn: &Connection,
-    windows: &[(i64, i64)],
-    active: &[HashSet<(String, String)>],
-    span: (i64, i64),
-    key_sql: &str,
-) -> anyhow::Result<Vec<PeriodMap>> {
-    let tokens = account_tokens_expr("call.provider")?;
-    let mut columns = Vec::with_capacity(windows.len());
-    let mut values = Vec::with_capacity(4 * windows.len() + 2);
-    for &(since, until) in windows {
-        columns.push(format!(
-            "SUM(CASE WHEN call.ts_ms >= ? AND call.ts_ms < ? THEN {tokens} ELSE 0 END)"
-        ));
-        values.push(Value::Integer(since));
-        values.push(Value::Integer(until));
-        columns.push("COUNT(CASE WHEN call.ts_ms >= ? AND call.ts_ms < ? THEN 1 END)".to_owned());
-        values.push(Value::Integer(since));
-        values.push(Value::Integer(until));
-    }
-    values.push(Value::Integer(span.0));
-    values.push(Value::Integer(span.1));
-    let sql = format!(
-        "SELECT {key_sql}, call.provider, call.account, {} FROM call \
-         WHERE call.copied = 0 AND call.ts_ms >= ? AND call.ts_ms < ? \
-           AND call.account IS NOT NULL AND {} \
-         GROUP BY 1, 2, 3 ORDER BY 1, 2, 3",
-        columns.join(", "),
-        account_condition("call.provider")?
-    );
-    let mut statement = conn.prepare(&sql)?;
-    let mut rows = statement.query(params_from_iter(values))?;
-    let mut periods: Vec<PeriodMap> = windows.iter().map(|_| HashMap::new()).collect();
-    while let Some(row) = rows.next()? {
-        let key: Option<String> = row.get(0)?;
-        let pair = (row.get::<_, String>(1)?, row.get::<_, String>(2)?);
-        for (i, period) in periods.iter_mut().enumerate() {
-            let calls: i64 = row.get(4 + 2 * i)?;
-            if calls > 0 && active[i].contains(&pair) {
-                let tokens: i64 = row.get(3 + 2 * i)?;
-                period.entry(key.clone()).or_default().push((
-                    pair.0.clone(),
-                    pair.1.clone(),
-                    tokens,
-                ));
-            }
+/// One window's account sums grouped by the key at `part`, over the accounts active in it.
+fn period_tokens<'a>(
+    sums: &'a AccountSums,
+    active: &HashSet<(String, String)>,
+    part: usize,
+) -> PeriodMap<'a> {
+    let mut groups = PeriodMap::new();
+    for (key, sum) in sums {
+        let parts = key_parts(key);
+        let [provider, account, ..] = parts;
+        // A handful of accounts, so a walk costs less than a key to look one up with.
+        if active.iter().any(|(p, a)| p == provider && a == account) {
+            *groups
+                .entry(parts[part])
+                .or_default()
+                .entry((provider, account))
+                .or_default() += sum.tokens;
         }
     }
-    Ok(periods)
+    groups
 }
 
 /// The totals text of one window: each active account's tokens over the window, with its readings.
@@ -501,8 +493,10 @@ fn totals_text(
     // Every by-model row of an account is one of its calls, so the sums are the account's tokens.
     let mut sums: BTreeMap<(String, String), i64> = BTreeMap::new();
     for rows in models.values() {
-        for (provider, account, tokens) in rows {
-            *sums.entry((provider.clone(), account.clone())).or_default() += tokens;
+        for (&(provider, account), tokens) in rows {
+            *sums
+                .entry((provider.to_owned(), account.to_owned()))
+                .or_default() += tokens;
         }
     }
     let uses: Vec<AccountUse> = sums
@@ -525,24 +519,22 @@ fn totals_text(
     (!text.is_empty()).then_some(text)
 }
 
-/// The account-use text of each group of one grouping, keyed by the group's key. A group with no key has no
-/// tally to take it, so it is skipped.
+/// The account-use text of each group of one grouping, the keys at `part`, keyed by the group's key.
 fn group_texts(
-    conn: &Connection,
     groups: &PeriodMap,
     readings: &HashMap<(String, String), Readings>,
-    key_sql: &'static str,
+    part: usize,
     quota: &mut QuotaCache,
+    read: &mut impl FnMut((&str, &str), (i64, i64)) -> anyhow::Result<AccountSums>,
 ) -> anyhow::Result<HashMap<String, String>> {
     let mut texts = HashMap::new();
-    for (key, rows) in groups {
-        let Some(name) = key else {
-            continue;
-        };
+    for (&name, rows) in groups {
+        let key = Some(name.to_owned());
         let mut uses = Vec::with_capacity(rows.len());
-        for (provider, account, tokens) in rows {
+        for (&(provider, account), &tokens) in rows {
+            let pair = (provider.to_owned(), account.to_owned());
             let slots = readings
-                .get(&(provider.clone(), account.clone()))
+                .get(&pair)
                 .map(|found| found.slots)
                 .unwrap_or_default();
             let mut estimates = [None, None];
@@ -551,25 +543,32 @@ fn group_texts(
                     continue;
                 };
                 let (start, end) = quota_span(reading, slot);
-                let id = (key_sql, provider.clone(), account.clone(), slot, start, end);
-                if !quota.contains_key(&id) {
-                    let found = quota_window_tokens(conn, key_sql, provider, account, start, end)?;
-                    quota.insert(id.clone(), found);
-                }
-                estimates[slot] = group_estimate(reading, &quota[&id], key);
+                let id = (pair.0.clone(), pair.1.clone(), start, end);
+                let found = match quota.entry(id) {
+                    Entry::Occupied(held) => held.into_mut(),
+                    Entry::Vacant(free) => {
+                        let sums = if end > start {
+                            read((provider, account), (start, end))?
+                        } else {
+                            AccountSums::new()
+                        };
+                        free.insert(quota_window(&sums))
+                    }
+                };
+                estimates[slot] = group_estimate(reading, &found[part - MODEL_PART], &key);
             }
             let [five_hour, weekly] = estimates;
             uses.push(AccountUse {
-                account: account.clone(),
-                provider: provider.clone(),
-                tokens: *tokens,
+                account: pair.1,
+                provider: pair.0,
+                tokens,
                 five_hour,
                 weekly,
             });
         }
         let text = account_use_summary(&uses);
         if !text.is_empty() {
-            texts.insert(name.clone(), text);
+            texts.insert(name.to_owned(), text);
         }
     }
     Ok(texts)
@@ -590,45 +589,29 @@ fn quota_span(reading: &Reading, slot: usize) -> (i64, i64) {
     (start, end)
 }
 
-/// The tokens one account used over a quota window `[start, end]`, read over the account's whole window
-/// as `window_tokens` does: the account's total, and each `key_sql` group's share. An empty window has none.
-fn quota_window_tokens(
-    conn: &Connection,
-    key_sql: &str,
-    provider: &str,
-    account: &str,
-    start: i64,
-    end: i64,
-) -> anyhow::Result<WindowTokens> {
-    if end <= start {
-        return Ok(WindowTokens {
-            account: 0,
-            groups: HashMap::new(),
-        });
+/// One account's quota window, from its sums there: the account's total and each group's share, once
+/// for the by-model, the by-seat and the by-lane keys.
+fn quota_window(sums: &AccountSums) -> [WindowTokens; 3] {
+    let mut windows: [WindowTokens; 3] = std::array::from_fn(|_| WindowTokens {
+        account: 0,
+        groups: HashMap::new(),
+    });
+    for (key, sum) in sums {
+        let parts = key_parts(key);
+        for (window, part) in windows.iter_mut().zip([MODEL_PART, SEAT_PART, LANE_PART]) {
+            window.account += sum.tokens;
+            *window
+                .groups
+                .entry(Some(parts[part].to_owned()))
+                .or_default() += sum.tokens;
+        }
     }
-    let account_total = account_window_tokens(conn, provider, account, start, end)?;
-    let (mut conds, mut values) = conditions(&Filter::default());
-    scope_to_window(&mut conds, &mut values, provider, account, start, end);
-    let group_sql = format!(
-        "SELECT {key_sql}, COALESCE(SUM({}), 0) FROM call {} GROUP BY 1",
-        account_tokens_expr("call.provider")?,
-        where_clause(&conds)
-    );
-    let mut statement = conn.prepare(&group_sql)?;
-    let groups = statement
-        .query_map(params_from_iter(values), |row| {
-            Ok((row.get::<_, Option<String>>(0)?, row.get::<_, i64>(1)?))
-        })?
-        .collect::<rusqlite::Result<HashMap<_, _>>>()?;
-    Ok(WindowTokens {
-        account: account_total,
-        groups,
-    })
+    windows
 }
 
-/// The quota windows read within one `use_texts_windows` call, keyed by grouping key SQL, account, slot and
-/// span, so a reading shared by several windows or groupings is read once per grouping.
-type QuotaCache = HashMap<(&'static str, String, String, usize, i64, i64), WindowTokens>;
+/// The quota windows read within one `use_texts_windows` call, keyed by account and span, so a reading
+/// shared by several windows or groupings is read once.
+type QuotaCache = HashMap<(String, String, i64, i64), [WindowTokens; 3]>;
 
 /// The totals' estimate of a window: the account's own reading.
 fn direct(reading: &Reading) -> WindowEstimate {
@@ -1161,7 +1144,10 @@ fn window_tokens(
         // set matches the account total query (same copied=0/provider/account/time arms), so the sum
         // of the groups is the account total (checked on live data: 0 diffs across all live quota windows).
         let account_total: i64 = groups.values().copied().sum();
-        return Ok(WindowTokens { account: account_total, groups });
+        return Ok(WindowTokens {
+            account: account_total,
+            groups,
+        });
     }
     let account_total = account_window_tokens(conn, provider, account, start, end)?;
     let (mut conds, mut values) = conditions(&whole);
