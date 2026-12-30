@@ -5979,6 +5979,13 @@ impl Chat {
     /// JSONL, one ending in `.txt` gets the plain-text transcript; any other `output`, or none, gets
     /// an HTML page. Returns the path written.
     pub fn export(&self, output: Option<&Path>) -> Result<PathBuf> {
+        let output = output
+            .map(|path| {
+                let text = path.to_str().context("the export path is not UTF-8")?;
+                frank_fs::path_utils::expand_tilde(text)
+            })
+            .transpose()?;
+        let output = output.as_deref();
         let by_extension = output.and_then(|path| {
             path.to_str()
                 .filter(|text| text.ends_with(".jsonl") || text.ends_with(".txt"))

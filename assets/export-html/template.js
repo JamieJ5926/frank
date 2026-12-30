@@ -1341,6 +1341,14 @@
               <div class="markdown-content">${safeMarkedParse(msg.content)}</div>
             </details>`;
           }
+
+          // A note the chat shows (the advisor's, for one): drawn as a custom row, hidden when display is off.
+          if (msg.role === 'custom' && msg.display !== false) {
+            return `<div class="hook-message" id="${entryDomId}">${tsHtml}
+              <div class="hook-type">[${escapeHtml(msg.customType)}]</div>
+              <div class="markdown-content">${safeMarkedParse(typeof msg.content === 'string' ? msg.content : extractContent(msg.content))}</div>
+            </div>`;
+          }
         }
 
         if (entry.type === 'model_change') {
