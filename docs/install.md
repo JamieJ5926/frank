@@ -3,6 +3,53 @@
 Status: exists (`tools/install.sh`, `frank uninstall`).
 Owner: `tools/install.sh`, `crates/frank-update/src/uninstall.rs`, `crates/frank-loader/src/seed.rs`
 
+## Ready-made downloads
+
+The quickest install downloads the [latest release](https://github.com/JamieJ5926/frank/releases/latest) and builds nothing. It has archives for two systems, each with a `.sha256` file:
+
+- `frank-darwin-arm64.tar.gz`: macOS on Apple silicon only.
+- `frank-linux-x86_64.tar.gz`: Linux x86_64 with glibc 2.39 or newer (it is built on Ubuntu 24.04).
+
+On any other system (an Intel Mac, arm64 Linux, an older glibc), [build from source](#build-from-source). The download needs `curl` and `tar`, and no Rust or C compiler.
+
+macOS on Apple silicon:
+
+```sh
+curl -fsSLO https://github.com/JamieJ5926/frank/releases/latest/download/frank-darwin-arm64.tar.gz &&
+curl -fsSLO https://github.com/JamieJ5926/frank/releases/latest/download/frank-darwin-arm64.tar.gz.sha256 &&
+shasum -a 256 -c frank-darwin-arm64.tar.gz.sha256 &&
+tar -xzf frank-darwin-arm64.tar.gz &&
+frank-darwin-arm64/tools/install.sh --prebuilt &&
+~/.local/bin/frank
+```
+
+Linux x86_64:
+
+```sh
+curl -fsSLO https://github.com/JamieJ5926/frank/releases/latest/download/frank-linux-x86_64.tar.gz &&
+curl -fsSLO https://github.com/JamieJ5926/frank/releases/latest/download/frank-linux-x86_64.tar.gz.sha256 &&
+sha256sum -c frank-linux-x86_64.tar.gz.sha256 &&
+tar -xzf frank-linux-x86_64.tar.gz &&
+frank-linux-x86_64/tools/install.sh --prebuilt &&
+~/.local/bin/frank
+```
+
+The macOS programs are not signed with an Apple developer certificate; `curl` downloads them without the quarantine mark a browser adds.
+
+The installer puts the programs in `~/.local/bin`, and the last line starts Frank by its full path. If plain `frank` is not found later, open a new terminal (see [PATH](#path)). What a terminal-less run and `frank doctor` do on a new install is under [Build from source](#build-from-source) and holds for a download too.
+
+### Updating a --prebuilt install
+
+A `--prebuilt` install builds nothing and records no checkout, so `git pull && tools/install.sh` and `frank update` are not how you update it. For a download, run the commands above again. Otherwise get the newer binaries (a newer release pack, or a new pair built elsewhere) and run the same command again: `tools/install.sh --prebuilt` in the unpacked newer pack, or `tools/install.sh --prebuilt <newer-pair-dir>`, with the same `--prefix` if you used one. Then run `frank daemon reload` if a daemon is running.
+
+### The --prebuilt option
+
+`tools/install.sh --prebuilt [DIR]` installs already-built binaries. Plain `--prebuilt` installs all ten `BINARIES` from `target/dist` of an unpacked release pack. A release pack's `target/dist` binaries come from a dist build (`cargo build --profile dist`). `--prebuilt DIR` installs a finished pair directory, such as a scripted pair that holds `frank`, `frank-daemon` and `frank-panel`: it requires `frank` and `frank-daemon` in `DIR` and installs the `BINARIES` present there. When `DIR` contains an `assets/` directory, `--prebuilt DIR` stages and seeds the pair's own `assets/` (its panel files included), so the shipped texts match the pair's revision; otherwise it uses the installer clone's assets as before. If the prefix already holds an unowned `BINARIES` name (or `NAME.prev`) that the pair does not include, `--prebuilt DIR` leaves the `.frank-installed` marker unwritten so `frank uninstall` leaves that file alone; the installed links into `.frank-install` still belong to the install. Neither form needs a C compiler, a Rust toolchain or a cargo build, `CARGO_TARGET_DIR` is ignored, and its marker has no `source` line, so `frank uninstall` names no checkout.
+
+To install binaries you already built, on the same machine or a copy of it, run `tools/install.sh --prebuilt <pair-dir>` with a directory that holds `frank` and `frank-daemon` (built with `cargo build --profile dist`, or from a release pack's `target/dist`). The install then compiles nothing.
+
+## Build from source
+
 One line installs Frank from a clone on a Mac or Linux user account. Run it from the folder that holds the README:
 
 ```sh
@@ -19,9 +66,11 @@ A source checkout contains the source code and the shipped texts: `assets/` (the
 
 - Plain mode is the default: the first start offers the always-on agent types, and agents can already start read-only task subagents to delegate work. The factory workflow tools are opt-in with `frank factory on`: the factory agent types and runbooks, the board, the inbox, landing finished work with `frank land`, and task subagents that write and check ([lanes.md](lanes.md#many-agents-in-any-project)).
 - Bun, Chrome or Chromium, and Python are optional programs; Frank starts without them. See [Optional programs](#optional-programs).
-- The public source leaves out your own settings, sign-ins and session data. A release may also carry [ready-made downloads](#ready-made-downloads) that skip the build.
+- The public source leaves out your own settings, sign-ins and session data. Each release also carries [ready-made downloads](#ready-made-downloads) that skip the build.
 
 ## What you need
+
+These are for a build from source; a [download](#ready-made-downloads) needs only `curl` and `tar`.
 
 - `git`, `curl` and a C compiler (`cc`). Chrome or Chromium is optional: it is what lets the second agent open a page in a browser; without it the second agent reads the files and runs what it can, and still says what it could not try. On macOS, `xcode-select --install` provides it. On Debian or Ubuntu, `sudo apt-get install git curl build-essential` (a stock Ubuntu 24.04 or Debian 12 image has none of `git`, `curl` or `cc`: `command -v` printed nothing for them); on Arch, `base-devel`. `tools/install.sh` stops with that message when `cc` is missing. The installer asks git for the checkout's top-level folder before it builds; if git refuses (dubious ownership, or no `.git`), it exits before the build with git's reason and how to mend it: the `git config --global --add safe.directory` command, or a git clone or `FRANK_BUILD_SHA=<sha>`.
 - `bubblewrap` on Linux is optional (`sudo apt-get install bubblewrap` on Debian or Ubuntu). `frank init` turns the shell box on (`sandbox.mode = "bubblewrap"`) when `bwrap` works there. Without it `sandbox.mode` stays `off` and the default `project` approval mode asks before every `bash` and `eval` call; a run with nobody to answer a question (`frank -p`, a lane) refuses the call, so install bubblewrap or allow the tool in settings before unattended runs.
@@ -30,7 +79,7 @@ A source checkout contains the source code and the shipped texts: `assets/` (the
 
 ## The binaries
 
-`tools/install.sh` builds the ten binaries named in `BINARIES` in `crates/frank-update/src/update.rs` with `cargo build --profile dist`: `frank`, `frank-print`, `frank-daemon`, `frank-panel`, `frank-chan`, `frank-factory`, `frank-remind`, `frank-omfg`, `frank-extract` and `frank-github`. They come from the six packages in `BUILD_PACKAGES` in the same file: `frank-cli`, `frank-daemon-bin`, `frank-panel-bin`, `frank-chan`, `frank-factory` and `frank-ext`. The binaries are installed into `~/.local/bin`. A `--prebuilt` or `--prebuilt DIR` install builds nothing and installs from binaries already built (see Ready-made downloads below).
+`tools/install.sh` builds the ten binaries named in `BINARIES` in `crates/frank-update/src/update.rs` with `cargo build --profile dist`: `frank`, `frank-print`, `frank-daemon`, `frank-panel`, `frank-chan`, `frank-factory`, `frank-remind`, `frank-omfg`, `frank-extract` and `frank-github`. They come from the six packages in `BUILD_PACKAGES` in the same file: `frank-cli`, `frank-daemon-bin`, `frank-panel-bin`, `frank-chan`, `frank-factory` and `frank-ext`. The binaries are installed into `~/.local/bin`. A `--prebuilt` or `--prebuilt DIR` install builds nothing and installs from binaries already built (see [The --prebuilt option](#the---prebuilt-option)).
 
 ## What install.sh puts where
 
@@ -64,30 +113,6 @@ The one-line install runs `~/.local/bin/frank` by its full path, so it works bef
 When install.sh finishes a `~/.local/bin` install, it runs `frank init --seed-from assets --installed-seed`. That copies the shipped seats, skills and playbooks into the agent folder: each unit the agent folder lacks is copied, and a shipped file you have not changed is refreshed. Nothing you changed is overwritten (`crates/frank-update/src/init.rs`). If seeding fails, install.sh prints a warning and the command to run again; the install itself is complete. An install with `--prefix` seeds nothing unless you also pass `--seed-only`.
 
 Frank also seeds itself. When it starts on an agent folder that has never been seeded (it has neither a `.shipped/` folder nor a roles folder) it copies the seed into the agent folder before the run, the same way. A run that was cut off while seeding leaves a `.seeding` marker, and the next start finishes the seed. A seed folder that does not exist makes this step do nothing (`seed_if_unseeded` in `crates/frank-loader/src/seed.rs`, called from `crates/frank-runtime/src/runtime/setup.rs`).
-
-## Ready-made downloads
-
-A release that has ready-made archives lists them on the [releases page](https://github.com/JamieJ5926/frank/releases), each with a `.sha256` file: `frank-darwin-arm64.tar.gz` for macOS on Apple silicon and `frank-linux-x86_64.tar.gz` for Linux x86_64 (built on Ubuntu 24.04, so it needs glibc 2.39 or newer). If the page lists none, or none for your system, build from the clone. With a release there, on macOS:
-
-```sh
-curl -fLO https://github.com/JamieJ5926/frank/releases/latest/download/frank-darwin-arm64.tar.gz && \
-curl -fLO https://github.com/JamieJ5926/frank/releases/latest/download/frank-darwin-arm64.tar.gz.sha256 && \
-shasum -a 256 -c frank-darwin-arm64.tar.gz.sha256 && \
-tar -xzf frank-darwin-arm64.tar.gz && \
-frank-darwin-arm64/tools/install.sh --prebuilt
-```
-
-On Linux, use the `frank-linux-x86_64` names and `sha256sum -c`.
-
-`tools/install.sh --prebuilt [DIR]` installs already-built binaries. Plain `--prebuilt` installs all ten `BINARIES` from `target/dist` of an unpacked release pack. A release pack's `target/dist` binaries come from a dist build (`cargo build --profile dist`). `--prebuilt DIR` installs a finished pair directory, such as a scripted pair that holds `frank`, `frank-daemon` and `frank-panel`: it requires `frank` and `frank-daemon` in `DIR` and installs the `BINARIES` present there. When `DIR` contains an `assets/` directory, `--prebuilt DIR` stages and seeds the pair's own `assets/` (its panel files included), so the shipped texts match the pair's revision; otherwise it uses the installer clone's assets as before. If the prefix already holds an unowned `BINARIES` name (or `NAME.prev`) that the pair does not include, `--prebuilt DIR` leaves the `.frank-installed` marker unwritten so `frank uninstall` leaves that file alone; the installed links into `.frank-install` still belong to the install. Neither form needs a C compiler, a Rust toolchain or a cargo build, `CARGO_TARGET_DIR` is ignored, and its marker has no `source` line, so `frank uninstall` names no checkout.
-
-To install binaries you already built, on the same machine or a copy of it, run `tools/install.sh --prebuilt <pair-dir>` with a directory that holds `frank` and `frank-daemon` (built with `cargo build --profile dist`, or from a release pack's `target/dist`). The install then compiles nothing.
-
-### Updating a --prebuilt install
-
-A `--prebuilt` install builds nothing and records no checkout, so `git pull && tools/install.sh` and `frank update` are not how you update it. Get the newer binaries (a newer release pack, or a new pair built elsewhere) and run the same command again: `tools/install.sh --prebuilt` in the unpacked newer pack, or `tools/install.sh --prebuilt <newer-pair-dir>`, with the same `--prefix` if you used one. Then run `frank daemon reload` if a daemon is running.
-
-There is no archive for arm64 Linux yet. When a release carries archives, the macOS programs in them are not signed with an Apple developer certificate; `curl` downloads them without the quarantine mark a browser adds.
 
 ## Optional programs
 

@@ -30,7 +30,39 @@ Frank runs one cycle: it sends the conversation to a model, runs the tools (acti
 
 ## Install
 
-Clone the repository (`tools/install.sh` refuses a downloaded ZIP, which has no `.git`, so clone), then run the installer from the folder that holds this README:
+### Download
+
+The [latest release](https://github.com/JamieJ5926/frank/releases/latest) has ready-made programs for macOS on Apple silicon and for Linux x86_64 with glibc 2.39 or newer (Ubuntu 24.04 or newer, for example). On any other system, [build from source](#build-from-source). You need `curl` and `tar`; you do not need Rust or a C compiler.
+
+macOS on Apple silicon:
+
+```sh
+curl -fsSLO https://github.com/JamieJ5926/frank/releases/latest/download/frank-darwin-arm64.tar.gz &&
+curl -fsSLO https://github.com/JamieJ5926/frank/releases/latest/download/frank-darwin-arm64.tar.gz.sha256 &&
+shasum -a 256 -c frank-darwin-arm64.tar.gz.sha256 &&
+tar -xzf frank-darwin-arm64.tar.gz &&
+frank-darwin-arm64/tools/install.sh --prebuilt &&
+~/.local/bin/frank
+```
+
+Linux x86_64:
+
+```sh
+curl -fsSLO https://github.com/JamieJ5926/frank/releases/latest/download/frank-linux-x86_64.tar.gz &&
+curl -fsSLO https://github.com/JamieJ5926/frank/releases/latest/download/frank-linux-x86_64.tar.gz.sha256 &&
+sha256sum -c frank-linux-x86_64.tar.gz.sha256 &&
+tar -xzf frank-linux-x86_64.tar.gz &&
+frank-linux-x86_64/tools/install.sh --prebuilt &&
+~/.local/bin/frank
+```
+
+The macOS programs are not signed with an Apple developer certificate. `curl` downloads them without the quarantine mark a browser adds.
+
+The installer puts the programs in `~/.local/bin`. The last line starts Frank by its full path; if plain `frank` is not found later, open a new terminal (see [First five minutes](#first-five-minutes)). To update, run the same commands again, then `frank daemon reload` if the daemon is running ([details](docs/install.md#updating-a---prebuilt-install)).
+
+### Build from source
+
+Clone the repository (`tools/install.sh` refuses a downloaded source ZIP, which has no `.git`, so clone), then run the installer from the folder that holds this README:
 
 ```sh
 git clone https://github.com/JamieJ5926/frank && cd frank
@@ -43,7 +75,7 @@ The install builds Frank from source with cargo. You do not need Rust first: whe
 
 The install builds the ten binaries with `cargo build --profile dist` and puts them in `~/.local/bin`. The list and the package names are in [docs/install.md](docs/install.md).
 
-To update: `git pull && tools/install.sh` in your clone. After a `--prebuilt` install, [run it again with the newer binaries](docs/install.md#updating-a---prebuilt-install).
+To update a source install: `git pull && tools/install.sh` in your clone.
 
 ## Safety and network
 
