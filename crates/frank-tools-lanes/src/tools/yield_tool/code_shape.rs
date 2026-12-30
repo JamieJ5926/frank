@@ -24,6 +24,12 @@ pub(super) fn brief_is_code_lane(brief: &str) -> bool {
     brief.lines().any(|line| line.trim() == "deliverable: code")
 }
 
+/// Whether the lane's brief names the `research` deliverable, the one a read-only seat gets: a line whose
+/// trimmed text is exactly `deliverable: research`. Such a lane ships no commit, so nothing it dropped hides unshipped code.
+pub fn brief_is_research_lane(brief: &str) -> bool {
+    brief.lines().any(|line| line.trim() == "deliverable: research")
+}
+
 /// Whether `word` matches the configured `opener`: equal words, or, for a code lane (`code_lane`),
 /// `ALREADY-FIXED` in any letter case, which the code-lane check then validates. A non-code lane
 /// matches `ALREADY-FIXED` only as written, even when it configured the opener.

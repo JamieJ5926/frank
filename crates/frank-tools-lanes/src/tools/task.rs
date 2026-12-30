@@ -126,8 +126,8 @@ impl AgentTool for Amending {
         self.task.offered_definition()
     }
 
-    /// An empty `tasks` beside `wait` or `amend` is absent, as `TaskParams::call` reads it. It is
-    /// dropped here because the schema's `minItems` would refuse the call before the tool ran it.
+    /// An empty `tasks` beside `wait` or `amend` is absent, and an empty `wait` beside `tasks` is
+    /// absent, as `TaskParams::call` reads them. Both are dropped here so the call reads as its items.
     fn prepare_arguments(&self, mut args: JsonObject) -> JsonObject {
         if (args.contains_key("wait") || args.contains_key("amend"))
             && args
@@ -136,6 +136,17 @@ impl AgentTool for Amending {
                 .is_some_and(Vec::is_empty)
         {
             args.remove("tasks");
+        }
+        let items_present = args
+            .get("tasks")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|items| !items.is_empty());
+        let wait_empty = args
+            .get("wait")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(Vec::is_empty);
+        if items_present && wait_empty {
+            args.remove("wait");
         }
         args
     }

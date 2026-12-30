@@ -8,6 +8,7 @@
 //!
 //! Source: none (new code)
 
+use std::collections::BTreeSet;
 use std::iter::Peekable;
 use std::path::Path;
 use std::str::Chars;
@@ -435,17 +436,24 @@ fn saw_a_picture(child: &ChildEntry, cwd: &Path) -> bool {
 
 /// The files `sha` changes since it left `trunk`, so a later commit cannot hide an earlier change.
 fn changed_files(cwd: &Path, sha: &str, trunk: &str) -> Option<Vec<String>> {
-    let base = brief_check::git(cwd, &["merge-base", trunk, sha])?;
-    let base = String::from_utf8_lossy(&base);
-    let out = brief_check::git(
-        cwd,
-        &["diff", "--name-only", "--no-renames", "-z", base.trim(), sha],
-    )?;
-    Some(
-        String::from_utf8_lossy(&out)
+    // A head that merged trunk in has several merge bases with it: the diff from one of them carries the other
+    // line's changes, which the head only holds. A path counts as the head's change when it differs from every base.
+    let bases = brief_check::git(cwd, &["merge-base", "--all", trunk, sha])?;
+    let mut changed: Option<BTreeSet<String>> = None;
+    for base in String::from_utf8_lossy(&bases).split_whitespace() {
+        let out = brief_check::git(
+            cwd,
+            &["diff", "--name-only", "--no-renames", "-z", base, sha],
+        )?;
+        let paths: BTreeSet<String> = String::from_utf8_lossy(&out)
             .split('\0')
             .filter(|path| !path.is_empty())
             .map(str::to_owned)
-            .collect(),
-    )
+            .collect();
+        changed = Some(match changed {
+            None => paths,
+            Some(seen) => seen.intersection(&paths).cloned().collect(),
+        });
+    }
+    changed.map(|paths| paths.into_iter().collect())
 }

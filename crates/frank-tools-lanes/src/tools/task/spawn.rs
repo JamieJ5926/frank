@@ -1730,6 +1730,7 @@ impl TaskTool {
                     &item,
                     seat_default,
                     write,
+                    &dir,
                 ));
                 progress.rows.borrow_mut()[index].result.lane = Some(lane.clone());
                 progress.rows.borrow_mut()[index].result.brief = Some(goal.clone());

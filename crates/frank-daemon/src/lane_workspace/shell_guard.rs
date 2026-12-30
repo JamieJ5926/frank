@@ -766,8 +766,9 @@ fn looks_up(command: &str, tokens: &[&str]) -> bool {
 /// The program the `$` command word at `segments[index]`, word `cmd`, runs. It is used only in
 /// this one certain shape, because the shell sets variables itself, splits words and drops empty
 /// ones: the line is only one plain assignment to `NAME`, then `;`, `&&` or a newline, then that
-/// one command: `$NAME/path` or `${NAME}/path` as the first word, with plain arguments that name
-/// no runner and no disguised git. Nothing may be piped from it or follow it, because
+/// one command: `$NAME/path` or `${NAME}/path` as the first word, or a bare `$NAME`, `"$NAME"`,
+/// `${NAME}` or `"${NAME}"` (which runs the program the value names), with plain arguments that
+/// name no runner and no disguised git. Nothing may be piped from it or follow it, because
 /// `$B/echo push | xargs git` runs what the command prints. Everything else is `None` and is
 /// judged as git.
 fn certain_program(command: &str, segments: &[String], index: usize, cmd: usize) -> Option<String> {
@@ -799,18 +800,35 @@ fn certain_program(command: &str, segments: &[String], index: usize, cmd: usize)
     let reference = word.strip_prefix('$')?;
     let (used, path) = match reference.strip_prefix('{') {
         Some(braced) => braced.split_once('}')?,
-        None => reference.split_at(reference.find(|c| !is_name_char(c))?),
+        None => reference.split_at(reference.find(|c| !is_name_char(c)).unwrap_or(reference.len())),
     };
-    let path = path.strip_prefix('/')?;
+    // A bare `$NAME` runs the program its literal value names; `$NAME/path` runs `path`. The bare
+    // form counts only when the raw word is exactly one of its spellings: `$A"B"` reads as `$AB`
+    // with quotes removed, but the shell expands `$A` and then appends `B`.
+    let bare = path.is_empty();
+    let spelled = [
+        format!("${name}"),
+        format!("\"${name}\""),
+        format!("${{{name}}}"),
+        format!("\"${{{name}}}\""),
+    ];
+    if bare && !spelled.iter().any(|form| form == first) {
+        return None;
+    }
+    let path = if bare { path } else { path.strip_prefix('/')? };
     if used != name
-        || !path
-            .split('/')
-            .all(|part| !part.is_empty() && part.chars().all(is_plain))
+        || (!bare
+            && !path
+                .split('/')
+                .all(|part| !part.is_empty() && part.chars().all(is_plain)))
     {
         return None;
     }
     let is_git = |name: &str| name == "git" || name.starts_with("git-");
-    let program = last_part(path);
+    let program = if bare { last_part(value) } else { last_part(path) };
+    if program.is_empty() {
+        return None;
+    }
     let lower = program.to_ascii_lowercase();
     if is_git(&lower) || RUNNERS.contains(&lower.as_str()) {
         return None;

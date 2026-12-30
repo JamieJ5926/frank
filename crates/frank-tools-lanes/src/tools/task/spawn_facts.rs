@@ -51,21 +51,23 @@ fn deliverable_of_item(
     }
 }
 
-/// The target repository a task item names. A blank or absent repo is refused here, before the child spawns.
-fn repo_of(item: &TaskItem) -> std::result::Result<String, String> {
-    non_empty(item.repo.as_deref())
-        .map(str::to_owned)
-        .ok_or_else(|| {
-            "a task item names no repo: set repo to the repository its work goes to".to_owned()
-        })
+/// The target repository a task item names, or the run directory `dir` when it names none. A machine item
+/// runs on another machine, where the caller's folder means nothing, so a blank repo refuses it here, before
+/// the child spawns.
+fn repo_of(item: &TaskItem, dir: &Path) -> std::result::Result<String, String> {
+    match non_empty(item.repo.as_deref()) {
+        Some(repo) => Ok(repo.to_owned()),
+        None if item.machine.is_none() => Ok(dir.display().to_string()),
+        None => Err("a machine task item names no repo: set repo to the repository its work goes to".to_owned()),
+    }
 }
 
 /// The `repo` a brief names for an item that runs in `dir`: `dir` itself when the item's repo is a checkout
 /// of the same git repository (a shared or linked-worktree child runs there, not in the main checkout), else
 /// the item's own repo. The daemon substitutes the allocated worktree for `dir` when it creates one.
-/// A machine item keeps its raw repo. A blank or absent repo is refused here.
+/// A machine item keeps its raw repo. A blank repo on a machine item is refused here.
 fn brief_repo_of(item: &TaskItem, dir: &Path) -> std::result::Result<String, String> {
-    let repo = repo_of(item)?;
+    let repo = repo_of(item, dir)?;
     if item.machine.is_none() && repo_dir(item).is_some_and(|path| same_repository(path, dir)) {
         return Ok(dir.display().to_string());
     }
@@ -114,11 +116,12 @@ pub(super) fn pending(
     item: &TaskItem,
     seat_default: Option<&str>,
     writer: bool,
+    dir: &Path,
 ) -> Pending {
-    // start_child refuses an unknown deliverable and a blank repo before it spawns, so these parses cannot fail here.
+    // start_child refuses an unknown deliverable and a blank machine repo before it spawns, so these parses cannot fail here.
     let facts = LaneFacts {
         deliverable_kind: deliverable_of_item(item, seat_default, writer).ok(),
-        target_repo: repo_of(item).ok(),
+        target_repo: repo_of(item, dir).ok(),
         ..Default::default()
     };
     let host = source.current();

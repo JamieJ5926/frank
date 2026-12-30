@@ -55,8 +55,11 @@ impl BashTool {
             || self.async_threshold_secs <= 0.0
             || uncounted;
         // A foreground call with a default timeout hands over at that deadline instead of being killed there.
-        let handover_at_timeout =
-            foreground && call.timeout_is_default && self.jobs_active && !call.pty && !uncounted;
+        let handover_at_timeout = call.timeout_is_default
+            && self.jobs_active
+            && !call.pty
+            && !uncounted
+            && (foreground || call.timeout.is_some_and(|secs| secs < self.async_threshold_secs));
         let wait_secs = if handover_at_timeout {
             call.timeout.unwrap_or(self.async_threshold_secs)
         } else {
@@ -155,8 +158,8 @@ impl BashTool {
             code,
             wall_time_since(started),
             call.suppress,
-            // `async` cannot be combined with `pty`, so a pty call is not told to use it.
-            self.jobs_active && !call.pty,
+            // `async` cannot be combined with `pty`, and a call past the job cap is refused, so neither is told to use it.
+            self.jobs_active && !call.pty && !uncounted,
             call.sandbox.releases_call(),
         )?;
         if call.pty

@@ -129,7 +129,7 @@ pub(super) struct TaskItem {
     pub(super) reviewers: Option<Vec<String>>,
     /// What the child delivers: `code`, `vault`, `verify`, `research` or `pr`. Absent: none recorded.
     pub(super) deliverable: Option<String>,
-    /// The repository the child's work goes to, free text. Required: a blank or absent repo refuses the item.
+    /// The repository the child's work goes to, free text. Absent or blank: the caller's working folder.
     pub(super) repo: Option<String>,
 }
 
@@ -376,8 +376,8 @@ pub(super) fn reviewers_refusal(
 
 /// The `brief` half of the item schema: the two forms an item may write, `task` (the whole brief) or
 /// `playbook` (the skeleton the item's `goal`, `target`, `change` and `acceptance` fill). Every item
-/// writes one of them, so the wire schema marks them required here; a model that sees only `repo`
-/// required fills only `repo` and leaves the brief out, which is the refusal `missing_brief` answers.
+/// writes one of them, so the wire schema marks them required here; a model that leaves both out gets
+/// the refusal `missing_brief` answers.
 /// The names are the `TaskItem` field identifiers, as `frank_settings` names its keys with
 /// `stringify!`, so the required list cannot drift from the deserializer. Kept out of `parameters()`:
 /// inside that one `json!` literal it exceeds the macro's recursion limit.
@@ -406,7 +406,6 @@ pub(super) fn parameters(lane: Option<&[String]>) -> Value {
             },
             "wait": {
                 "type": "array",
-                "minItems": 1,
                 "items": {"type": "string"},
                 "description": "Child ids to block on; not with `tasks`."
             },
@@ -529,10 +528,9 @@ pub(super) fn parameters(lane: Option<&[String]>) -> Value {
                         },
                         "repo": {
                             "type": "string",
-                            "description": "Absolute path."
+                            "description": "The absolute path of the repo the child works in. Absent: the caller's working folder."
                         }
                     },
-                    "required": ["repo"],
                     "additionalProperties": false
                 }
             }

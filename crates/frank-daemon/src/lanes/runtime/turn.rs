@@ -125,15 +125,15 @@ fn closed_todos_note(phases: &[frank_tool_api::todo::TodoPhase]) -> Option<Strin
 }
 
 /// The words a seat's stopped text or `yield` report may open with: its `task.resultOpeners` entry.
-/// A seat the table does not name gets the union of the entries it has; an empty table accepts nothing.
+/// A seat the table does not name declares none, so its stop is ungated as its `yield` is (`chat.rs` reads
+/// the same entry, and an empty list accepts any report).
 fn seat_openers(settings: &frank_settings::Settings, seat: &str) -> Vec<String> {
-    let table = &settings.get::<TaskSettings>().result_openers;
-    table.get(seat).cloned().unwrap_or_else(|| {
-        let mut union: Vec<String> = table.values().flatten().cloned().collect();
-        union.sort();
-        union.dedup();
-        union
-    })
+    settings
+        .get::<TaskSettings>()
+        .result_openers
+        .get(seat)
+        .cloned()
+        .unwrap_or_default()
 }
 
 /// Whether a reply of the session other than `last` is longer than `STUB_GUARD_CHARS` and `opens` as
@@ -2783,23 +2783,32 @@ impl LaneRuntime {
         let seat = self.orch.borrow().lane(lane).map(|row| row.seat.clone())?;
         let (_, shared) = self.host_shared_off_thread(cwd, profile, trust).await.ok()?;
         let mut openers = seat_openers(shared.generation().settings(), &seat);
+        let declared = !openers.is_empty();
         // A code lane's report may also open this way, whatever its openers are.
         openers.push("ALREADY-FIXED".to_owned());
+        // A seat that declares no openers takes any text longer than a stub, so a bare progress sentence is
+        // still nudged; the text is its own report, so the earlier-report check does not apply to it.
         let opens = move |text: &str| {
-            frank_tools_lanes::tools::yield_tool::opener_refusal(Some(text), &openers, true, false, true)
-                .is_none()
+            if declared {
+                frank_tools_lanes::tools::yield_tool::opener_refusal(Some(text), &openers, true, false, true)
+                    .is_none()
+            } else {
+                text.chars().count() > STUB_GUARD_CHARS
+            }
         };
         // The cheap tests first: `stopped_text` may ask the report judge.
         if !opens(text) {
             return None;
         }
-        // The read parses the whole transcript, so it runs off the daemon's loop, as the two in `stopped_text` do.
-        let (path, last) = (session.map(Path::to_path_buf), text.to_owned());
-        if tokio::task::spawn_blocking(move || earlier_report(path.as_deref(), &last, opens))
-            .await
-            .unwrap_or(true)
-        {
-            return None;
+        if declared {
+            // The read parses the whole transcript, so it runs off the daemon's loop, as the two in `stopped_text` do.
+            let (path, last) = (session.map(Path::to_path_buf), text.to_owned());
+            if tokio::task::spawn_blocking(move || earlier_report(path.as_deref(), &last, opens))
+                .await
+                .unwrap_or(true)
+            {
+                return None;
+            }
         }
         match self
             .stopped_text(lane, session, text, cwd, profile, trust, task, offers_task)

@@ -74,8 +74,11 @@ pub async fn stopped_text_refusal(stopped: &StoppedText<'_>) -> Option<String> {
     {
         return Some(message);
     }
+    // A seat that declares no openers is ungated, as its `yield` is.
     let openers = code_shape::report_openers(stopped.brief, stopped.openers);
-    if let Some(message) = opener_refusal(Some(report), &openers, true, true, code_lane) {
+    if !stopped.openers.is_empty()
+        && let Some(message) = opener_refusal(Some(report), &openers, true, true, code_lane)
+    {
         return Some(message);
     }
     if let Some(guard) = stopped.blocked

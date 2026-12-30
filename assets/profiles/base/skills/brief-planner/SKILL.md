@@ -56,7 +56,7 @@ DISPATCH | FETCH FIRST | INLINE | ALREADY DONE | ALREADY RUNNING | BLOCKED <reas
 call:
   isolated: true | false
   cwd: <repo path>        (or machine: <name>, never both)
-  repo: <absolute repo path>  (the repository the work goes to, an absolute path; required on every item)
+  repo: <absolute repo path>  (the repository the work goes to, an absolute path; omit it for the caller's working folder)
   name: <CamelCase, at most 32 characters>
   width: small | med | max    (only when the unit needs it)
 brief:

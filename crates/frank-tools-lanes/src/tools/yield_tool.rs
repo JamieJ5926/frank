@@ -52,6 +52,7 @@ pub use blocked::{
     BlockedGuard, brief_is_shared_checkout, contained_in_trunk, opening_line, yield_is_blocked,
     yield_report_text,
 };
+pub use code_shape::brief_is_research_lane;
 pub use stopped::{StoppedText, stopped_text_refusal};
 use code_shape::code_lane_refusal;
 use results::{append_report_line, bump, error_result, mark_blocked_cap, refusal, resolved_report};

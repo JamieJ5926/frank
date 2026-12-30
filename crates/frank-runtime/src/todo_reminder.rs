@@ -56,7 +56,7 @@ use frank_tools::jobs::Jobs;
 use frank_tools_lanes::tools::ask::{answered_question, open_ask_details, open_questions_in};
 use frank_tools_lanes::tools::task::land::{ReviewRule, named_commits, playbook_gates, review_hold};
 use frank_tools_lanes::tools::yield_tool::{
-    self, brief_is_shared_checkout, contained_in_trunk, opening_line, yield_is_blocked,
+    self, brief_is_research_lane, brief_is_shared_checkout, contained_in_trunk, opening_line, yield_is_blocked,
     yield_report_text,
 };
 
@@ -238,10 +238,14 @@ impl SkipCheck {
     /// refusal carries, `None` when they are not. They are not when `brief` says the parent checks the work or
     /// that no review runs, when the report opens `READY <sha>` and the lane's own reviewer and verifier passed
     /// that commit, and when it opens `ROUTINE` or `ALREADY-FIXED` and names a commit the trunk already holds.
+    /// A `deliverable: research` brief ships no commit, so nothing it dropped hides unshipped code: not owed.
     /// The last two run git, on a blocking thread.
     async fn unchecked(&self, brief: Option<&str>, report: &Value) -> Option<String> {
         if brief.is_some_and(|text| {
-            text.contains(PARENT_CHECKS) || brief_is_shared_checkout(Some(text)) || says_no_review(text)
+            text.contains(PARENT_CHECKS)
+                || brief_is_shared_checkout(Some(text))
+                || says_no_review(text)
+                || brief_is_research_lane(text)
         }) {
             return None;
         }

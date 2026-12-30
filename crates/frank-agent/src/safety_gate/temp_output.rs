@@ -106,42 +106,101 @@ fn script_files_only(parsed: &Parsed, wrappers: &[String]) -> bool {
     })
 }
 
-/// Whether a simple runs a POSIX-style shell on a literal script file, `bash tests/x.sh`: the program is a shell
-/// and the first argument is a literal path that is not an option or `-`. Its text is not read, as it is not read
-/// when it runs with no redirect. A shell with no script (it reads stdin), `-c`, `-s` or another option before the
-/// script, an expanded program or script, and a `NAME=value` before it (`BASH_ENV`) are not script files. A script
-/// word with a variable, quote, glob or other shell character, a `/dev/` or `/proc/` path, or a script under the
-/// temp folder (see [`in_temp`]) is not a script file either: its text is not known, or it was written by the same
-/// command. The script's physical place (see [`physical`]) decides it, so `//dev/stdin` or `/tmp//x.sh` cannot pass
-/// by spelling. A relative script is not known when `moves` (the command runs `cd` or `pushd`).
+/// Whether a simple runs a POSIX-style shell on a literal script file, `bash tests/x.sh`, or `bash -n` on one (it
+/// parses the script and runs nothing). Its text is not read, as it is not read when it runs with no redirect. See
+/// [`script_place`] for what makes it one. A script under the temp folder is one too: no more unknown than a script
+/// run with no redirect. Whether this command writes or links to it is checked where its writes are (see
+/// [`links_reach_writes`]).
 pub(super) fn script_file(simple: &Simple, moves: bool) -> bool {
+    script_place(simple, moves).is_some()
+}
+
+/// The physical place of the script a simple runs with a shell, when that is a script file (see [`script_file`]).
+/// The program is a shell, reached directly or behind `env`, `command` or `builtin`, and every name set before it
+/// (`NAME=value`, moved to `sets` by the parser, or one after `env`) is one the shell does not read at startup (see
+/// [`safe_name`]). A shell with no script (it reads stdin), `-c`, `-s` or another option before the script (other
+/// than `-n`), an expanded program or script, is not one. A script word with a variable, quote, glob or other shell character, or a `/dev/` or `/proc/` path, is not
+/// one either: its text is not known. The script's physical place decides it, so `//dev/stdin` or `/tmp//x.sh`
+/// cannot pass by spelling. A relative script is not known when `moves` (the command runs `cd` or `pushd`).
+fn script_place(simple: &Simple, moves: bool) -> Option<PathBuf> {
     let words = simple.words.as_slice();
-    let Some(at) = program_index(words) else {
-        return false;
+    let program = program_index(words)?;
+    // `env NAME=value sh` sets those names for the shell, as a prefix assignment does.
+    let at = if basename(&words[program]) == "env" {
+        program + 1 + words[program + 1..]
+            .iter()
+            .take_while(|word| is_assignment(word))
+            .count()
+    } else {
+        program
     };
-    matches!(
-        basename(&words[at]),
+    if !matches!(
+        basename(words.get(at)?),
         "ash" | "bash" | "dash" | "ksh" | "sh" | "zsh"
-    ) && simple.sets.is_empty()
-        && simple.expansions.get(at) == Some(&Expansion::Literal)
-        && simple.expansions.get(at + 1) == Some(&Expansion::Literal)
-        && words.get(at + 1).is_some_and(|script| {
-            if script == "-" || script.starts_with('-') || !literal_word(script) {
-                return false;
-            }
-            if !script.starts_with('/') && moves {
-                return false;
-            }
-            let Some(place) = physical(Path::new(script)) else {
-                return false;
-            };
-            let place = place.to_string_lossy();
-            !(place == "/dev"
-                || place.starts_with("/dev/")
-                || place == "/proc"
-                || place.starts_with("/proc/")
-                || in_temp(&place))
-        })
+    ) {
+        return None;
+    }
+    // The parser moves a leading `NAME=value` out of the words into `sets` (`BASH_ENV=/x bash`), so the names are
+    // checked there, as the words are.
+    if !simple.sets.iter().all(|name| safe_name(name)) {
+        return None;
+    }
+    let literal = |index: usize| simple.expansions.get(index) == Some(&Expansion::Literal);
+    // `program_index` skips `command` and `builtin` (and the `--` or `-p` after them) to find the program.
+    if !words[..at].iter().enumerate().all(|(index, word)| {
+        (index == program && basename(word) == "env")
+            || (is_assignment(word) && safe_name(assigned_name(word)) && literal(index))
+            || matches!(word.as_str(), "command" | "builtin" | "--" | "-p")
+    }) {
+        return None;
+    }
+    // `bash -n` only parses the script.
+    let script_at = if words.get(at + 1).is_some_and(|word| word == "-n") {
+        at + 2
+    } else {
+        at + 1
+    };
+    if !literal(at) || !literal(script_at) {
+        return None;
+    }
+    let script = words.get(script_at)?;
+    if script == "-" || script.starts_with('-') || !literal_word(script) {
+        return None;
+    }
+    if !script.starts_with('/') && moves {
+        return None;
+    }
+    let place = physical(Path::new(script))?;
+    let text = place.to_string_lossy();
+    let safe = !(text == "/dev"
+        || text.starts_with("/dev/")
+        || text == "/proc"
+        || text.starts_with("/proc/"));
+    safe.then_some(place)
+}
+
+/// Names a shell reads at startup or for its options, or that change how a program is found or run. A `NAME=value`
+/// with one of these before a shell is refused, and so is any name under `BASH_`, `LD_` or `DYLD_`, which load or
+/// change code a program runs (`BASH_ENV` runs a file before the script).
+const STARTUP_NAMES: [&str; 9] = [
+    "ENV",
+    "SHELLOPTS",
+    "BASHOPTS",
+    "PATH",
+    "IFS",
+    "CDPATH",
+    "GLOBIGNORE",
+    "PROMPT_COMMAND",
+    "PS4",
+];
+
+/// Whether a name set before a shell (`NAME=value`) is one the shell may be given: none of [`STARTUP_NAMES`] nor
+/// under the prefixes they share.
+fn safe_name(name: &str) -> bool {
+    !STARTUP_NAMES.contains(&name)
+        && !["BASH_", "LD_", "DYLD_"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
 }
 
 /// Whether `word` is a plain token: non-empty, with none of the characters a shell expands, quotes, escapes or
@@ -234,6 +293,32 @@ pub(super) fn links_reach_writes(
             return true;
         };
         places.push(place);
+    }
+    // A script a command runs is read when it runs, so a write or link to it changes what runs. Its place is
+    // checked against the writes only: two runs of one script are not a write to it. The script's place then joins
+    // the places the links are checked against. A shell whose script has no place here (a relative one after a
+    // `cd`) is not checked here: `script_files_only` judges its text when the text is run, as before.
+    let moves = simples.iter().any(|simple| {
+        matches!(
+            simple.words.first().map(|word| basename(word)),
+            Some("cd" | "pushd")
+        )
+    });
+    let written = places.len();
+    for simple in simples {
+        if !runs_text(simple, wrappers) {
+            continue;
+        }
+        let Some(script) = script_place(simple, moves) else {
+            continue;
+        };
+        if places[..written]
+            .iter()
+            .any(|write| write.starts_with(&script) || script.starts_with(write))
+        {
+            return true;
+        }
+        places.push(script);
     }
     dests.iter().enumerate().any(|(at, dest)| {
         places

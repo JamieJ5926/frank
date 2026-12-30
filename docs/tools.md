@@ -934,8 +934,7 @@ in the call's child registry and has its hub agent, progress row and result noti
 call's `dispatch` overrides `task.dispatch`, and a call's `concurrency` overrides `task.streamConcurrency`. A call must carry at least one
 of `tasks`, `wait` and `amend`: the tool's schema declares that requirement, so a call with none of them is
 refused by the loop's validation before the tool runs. Everything a child needs goes inside
-one item of `tasks`, never beside it. Each item needs `repo` (required, an absolute path; a blank or absent
-repo rejects the call) and takes `name`, `agent` (the seat: name it on every item, because the default `task`
+one item of `tasks`, never beside it. Each item takes `repo` (an absolute path; absent or blank means the caller's working folder, and a `machine` item must name it) and takes `name`, `agent` (the seat: name it on every item, because the default `task`
 seat is one only a root chat may spawn, and a pot's refusal names the seats its role file allows), `task` (the
 brief), `playbook`, `goal`, `target`, `change`, `acceptance`
 (with `playbook`), `model`, `models`, `effort`, `reviewers`, `width`, `machine`, `cwd`, `isolated`, `shared`,
