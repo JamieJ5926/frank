@@ -45,3 +45,71 @@ providerOpenrouter = "#6a3fb5"
 deviceLocal = "#0f6f8f"
 devicePeer1 = "#2e7d32"
 devicePeer2 = "#6a3fb5"
+
+# Chat text on a light screen. The default theme sets these near-white (255, 252, 250, 245) and
+# paper leaves them inherited, so the text vanished on the paper background. Each takes light.toml's dark value.
+body = 235
+toolBody = 238
+toolArg = 240
+toolMore = 240
+toolCancelled = 240
+todoPendingColour = 238
+todoAbandonedColour = 238
+quoteColour = 240
+selectArgument = 238
+busyColour = 243
+scrollbarThumbColour = 243
+scrollbarTrackColour = 243
+timestamp = 243
+
+[footer]
+spinnerColour = 59
+elapsedColour = 59
+contextColour = 59
+costColour = 59
+ttftColour = 59
+prefillRateColour = 59
+decodeRateColour = 59
+totalRateColour = 59
+separatorColour = 59
+modelColour = 235
+contextWarnColour = 124
+contextFullColour = 124
+# The footer's activity, daemon, profile, child, delegation, orchestrate, loop, plan and goal colours draw
+# on the light pills and background too, so each takes a dark value at 4.5:1 or better on 253, 255 and the paper background.
+activityUpdateColour = 126
+activityGateColour = 58
+activityBuildColour = 25
+activityJobsColour = 59
+daemonColour = 59
+profileColour = 92
+childColour = 25
+delegationColour = 59
+orchestrateColour = 59
+loopColour = 92
+planColour = 58
+goalColour = 25
+
+# The top bar's pills and strip. The default theme sets pillBgColour 236 and stripBgColour 234, dark
+# backgrounds, so paper sets light ones and each foreground takes light.toml's value for the same key.
+[topbar]
+pillBgColour = 253
+stripBgColour = 255
+modelColour = 236
+sessionColour = 240
+contextColour = 59
+contextWarnColour = 58
+contextFullColour = 124
+usageColour = 59
+planColour = 25
+lanesColour = 59
+landingColour = 58
+buildColour = 25
+poolColour = 59
+clockColour = 59
+barFilledColour = 59
+barEmptyColour = 59
+tabColour = 238
+tabCurrentColour = 232
+tabUnreadColour = 94
+tabAskColour = 160
