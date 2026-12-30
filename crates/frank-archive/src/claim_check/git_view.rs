@@ -27,6 +27,22 @@ pub struct ProcessGitView {
     pub claim_repos: Vec<PathBuf>,
     /// The gate ledger the sha is checked against in the repo that resolves it; None skips it.
     pub gate_steps: Option<GateLedger>,
+    /// The folder the run's own worktrees sit in: the parent of the worktree `cwd` is in, so a run
+    /// started in a subdirectory still resolves it. Set on the run's own view only; an alternate-repo
+    /// view leaves it None, so another checkout's siblings never count as this lane's. None when
+    /// `cwd` is no live worktree.
+    pub lane_dir: Option<PathBuf>,
+}
+
+/// The parent of the worktree `cwd` is in (its top-level, not `cwd` itself), `None` when `cwd` is no
+/// live worktree.
+fn lane_folder(cwd: &Path) -> Option<PathBuf> {
+    let out = git_at(cwd, &["rev-parse", "--show-toplevel"]).ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let top = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    Path::new(&top).parent().map(Path::to_path_buf)
 }
 
 impl ProcessGitView {
@@ -61,6 +77,7 @@ impl ProcessGitView {
         // The sidecar is machine-local and a lane move copies only the transcript (AGENTS.md rule
         // 12), so a saved dir that does not exist here is resolved again from `cwd`.
         let saved = Some(PathBuf::from(saved)).filter(|dir| dir.is_dir());
+        let lane_dir = lane_folder(&cwd);
         Self {
             common_dir: saved.or_else(|| git_common_dir(&cwd)),
             cwd,
@@ -69,6 +86,7 @@ impl ProcessGitView {
             trunk,
             claim_repos,
             gate_steps,
+            lane_dir,
         }
     }
 
@@ -79,6 +97,7 @@ impl ProcessGitView {
             common_dir: git_common_dir(&cwd),
             branch: None,
             trunk: trunk.to_owned(),
+            lane_dir: lane_folder(&cwd),
             cwd,
             claim_repos: Vec::new(),
             gate_steps: None,

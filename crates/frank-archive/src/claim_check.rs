@@ -696,6 +696,7 @@ impl GitView for ProcessGitView {
                 let mut first_refusal: Option<RefuseReason> = None;
                 for repo in &candidates {
                     let view = Self {
+                        lane_dir: None,
                         cwd: repo.clone(),
                         common_dir: git_common_dir(repo),
                         branch: None,
@@ -777,6 +778,7 @@ impl ProcessGitView {
             let view = Self {
                 cwd: repo,
                 common_dir,
+                lane_dir: if is_cwd { self.lane_dir.clone() } else { None },
                 branch: if is_cwd { self.branch.clone() } else { None },
                 landed_base: if is_cwd { self.landed_base.clone() } else { None },
                 trunk: self.trunk.clone(),
@@ -827,7 +829,9 @@ impl ProcessGitView {
             Some(0) => true,
             Some(1) => {
                 named_ref != DEFAULT_NAMED_REF
-                    && (self.pushed_to_origin(commit)? || self.held_by_land_line(commit)?)
+                    && (self.pushed_to_origin(commit)?
+                        || self.held_by_land_line(commit)?
+                        || self.on_lane_side_branch(commit)?)
             }
             _ => return Err(RefuseReason::GitUnavailable),
         };
@@ -952,6 +956,42 @@ impl ProcessGitView {
             .lines()
             .map(str::trim)
             .any(|name| !name.is_empty() && !name.contains(" -> ") && name != DEFAULT_NAMED_REF))
+    }
+
+    /// Whether a local branch checked out in a worktree under this lane's folder (`lane_dir`, where
+    /// the lane's own worktree and any second worktree it made sit) has `commit` in its history.
+    /// Another lane's folder is a sibling of this one, so its commits are not owned here. The caller
+    /// has already refused what the land line held at the run's start.
+    fn on_lane_side_branch(&self, commit: &str) -> Result<bool, RefuseReason> {
+        let Some(lane_dir) = self.lane_dir.as_deref() else {
+            return Ok(false);
+        };
+        let out = self
+            .git(&["worktree", "list", "--porcelain"])
+            .ok_or(RefuseReason::GitUnavailable)?;
+        if !out.status.success() {
+            return Err(RefuseReason::GitUnavailable);
+        }
+        let listing = String::from_utf8_lossy(&out.stdout).into_owned();
+        let mut worktree: Option<&str> = None;
+        for line in listing.lines() {
+            if let Some(path) = line.strip_prefix("worktree ") {
+                worktree = Some(path);
+            } else if let Some(branch) = line.strip_prefix("branch ")
+                && let Some(path) = worktree
+                && std::path::Path::new(path).starts_with(lane_dir)
+            {
+                let owns = self
+                    .git(&["merge-base", "--is-ancestor", commit, branch])
+                    .ok_or(RefuseReason::GitUnavailable)?;
+                match owns.status.code() {
+                    Some(0) => return Ok(true),
+                    Some(1) => {}
+                    _ => return Err(RefuseReason::GitUnavailable),
+                }
+            }
+        }
+        Ok(false)
     }
 }
 pub fn check_claim_with_paths(
