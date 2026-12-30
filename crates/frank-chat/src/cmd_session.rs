@@ -534,7 +534,7 @@ pub async fn rewind(chat: &Chat, state: &mut ChatState, rest: &str) {
             } else if outcome.removed_seqs.is_empty() {
                 format!("rewind: kept seq {kept}, nothing to leave")
             } else {
-                format!("rewind: kept seq {kept}, left seq {left} in the session file; /rewind undo brings them back until you send something")
+                format!("rewind: kept seq {kept}, left seq {left} in the session file; project files are not changed; /rewind undo brings them back until you send something")
             };
             state.push_row_notice(notice);
         }
