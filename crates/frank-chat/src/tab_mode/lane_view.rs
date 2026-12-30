@@ -13,10 +13,13 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use frank_archive::index::ArchiveLocation;
+use frank_archive::session_archive::{self, SessionRow};
 use frank_runtime::runtime::setup::Setup;
 use frank_settings::chat::{ChatSettings, TimestampZone};
 use frank_settings::daemon::DaemonSettings;
 use frank_settings::devices::LOCAL_ID;
+use frank_settings::session_search::SessionSearchSettings;
 use frank_settings::tool_tuning::ReadToolSettings;
 use frank_settings::tui::TuiSettings;
 use frank_sidebar::lane_detail::AgentDetail;
@@ -68,6 +71,9 @@ const REPLY_ROWS: u16 = 3;
 
 /// The tile's notice when the clipboard holds an image, which the lane send path cannot carry.
 const IMAGE_NOTICE: &str = "a reply to a lane carries text only, so the image was not pasted";
+
+/// The notice a transcript file that is not on disk shows while its archived rows are read.
+const LOADING_TRANSCRIPT: &str = "loading transcript";
 
 /// What the feed says of one Agents row: its transcript file, the reply text a lane on another
 /// machine is streaming (the feed carries no other live state), and the header the view draws.
@@ -538,6 +544,8 @@ pub(crate) struct LaneSessions {
     socket: PathBuf,
     /// The root daemon's socket (`daemon.dir`), where a held root session lives: a root tile sends here.
     root_socket: PathBuf,
+    /// The sessions archive a transcript file that is not on disk is read from.
+    archive: Archive,
     /// The chat settings each tile's paced reveal is built from.
     reveal: ChatSettings,
     /// Whether the chat is static, which shows live reply text as it arrives.
@@ -601,6 +609,41 @@ struct Press {
     selecting: bool,
 }
 
+/// The sessions archive a transcript file that is not on disk is read from, and how long a read of it
+/// waits for the database's lock.
+struct Archive {
+    location: ArchiveLocation,
+    busy_ms: u32,
+    /// The clock the archived rows' times are drawn on.
+    zone: TimestampZone,
+}
+
+/// The archive read for the transcript file `path`, which is not on disk.
+struct ArchiveRead {
+    path: PathBuf,
+    state: ReadState,
+}
+
+/// Where an archive read stands.
+enum ReadState {
+    /// The rows have not come back yet.
+    Reading(mpsc::Receiver<Result<Vec<Entry>, String>>),
+    /// The archive holds no rows of the file; the no-transcript message says why.
+    Empty,
+    /// The read failed with this message, at this time; it is read again once `ARCHIVE_RETRY` has passed.
+    Failed(String, Instant),
+}
+
+/// How long a failed archive read waits before the tile reads the archive again.
+const ARCHIVE_RETRY: Duration = Duration::from_secs(5);
+
+impl ArchiveRead {
+    /// Whether the read failed long enough ago that the archive is read again.
+    fn retry_due(&self) -> bool {
+        matches!(&self.state, ReadState::Failed(_, at) if at.elapsed() >= ARCHIVE_RETRY)
+    }
+}
+
 /// One lane drawn as one tile: its read-only chat, and why it shows no transcript when it has none.
 struct Tile {
     /// The newest lane of the revival chain the tile shows: what it draws and sends to.
@@ -616,6 +659,8 @@ struct Tile {
     message: Option<String>,
     /// The no-transcript message last pushed as a notice row, so each change pushes once.
     noticed: Option<String>,
+    /// The archive read for the transcript file the tile shows while that file is not on disk.
+    archive_read: Option<ArchiveRead>,
     /// The last send, copy, paste or editor error for this tile, drawn as the chat's hint.
     notice: Option<String>,
     /// What the last paint drew of the transcript.
@@ -924,6 +969,15 @@ impl LaneSessions {
             input_history_limit: prefs.input_history_limit,
             socket: paths.socket(),
             root_socket: root_paths.socket(),
+            archive: Archive {
+                location: setup.sessions_archive_location(),
+                busy_ms: setup
+                    .loaded
+                    .settings
+                    .get::<SessionSearchSettings>()
+                    .archive_read_busy_timeout_ms,
+                zone: prefs.timestamp_zone,
+            },
             reveal,
             static_spinner: prefs.static_spinner,
             frame,
@@ -1011,7 +1065,6 @@ impl LaneSessions {
         if let Some(buffer) = paced_reveal(&self.reveal, self.static_spinner) {
             chat.pace_live(buffer);
         }
-        let message = attach(&mut chat, &lane, view);
         let (scan_sink, scan) = tokio::sync::mpsc::unbounded_channel();
         chat.set_scan_sink(scan_sink);
         let session = TRANSCRIPTS
@@ -1019,14 +1072,15 @@ impl LaneSessions {
             .unwrap_or_else(PoisonError::into_inner)
             .get(&lane)
             .is_some_and(|row| row.session);
-        Tile {
+        let mut tile = Tile {
             lane,
             earlier,
             session,
             view,
             chat,
-            message,
+            message: None,
             noticed: None,
+            archive_read: None,
             notice: None,
             viewport: None,
             column: Rect::default(),
@@ -1037,7 +1091,9 @@ impl LaneSessions {
             pending: Vec::new(),
             running_since: None,
             replying: false,
-        }
+        };
+        tile.message = attach(&mut tile, &self.archive);
+        tile
     }
 
     /// Whether the lane composer holds the keys, rather than the main chat or the split Agents tree.
@@ -1388,11 +1444,11 @@ fn child_mark(lane: &str) -> ChildMark {
     }
 }
 
-/// Shows `lane`'s session read-only in `chat`, dropping the view's cached rows when the transcript
+/// Shows `tile`'s lane session read-only in its chat, dropping the view's cached rows when the transcript
 /// opens. Returns the message to show as a notice when the lane has no transcript to show.
-fn attach(chat: &mut ChatState, lane: &str, view: u64) -> Option<String> {
-    chat.close_read_only();
-    match transcript_path(lane) {
+fn attach(tile: &mut Tile, archive: &Archive) -> Option<String> {
+    tile.chat.close_read_only();
+    match transcript_path(&tile.lane) {
         // The row names the file before the lane writes its first line.
         Some(path)
             if frank_session::session::store_caps::resolve_transcript(&path).is_none()
@@ -1401,24 +1457,139 @@ fn attach(chat: &mut ChatState, lane: &str, view: u64) -> Option<String> {
             // A transcript moved to a far copy names it, with the command that brings it back.
             match frank_session::session::transcript_offload::refuse_moved(&path) {
                 Err(error) => Some(format!("{error:#}")),
-                Ok(()) => Some(missing_transcript_message(lane)),
+                Ok(()) => show_archived(tile, path, archive),
             }
         }
         Some(path) => {
-            match chat.open_read_only(path, child_mark(lane)) {
+            tile.archive_read = None;
+            match tile.chat.open_read_only(path, child_mark(&tile.lane)) {
                 Ok(()) => {
-                    transcript::drop_view(view);
+                    transcript::drop_view(tile.view);
                     None
                 }
                 Err(error) => Some(format!("cannot open transcript: {error}")),
             }
         }
-        None if runs_elsewhere(lane) => Some(
-            "this daemon holds no transcript for a lane another machine runs; Frank copies one here only for a lane this daemon spawned (a mirror), so opening this one needs that copy"
-                .to_owned(),
-        ),
-        None => Some(missing_transcript_message(lane)),
+        None => {
+            tile.archive_read = None;
+            if runs_elsewhere(&tile.lane) {
+                Some(
+                    "this daemon holds no transcript for a lane another machine runs; Frank copies one here only for a lane this daemon spawned (a mirror), so opening this one needs that copy"
+                        .to_owned(),
+                )
+            } else {
+                Some(missing_transcript_message(&tile.lane))
+            }
+        }
     }
+}
+
+/// The message for a transcript file that is not on disk. The archive's rows of the file are read on a
+/// thread of their own and drawn read-only once they arrive; until then the tile shows a loading notice.
+/// A file the archive holds no rows of shows the no-transcript message, and a failed read shows its
+/// error. A read is asked again only when the tile's file changes, so a settled read costs no query on
+/// each tick.
+fn show_archived(tile: &mut Tile, path: PathBuf, archive: &Archive) -> Option<String> {
+    let mut read = match tile.archive_read.take() {
+        Some(read) if read.path == path && !read.retry_due() => read,
+        _ => ArchiveRead {
+            state: ReadState::Reading(read_rows(archive, &path)),
+            path,
+        },
+    };
+    let next = match &read.state {
+        ReadState::Reading(answer) => match answer.try_recv() {
+            Ok(Ok(entries)) if entries.is_empty() => Some(ReadState::Empty),
+            Ok(Ok(entries)) => {
+                tile.chat
+                    .open_archived_read_only(read.path.clone(), child_mark(&tile.lane), entries);
+                transcript::drop_view(tile.view);
+                return None;
+            }
+            Ok(Err(error)) => {
+                retry_archive_later();
+                Some(ReadState::Failed(error, Instant::now()))
+            }
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => {
+                retry_archive_later();
+                Some(ReadState::Failed(
+                    "the archive read ended without an answer".to_owned(),
+                    Instant::now(),
+                ))
+            }
+        },
+        ReadState::Empty | ReadState::Failed(..) => None,
+    };
+    if let Some(next) = next {
+        read.state = next;
+    }
+    let message = match &read.state {
+        ReadState::Reading(_) => LOADING_TRANSCRIPT.to_owned(),
+        ReadState::Empty => missing_transcript_message(&tile.lane),
+        ReadState::Failed(error, _) => error.clone(),
+    };
+    tile.archive_read = Some(read);
+    Some(message)
+}
+
+/// Whether a tile shows archived rows (a read-only view with no session id) while its transcript file
+/// is now readable on disk, such as its `.zst` sibling, so the tile must open the file.
+fn archived_file_restored(tile: &Tile) -> bool {
+    tile.chat.read_only_path().is_some()
+        && tile.chat.read_only_session().is_none()
+        && transcript_path(&tile.lane)
+            .is_some_and(|path| frank_session::session::store_caps::resolve_transcript(&path).is_some())
+}
+
+/// Opens the restored file in place of the archived rows. A file that does not open keeps the archived
+/// rows on screen, since `open_read_only` fails before it changes the chat.
+fn reopen_restored(tile: &mut Tile) {
+    if let Some(path) = transcript_path(&tile.lane)
+        && tile.chat.open_read_only(path, child_mark(&tile.lane)).is_ok()
+    {
+        transcript::drop_view(tile.view);
+    }
+}
+
+/// Asks for a frame once a failed archive read may be read again, so a quiet chat retries it.
+fn retry_archive_later() {
+    std::thread::spawn(|| {
+        std::thread::sleep(ARCHIVE_RETRY);
+        want_frame();
+    });
+}
+
+/// Reads the archive's rows of the session file `path` on a thread of its own, so the panel never waits
+/// on the database. The answer comes back on the returned channel: the rows, or the error the read failed
+/// with. A missing archive holds no rows.
+fn read_rows(archive: &Archive, path: &Path) -> mpsc::Receiver<Result<Vec<Entry>, String>> {
+    let (tx, rx) = mpsc::channel();
+    let location = archive.location.clone();
+    let busy_ms = archive.busy_ms;
+    let zone = archive.zone;
+    let file = path.to_string_lossy().into_owned();
+    std::thread::spawn(move || {
+        let rows = (|| -> Result<Vec<SessionRow>> {
+            let db = location.path()?;
+            if !db.exists() {
+                return Ok(Vec::new());
+            }
+            let conn = session_archive::open_read_only_at(&db, busy_ms)?;
+            let mut rows = session_archive::session_rows(&conn, &file)?;
+            // A transcript the archive first indexed while compressed is filed under its `.zst` name.
+            if rows.is_empty() && !file.ends_with(".zst") {
+                rows = session_archive::session_rows(&conn, &format!("{file}.zst"))?;
+            }
+            Ok(rows)
+        })();
+        // The rows become chat entries here, so the UI thread only attaches them.
+        let entries = rows.map(|rows| ChatState::archive_entries(zone, &rows));
+        let _ = tx.send(entries.map_err(|error| format!("{error:#}")));
+        // The tile paints only when a frame is asked for; a quiet docked chat would not see the rows.
+        want_frame();
+    });
+    rx
 }
 
 /// Why `lane` shows no transcript: a lane that is still running has not written one; a settled lane
@@ -1606,7 +1777,7 @@ impl AgentDetail for LaneSessions {
             let follow = tile.chat.scroll.is_following();
             let offset = tile.chat.scroll.offset();
             tile.held = tile.held.or((!follow).then_some(offset));
-            tile.message = attach(&mut tile.chat, &tile.lane, tile.view);
+            tile.message = attach(tile, &self.archive);
             tile.notice = None;
             tile.chat.selection = None;
             // The tile keeps its draft: it owns the draft until the tile is discarded. A read still pending
@@ -1977,8 +2148,11 @@ impl AgentDetail for LaneSessions {
             if other_file {
                 tile.held = None;
             }
+            if archived_file_restored(tile) {
+                reopen_restored(tile);
+            }
             if other_file || tile.chat.read_only_path().is_none() || tile.message.is_some() {
-                tile.message = attach(&mut tile.chat, &tile.lane, tile.view);
+                tile.message = attach(tile, &self.archive);
             }
             if tile.chat.read_only_path().is_some() {
                 owed |= tile.chat.follow_live(live.as_ref());
@@ -2062,6 +2236,7 @@ impl AgentDetail for LaneSessions {
             draw_meta(frame, meta_area, lane_meta(&tile.lane));
             if tile.chat.read_only_path().is_none()
                 && let Some(message) = &tile.message
+                && message != LOADING_TRANSCRIPT
                 && tile.noticed.as_deref() != Some(message.as_str())
             {
                 tile.chat.push_notice(message.clone());

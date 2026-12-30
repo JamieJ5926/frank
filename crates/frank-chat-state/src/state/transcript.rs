@@ -76,6 +76,15 @@ pub fn clock_hms(zone: TimestampZone) -> String {
 }
 
 /// `at` as `HH:MM:SS` on the clock of `zone`.
+/// `millis` as `HH:MM:SS` on `zone`'s clock, the label `time_at` draws, without the chat's state.
+pub(super) fn time_label(zone: TimestampZone, millis: u64) -> String {
+    let at = i64::try_from(millis)
+        .ok()
+        .and_then(DateTime::<Utc>::from_timestamp_millis)
+        .unwrap_or_else(Utc::now);
+    hms(zone, at)
+}
+
 pub(super) fn hms(zone: TimestampZone, at: DateTime<Utc>) -> String {
     match zone {
         TimestampZone::Local => at
@@ -1582,11 +1591,7 @@ impl ChatState {
     /// The `HH:MM:SS` of a message's Unix-millisecond timestamp on this chat's clock. A timestamp
     /// the clock cannot represent shows the current time.
     pub(super) fn time_at(&self, millis: u64) -> String {
-        let at = i64::try_from(millis)
-            .ok()
-            .and_then(DateTime::<Utc>::from_timestamp_millis)
-            .unwrap_or_else(Utc::now);
-        hms(self.zone, at)
+        time_label(self.zone, millis)
     }
 
     /// `millis` as `HH:MM` on the transcript's clock, the turn footer's clock.

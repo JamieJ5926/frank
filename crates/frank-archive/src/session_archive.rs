@@ -694,6 +694,35 @@ pub fn open_read_only_at(path: &Path, busy_timeout_ms: u32) -> rusqlite::Result<
     Ok(conn)
 }
 
+/// One archived message of a session file, as `session_rows` reads it back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionRow {
+    pub role: String,
+    pub text: String,
+    pub timestamp_ms: i64,
+    pub tool: Option<String>,
+    pub command: Option<String>,
+}
+
+/// The messages the archive holds for the session file `session_file`, in order: what a transcript file
+/// that is no longer on disk still shows. An empty vector means the archive holds none of its messages.
+pub fn session_rows(conn: &Connection, session_file: &str) -> rusqlite::Result<Vec<SessionRow>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT role, text, timestamp_ms, tool, command FROM session_messages \
+         WHERE session_file = ?1 ORDER BY seq, id",
+    )?;
+    let rows = stmt.query_map(params![session_file], |row| {
+        Ok(SessionRow {
+            role: row.get(0)?,
+            text: row.get(1)?,
+            timestamp_ms: row.get(2)?,
+            tool: row.get(3)?,
+            command: row.get(4)?,
+        })
+    })?;
+    rows.collect()
+}
+
 /// The `(mtime_ms, size)` checkpoint for every archived file whose canonical path is inside `dir` and whose
 /// last pass wrote user messages (its `roles` include `user`). A file without one is not answered from the
 /// archive: an unchanged file is not re-read when `sessionSearch.archiveRoles` widens, so its rows may lack users.

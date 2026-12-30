@@ -1,5 +1,5 @@
 use super::stream::{card_key, streamed_card, streamed_draw};
-use super::transcript::DecisionFloor;
+use super::transcript::{DecisionFloor, time_label};
 use super::*;
 use crate::tree_rows::earlier_notice;
 use frank_rpc::window::round_at_ms;
@@ -18,6 +18,10 @@ fn tool_results(messages: &[Message]) -> Vec<Message> {
 /// A session file's byte length and modified time: what says the file gained a message.
 pub(super) type Stamp = (u64, SystemTime);
 
+/// What a read-only view draws of one session file: its rows and their folds, the file's stamp, its
+/// session id and its newest compaction.
+type ReadOnlyRows = (Vec<Entry>, Vec<TurnFold>, Option<Stamp>, Option<String>, Option<String>);
+
 /// What the footer marks while a child is open: the child's label, the lane and seat it runs as,
 /// and the parent it hangs under, `root` for the chat itself.
 #[derive(Debug, Clone)]
@@ -33,8 +37,9 @@ pub struct ChildMark {
 #[derive(Debug)]
 pub(super) struct ReadOnly {
     path: PathBuf,
-    /// The child's session id, from its header: the parent of the child's own children.
-    session: String,
+    /// The child's session id, from its header: the parent of the child's own children. `None` for a
+    /// session file the disk does not hold, whose rows come from the archive, which keeps no id.
+    session: Option<String>,
     /// What the footer marks while this child is open.
     mark: ChildMark,
     /// The child's rows, rebuilt from its session file whenever that file grows.
@@ -271,7 +276,7 @@ impl ChatState {
 
     /// The session id of the child the chat shows read-only, when one is open.
     pub fn read_only_session(&self) -> Option<&str> {
-        self.readonly.as_ref().map(|state| state.session.as_str())
+        self.readonly.as_ref().and_then(|state| state.session.as_deref())
     }
 
     /// The rows the transcript draws: the open child's, else this chat's own.
@@ -308,6 +313,47 @@ impl ChatState {
     /// is lost when it closes.
     pub fn open_read_only(&mut self, path: PathBuf, mark: ChildMark) -> anyhow::Result<()> {
         let (rows, folds, stamp, session, compaction) = self.read_session(&path)?;
+        self.show_read_only(path, mark, (rows, folds, stamp, Some(session), compaction));
+        Ok(())
+    }
+
+    /// The chat's rows for the archive's messages of a session file, as the chat draws them: a `user`
+    /// row is a user message, an `assistant` row a finished reply, and any other row a notice of its text.
+    pub fn archive_entries(
+        zone: TimestampZone,
+        rows: &[frank_archive::session_archive::SessionRow],
+    ) -> Vec<Entry> {
+        let time = |millis: i64| time_label(zone, u64::try_from(millis).unwrap_or_default());
+        rows.iter()
+            .map(|row| match row.role.as_str() {
+                "user" => Entry::User {
+                    text: row.text.clone(),
+                    time: time(row.timestamp_ms),
+                    images: Vec::new(),
+                    harness: false,
+                },
+                "assistant" => Entry::Assistant {
+                    text: row.text.clone(),
+                    streaming: false,
+                    time: Some(time(row.timestamp_ms)),
+                    interrupted: false,
+                },
+                _ => Entry::Notice(row.text.clone()),
+            })
+            .collect()
+    }
+
+    /// Shows the archive's `rows` for `path`, a session file the disk does not hold, in place of this
+    /// chat's transcript, as `open_read_only` shows a file. The view has no stamp, so the file is read
+    /// once it appears. `rows` come from `archive_entries`.
+    pub fn open_archived_read_only(&mut self, path: PathBuf, mark: ChildMark, rows: Vec<Entry>) {
+        let folds = vec![TurnFold::Plain; rows.len()];
+        self.show_read_only(path, mark, (rows, folds, None, None, None));
+    }
+
+    /// Makes the read-only view show `path` with `shown`, in place of any child view open.
+    fn show_read_only(&mut self, path: PathBuf, mark: ChildMark, shown: ReadOnlyRows) {
+        let (rows, folds, stamp, session, compaction) = shown;
         let row_revs = self.alloc_revs(rows.len());
         self.footer_inputs += 1;
         match &mut self.readonly {
@@ -343,7 +389,6 @@ impl ChatState {
         }
         self.reset_live(LivePhase::Joining);
         self.scroll.go_bottom();
-        Ok(())
     }
 
     /// Rebuilds the open child's rows when its session file has grown, so a running lane reads
@@ -362,12 +407,13 @@ impl ChatState {
         if stamp.is_none() || stamp == state.stamp {
             return Ok(false);
         }
-        let (rows, folds, stamp, _, compaction) = self.read_session(&state.path)?;
+        let (rows, folds, stamp, session, compaction) = self.read_session(&state.path)?;
         let compacted = compaction != state.compaction;
         let row_revs = self.alloc_revs(rows.len());
         let follow = self.scroll.is_following();
         let offset = self.scroll.offset();
         if let Some(state) = self.readonly.as_mut() {
+            state.session = Some(session);
             state.rows = rows;
             state.row_revs = row_revs;
             state.folds = folds;
