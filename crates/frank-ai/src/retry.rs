@@ -159,11 +159,15 @@ pub fn status_error(
     // A context-overflow answer must carry overflow wording in its suffix: the carried-reply
     // path has no typed code, so chat.rs reads the formatted text. When the typed code is
     // ContextWindowExceeded, signal wording replaces even a recognized excerpt (which may
-    // lack an overflow marker); otherwise the excerpt wins, then signal wording.
+    // lack an overflow marker). A credit outage carries its wording and the next step first,
+    // then the provider's excerpt; otherwise the excerpt wins, then signal wording.
+    let wording = signal_wording(code, status, body);
     let suffix = if code == FailureCode::ContextWindowExceeded {
-        signal_wording(code, status, body).map(str::to_owned)
+        wording.map(str::to_owned)
+    } else if is_credit_answer(status, body) {
+        Some(credit_suffix(sanitized_excerpt(body)))
     } else {
-        sanitized_excerpt(body).or_else(|| signal_wording(code, status, body).map(str::to_owned))
+        sanitized_excerpt(body).or_else(|| wording.map(str::to_owned))
     };
     let message = match suffix {
         Some(suffix) => format!("model '{model_id}' request failed (HTTP {status}): {suffix}"),
@@ -198,6 +202,27 @@ fn single_line_excerpt(value: &str, max_chars: usize) -> String {
         .collect()
 }
 
+/// The credit wording a 402 or a credit-worded body carries. The readers match it as text:
+/// `FailureCode::names_credit_outage` and the revive hold in `frank-daemon`.
+const OUT_OF_CREDIT: &str = "out of credit";
+
+/// The suffix of a credit outage: the credit wording, the next step, then the provider's own excerpt
+/// when it sent one.
+fn credit_suffix(excerpt: Option<String>) -> String {
+    let next = format!("{OUT_OF_CREDIT}: top up the account, or switch the model with /model");
+    match excerpt {
+        Some(excerpt) => format!("{next}. The provider said: {excerpt}"),
+        None => next,
+    }
+}
+
+/// Whether the answer is a credit outage by the base's own test: a 402, or a body that names
+/// credit balance or out of credit. A bare Quota code is not one (a 403 `Insufficient quota`).
+fn is_credit_answer(status: reqwest::StatusCode, body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    status.as_u16() == 402 || lower.contains("credit balance") || lower.contains(OUT_OF_CREDIT)
+}
+
 /// Canonical signal wording for the parsers that read only the formatted error chain
 /// (daemon revive's credit/capacity checks, accounts' credential check, chat's
 /// overflow_body fallback when no typed code survives). Derived from the typed `code`
@@ -210,12 +235,12 @@ fn signal_wording(
     status: reqwest::StatusCode,
     body: &str,
 ) -> Option<&'static str> {
-    let lower = body.to_ascii_lowercase();
     // Credit wording or a 402 first, as the old raw text read: a quota-worded 429 with no
     // credit marker was a capacity answer, not a credit outage, because 429 matched first.
-    if status.as_u16() == 402 || lower.contains("credit balance") || lower.contains("out of credit") {
-        return Some("out of credit");
+    if is_credit_answer(status, body) {
+        return Some(OUT_OF_CREDIT);
     }
+    let lower = body.to_ascii_lowercase();
     if status.as_u16() == 429 || lower.contains("at capacity") || lower.contains("overloaded") {
         return Some("at capacity");
     }
@@ -223,7 +248,7 @@ fn signal_wording(
         return Some("prompt is too long");
     }
     if code == FailureCode::Quota {
-        return Some("out of credit");
+        return Some(OUT_OF_CREDIT);
     }
     if lower.contains("invalid api key")
         || lower.contains("incorrect api key")
