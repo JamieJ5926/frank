@@ -162,6 +162,9 @@ static RANGE: LazyLock<Result<Regex, regex::Error>> =
 /// `base <sha>` and `against <sha>`, with a word or a colon between.
 static BASE: LazyLock<Result<Regex, regex::Error>> =
     LazyLock::new(|| Regex::new(r"(?i)\b(?:base|against)\b[^\n0-9a-f]{0,24}?\b([0-9a-f]{7,40})\b"));
+/// `git diff <sha> <sha>` with two commits separated by a space, as a reviewer's brief names the merge's own diff.
+static GIT_DIFF_PAIR: LazyLock<Result<Regex, regex::Error>> =
+    LazyLock::new(|| Regex::new(r"\bgit diff (?:--\S+ )*([0-9a-f]{7,40}) (HEAD|[0-9a-f]{7,40})\b"));
 static SHOW: LazyLock<Result<Regex, regex::Error>> =
     LazyLock::new(|| Regex::new(r"\bgit show (?:--\S+ )*(HEAD|[0-9a-f]{7,40})\b"));
 /// The last line of `git diff --stat`.
@@ -275,6 +278,9 @@ const BACKLOG_PASS_LIMIT: std::time::Duration = std::time::Duration::from_secs(6
 /// The one-time restart of the older-run labels: rows labelled before the `.md` playbook name was normalised have a
 /// NULL kind or a seat's kind, so the history cursor is rewound once and every older run is labelled again.
 const KIND_BACKFILL_DONE: &str = "SELECT EXISTS(SELECT 1 FROM main.label_kind_backfill WHERE id = 1)";
+/// The one-time restart of the older-run labels for the project, the reviews and the price: older runs were labelled
+/// with no project, no reviews found by folder and no price counted (`folder_project`, `REVIEWS_OF_JOB`).
+const SOURCE_BACKFILL_DONE: &str = "SELECT EXISTS(SELECT 1 FROM main.label_source_backfill WHERE id = 1)";
 
 /// The backlog cursor and the next batch of jobs after it, oldest first.
 fn backlog_batch(conn: &Connection) -> anyhow::Result<((i64, String), Vec<(i64, String)>)> {
@@ -564,11 +570,23 @@ pub(super) fn label_changed_jobs(
     conn.execute(HISTORY_CURSOR, [])?;
     conn.execute(REPAIR_CURSOR, [])?;
     conn.execute(BACKLOG_CURSOR, [])?;
-    if !conn.query_row(KIND_BACKFILL_DONE, [], |row| row.get::<_, bool>(0))? {
-        conn.execute_batch(&format!(
-            "DELETE FROM main.label_history_cursor; \
-             INSERT INTO main.label_kind_backfill (id, done_ms) VALUES (1, {now_ms});"
-        ))?;
+    let kind_due = !conn.query_row(KIND_BACKFILL_DONE, [], |row| row.get::<_, bool>(0))?;
+    let source_due = !conn.query_row(SOURCE_BACKFILL_DONE, [], |row| row.get::<_, bool>(0))?;
+    if kind_due || source_due {
+        let tx = conn.unchecked_transaction()?;
+        if kind_due {
+            tx.execute_batch(&format!(
+                "DELETE FROM main.label_history_cursor; \
+                 INSERT INTO main.label_kind_backfill (id, done_ms) VALUES (1, {now_ms});"
+            ))?;
+        }
+        if source_due {
+            tx.execute_batch(&format!(
+                "DELETE FROM main.label_history_cursor; \
+                 INSERT INTO main.label_source_backfill (id, done_ms) VALUES (1, {now_ms});"
+            ))?;
+        }
+        tx.commit()?;
     }
     let older: bool = conn.query_row(HISTORY_PENDING, [], |row| row.get(0))?;
     let changed: Vec<String> = conn
@@ -1324,11 +1342,13 @@ fn reviewed_diff(
     if let Some((repo, head)) = &held {
         let range_re = pattern(&RANGE)?;
         let base_re = pattern(&BASE)?;
+        let pair_re = pattern(&GIT_DIFF_PAIR)?;
         let range = range_re
             .captures_iter(brief)
             .find(|found| is_head(&found[3]))
             .map(|found| format!("{}{}{head}", &found[1], &found[2]))
-            .or_else(|| base_re.captures_iter(brief).find(|found| !is_head(&found[1])).map(|found| format!("{}...{head}", &found[1])));
+            .or_else(|| base_re.captures_iter(brief).find(|found| !is_head(&found[1])).map(|found| format!("{}...{head}", &found[1])))
+            .or_else(|| pair_re.captures_iter(brief).find(|found| is_head(&found[2])).map(|found| format!("{}..{head}", &found[1])));
         if let Some(range) = range {
             match diff_of(repo, &range) {
                 Ok(diff) => return Ok(bounded(repo, head, diff).unwrap_or((diff, "range in brief"))),
@@ -1566,7 +1586,7 @@ fn diagnosis_of(conn: &Connection, tree: &[TreeLane], brief: &str) -> anyhow::Re
 
 /// The name of the project the job worked on: its target repository, else the project its session folder is filed
 /// under when that folder is one of `repos`. `None` when neither names a project; `label_job` then keeps an earlier
-/// label or falls back to the session folder's own name.
+/// label, else leaves the project empty.
 fn project_of(job: &Job, repos: &[PathBuf]) -> Option<String> {
     if let Some(name) = job.target_repo.as_deref().and_then(project_name) {
         return Some(name);
@@ -1596,6 +1616,14 @@ fn project_name(path: &str) -> Option<String> {
         return worktrees.parent().and_then(Path::file_name).and_then(|name| name.to_str()).map(str::to_owned);
     }
     Some(name.to_owned())
+}
+
+/// The project of a run, named by the session folder its transcript is filed under (`--<cwd>--`) when that folder is
+/// the checkout of one of `repos`. A folder that names no known checkout gives `None`: a folder slug is never a project.
+fn folder_project(transcript: &str, repos: &[PathBuf]) -> Option<String> {
+    let folder = transcript.split('/').find(|part| part.starts_with("--") && part.ends_with("--"))?;
+    let named = repos.iter().map(|repo| repo.to_string_lossy()).find(|repo| slug(repo) == slug(folder))?;
+    project_name(&named).or_else(|| repo_name(&named))
 }
 
 fn kind_of(job: &Job) -> Option<&'static str> {
@@ -1750,8 +1778,8 @@ fn label_job(conn: &Connection, lane: &str, inputs: &LabelInputs<'_>, priced: bo
     let mut reasons: BTreeSet<&str> = BTreeSet::new();
 
     let project = project_of(&job, inputs.repos)
-        .or(stored.project)
-        .or_else(|| Some(job.workspace.clone()).filter(|workspace| !workspace.is_empty()));
+        .or_else(|| folder_project(&owner.transcript, inputs.repos))
+        .or(stored.project);
     if project.is_none() {
         reasons.insert("no_project");
     }

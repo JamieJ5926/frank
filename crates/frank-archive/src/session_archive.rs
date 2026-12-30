@@ -138,6 +138,8 @@ CREATE TABLE IF NOT EXISTS outcome_refs (id INTEGER PRIMARY KEY CHECK (id = 1), 
 CREATE TABLE IF NOT EXISTS label_model_backfill (id INTEGER PRIMARY KEY CHECK (id = 1), done_ms INTEGER NOT NULL);
 -- The one-time restart of the older-run labels so a `.md` playbook gets its kind (`job_labels::label_changed_jobs`).
 CREATE TABLE IF NOT EXISTS label_kind_backfill (id INTEGER PRIMARY KEY CHECK (id = 1), done_ms INTEGER NOT NULL);
+-- The one-time restart of the older-run labels for their project, reviews and price (`job_labels::folder_project`).
+CREATE TABLE IF NOT EXISTS label_source_backfill (id INTEGER PRIMARY KEY CHECK (id = 1), done_ms INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS user_asks (id integer primary key, kind text, text text, mentions integer, first_nz text, last_nz text, raw_ids text, msg_ids text, status text default 'open', outcome text, outcome_reason text, outcome_reply text, outcome_ms integer);
 CREATE VIRTUAL TABLE IF NOT EXISTS session_messages_fts USING fts5(
   text, content='session_messages', content_rowid='id');
