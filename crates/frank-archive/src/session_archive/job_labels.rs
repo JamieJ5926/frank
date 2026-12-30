@@ -264,12 +264,25 @@ const BACKLOG_CURSOR: &str = "CREATE TABLE IF NOT EXISTS main.label_backlog_curs
   (id INTEGER PRIMARY KEY CHECK (id = 1), done_ms INTEGER NOT NULL, done_lane TEXT NOT NULL)";
 const BACKLOG_DONE: &str = "SELECT COALESCE((SELECT done_ms FROM main.label_backlog_cursor WHERE id = 1), -1), \
   COALESCE((SELECT done_lane FROM main.label_backlog_cursor WHERE id = 1), '')";
-/// The same jobs `finished_job` accepts, so every job taken here gets a row or is passed over.
-const BACKLOG_JOBS: &str = "SELECT COALESCE(l.started_ms, 0), l.lane FROM lane_runs l WHERE l.parent IS NULL \
+/// The jobs `label_job` writes rows for, as `place_of` places them: no parent, a parent that is a lead (`is_lead`, its
+/// constants formatted in), or a parent with no row that is not a helper's lane. The same jobs `finished_job` accepts, so
+/// a job taken here gets a row or is passed over. A helper's lane is not a job, so it is never taken.
+fn backlog_jobs_sql() -> String {
+    let seats = LEAD_SEATS.iter().map(|seat| format!("'{seat}'")).collect::<Vec<_>>().join(", ");
+    format!("SELECT COALESCE(l.started_ms, 0), l.lane FROM lane_runs l \
+  WHERE (l.parent IS NULL OR l.parent = '' \
+    OR EXISTS (SELECT 1 FROM lane_runs p WHERE (p.lane = l.parent OR p.session_id = l.parent) \
+      AND (p.playbook = '{LEAD_PLAYBOOK}' OR p.seat IN ({seats}))) \
+    OR NOT EXISTS (SELECT 1 FROM lane_runs p WHERE p.lane = l.parent OR p.session_id = l.parent)) \
   AND (l.model_calls > 0 OR (l.model_calls IS NULL AND COALESCE(l.model, '') <> '')) \
   AND l.state IN ('completed', 'failed', 'cancelled', 'budget') \
   AND NOT EXISTS (SELECT 1 FROM lane_results r WHERE r.lane = l.lane) \
-  AND (COALESCE(l.started_ms, 0), l.lane) > (?1, ?2) ORDER BY 1, 2 LIMIT ?3";
+  AND (COALESCE(l.started_ms, 0), l.lane) > (?1, ?2) ORDER BY 1, 2 LIMIT ?3")
+}
+
+/// The one-time rewind of the backlog cursor: the cursor passed jobs a lead's child started, which the old `parent IS NULL`
+/// rule skipped, so the cursor goes back to the start once and those jobs are taken.
+const BACKLOG_BACKFILL_DONE: &str = "SELECT EXISTS(SELECT 1 FROM main.label_backlog_backfill WHERE id = 1)";
 /// The backlog is bounded by how many jobs it reads and by how long it runs: at 1,000 a pass and the live 1,800-second
 /// archive interval, 34,594 jobs take about a day. `BACKLOG_PASS_LIMIT` keeps one pass from running past a minute.
 const BACKLOG_PER_PASS: i64 = 1_000;
@@ -289,7 +302,7 @@ const HEAD_BACKFILL_DONE: &str = "SELECT EXISTS(SELECT 1 FROM main.label_head_ba
 fn backlog_batch(conn: &Connection) -> anyhow::Result<((i64, String), Vec<(i64, String)>)> {
     let done: (i64, String) = conn.query_row(BACKLOG_DONE, [], |row| Ok((row.get(0)?, row.get(1)?)))?;
     let batch = conn
-        .prepare(BACKLOG_JOBS)?
+        .prepare(&backlog_jobs_sql())?
         .query_map(params![done.0, done.1, BACKLOG_PER_PASS], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok((done, batch))
@@ -576,7 +589,8 @@ pub(super) fn label_changed_jobs(
     let kind_due = !conn.query_row(KIND_BACKFILL_DONE, [], |row| row.get::<_, bool>(0))?;
     let source_due = !conn.query_row(SOURCE_BACKFILL_DONE, [], |row| row.get::<_, bool>(0))?;
     let head_due = !conn.query_row(HEAD_BACKFILL_DONE, [], |row| row.get::<_, bool>(0))?;
-    if kind_due || source_due || head_due {
+    let backlog_due = !conn.query_row(BACKLOG_BACKFILL_DONE, [], |row| row.get::<_, bool>(0))?;
+    if kind_due || source_due || head_due || backlog_due {
         let tx = conn.unchecked_transaction()?;
         if kind_due {
             tx.execute_batch(&format!(
@@ -594,6 +608,12 @@ pub(super) fn label_changed_jobs(
             tx.execute_batch(&format!(
                 "DELETE FROM main.label_history_cursor; \
                  INSERT INTO main.label_head_backfill (id, done_ms) VALUES (1, {now_ms});"
+            ))?;
+        }
+        if backlog_due {
+            tx.execute_batch(&format!(
+                "DELETE FROM main.label_backlog_cursor; \
+                 INSERT INTO main.label_backlog_backfill (id, done_ms) VALUES (1, {now_ms});"
             ))?;
         }
         tx.commit()?;

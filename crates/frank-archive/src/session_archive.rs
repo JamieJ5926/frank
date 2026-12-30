@@ -142,6 +142,8 @@ CREATE TABLE IF NOT EXISTS label_kind_backfill (id INTEGER PRIMARY KEY CHECK (id
 CREATE TABLE IF NOT EXISTS label_source_backfill (id INTEGER PRIMARY KEY CHECK (id = 1), done_ms INTEGER NOT NULL);
 -- The one-time restart of the older-run labels for their review head, which a 7 to 39 character head kept (`job_labels::HEAD_BACKFILL_DONE`).
 CREATE TABLE IF NOT EXISTS label_head_backfill (id INTEGER PRIMARY KEY CHECK (id = 1), done_ms INTEGER NOT NULL);
+-- The one-time rewind of the backlog cursor, so the jobs a lead's child started are labelled (`job_labels::BACKLOG_BACKFILL_DONE`).
+CREATE TABLE IF NOT EXISTS label_backlog_backfill (id INTEGER PRIMARY KEY CHECK (id = 1), done_ms INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS user_asks (id integer primary key, kind text, text text, mentions integer, first_nz text, last_nz text, raw_ids text, msg_ids text, status text default 'open', outcome text, outcome_reason text, outcome_reply text, outcome_ms integer);
 CREATE VIRTUAL TABLE IF NOT EXISTS session_messages_fts USING fts5(
   text, content='session_messages', content_rowid='id');
