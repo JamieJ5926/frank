@@ -435,14 +435,35 @@ fn bundle_repo(
             }
             let _ = std::fs::remove_file(&tmp_tips);
         }
-        // A copy older than the project has none of its current tips; ask about its own.
+        // A copy older than the project has none of its current tips; a tip a project ref reaches is held. One
+        // rev-list walk names the tips no project ref reaches, and every other tip is held. A tip the project lacks
+        // would fail that walk, so only the commits it has go in. A failed read holds nothing, so the bundle keeps them.
+        let mut listed = String::new();
         for tip in &tips {
-            let mut args = vec!["for-each-ref", "--count=1", "--format=%(refname)", "--contains", tip];
-            args.extend(REFS);
-            if git_out(project, &args).is_ok_and(|out| !out.trim().is_empty()) {
-                held_shas.insert(tip.clone());
+            listed.push_str(tip);
+            listed.push('\n');
+        }
+        write_temp(&tmp_tips, listed.as_bytes())?;
+        let present: BTreeSet<String> = git_in(project, &["cat-file", "--batch-check"], &[], Some(&tmp_tips))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| {
+                let mut parts = line.split_whitespace();
+                match (parts.next(), parts.next()) {
+                    (Some(sha), Some("commit")) => Some(sha.to_owned()),
+                    _ => None,
+                }
+            })
+            .collect();
+        if !present.is_empty() {
+            write_temp(&tmp_tips, present.iter().map(|sha| format!("{sha}\n")).collect::<String>().as_bytes())?;
+            let walk = ["rev-list", "--stdin", "--not", "--branches", "--remotes", "--tags"];
+            if let Ok(unreached) = git_in(project, &walk, &[], Some(&tmp_tips)) {
+                let unreached: BTreeSet<&str> = unreached.lines().collect();
+                held_shas.extend(present.iter().filter(|sha| !unreached.contains(sha.as_str())).cloned());
             }
         }
+        let _ = std::fs::remove_file(&tmp_tips);
     }
     let mut temp_refs = Vec::new();
     let cleanup = |temp_refs: &[String]| {
