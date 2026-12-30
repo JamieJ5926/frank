@@ -365,10 +365,12 @@ impl OutputBuffer {
             let decoded = String::from_utf8_lossy(&self.tail);
             let text = if self.config.minify.enabled {
                 // A tail cut from its front starts mid-line, so its first line is a fragment and
-                // is dropped. A tail with no newline is one fragment, and it is kept.
-                let whole = match decoded.split_once('\n') {
-                    Some((_, rest)) if self.trimmed => rest,
-                    _ => &*decoded,
+                // is dropped. A tail with no newline before its last one is one fragment, and it is kept.
+                let all: &str = &decoded;
+                let body = all.strip_suffix('\n').unwrap_or(all);
+                let whole = match body.find('\n') {
+                    Some(at) if self.trimmed => &all[at + 1..],
+                    _ => all,
                 };
                 Cow::Owned(minimize(
                     whole,
