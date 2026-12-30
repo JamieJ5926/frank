@@ -1794,7 +1794,11 @@ pub(crate) fn view_key(state: &mut ChatState, keys: &ChatKeys, key: &KeyEvent) -
         return Some(ViewKey::Edited(true));
     }
     if keys.matches(Action::Expand, id) {
-        state.toggle_expanded();
+        if state.approval_view().is_some() {
+            state.approval_expanded = !state.approval_expanded;
+        } else {
+            state.toggle_expanded();
+        }
         return Some(ViewKey::Moved);
     }
     if keys.matches(Action::ThinkingExpand, id) {

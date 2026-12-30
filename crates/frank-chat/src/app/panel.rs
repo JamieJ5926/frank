@@ -2247,6 +2247,7 @@ impl super::Ui<'_> {
         let overlays = ChromeOverlays {
             popup_rows: u16::try_from(popup_lines).unwrap_or(u16::MAX),
             approval_rows: u16::try_from(approval_lines).unwrap_or(u16::MAX),
+            approval_full: chrome.approval_row().is_some_and(|row| row.expanded),
             ask: ask.as_ref(),
             drawer: issue_card
                 .as_deref()

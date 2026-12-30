@@ -86,6 +86,8 @@ pub(super) struct ChromeInputs {
     approval_keys: [String; 3],
     /// The input box holds a draft.
     draft: bool,
+    /// The approval card is open to its full height (the expand key).
+    approval_expanded: bool,
     /// The held call's number, the calls behind it, its tool, its argument rows and its requester.
     held_call: Option<(usize, usize, String, Vec<String>, Option<String>)>,
 }
@@ -112,6 +114,7 @@ impl ChromeInputs {
                 approve_key: &self.approval_keys[0],
                 deny_key: &self.approval_keys[1],
                 interrupt_key: &self.approval_keys[2],
+                expanded: self.approval_expanded,
             })
     }
 }
@@ -184,6 +187,7 @@ impl super::Ui<'_> {
                 self.prefs.keys.label(Action::Interrupt),
             ],
             draft: !self.state.input.lines().iter().all(String::is_empty),
+            approval_expanded: self.state.approval_expanded,
             held_call: self.state.approval_view().map(|view| {
                 (
                     view.number,

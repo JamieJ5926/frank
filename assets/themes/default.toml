@@ -725,6 +725,7 @@ approvalHint = "[{approve}] approve  [{deny}] deny  [{interrupt}] deny"
 approvalDraftHint = "draft: letters type; [{interrupt}] denies"
 approvalWriteSummary = "{path} ({bytes} bytes)"
 approvalMore = "… {count} more rows"
+approvalMoreKey = "… {count} more, {expand}"
 # {reason} includes its separator when present and is empty when there is no reason.
 approvalApprovedNotice = "you approved [{number}] {tool}{reason}"
 approvalDeniedNotice = "you denied [{number}] {tool}{reason}"

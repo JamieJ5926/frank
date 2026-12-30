@@ -169,6 +169,9 @@ pub struct ApprovalRow<'a> {
     pub approve_key: &'a str,
     pub deny_key: &'a str,
     pub interrupt_key: &'a str,
+    /// The person opened the card to its full height with the expand key, so the card takes the
+    /// status and pending rows too.
+    pub expanded: bool,
 }
 
 impl ApprovalRow<'_> {
@@ -234,12 +237,24 @@ impl ApprovalRow<'_> {
             })
             .collect();
         // The title and the hint take two rows of the budget; the arguments get the rest, up to the
-        // theme's limit.
-        let body_budget = look.theme.approval_max_rows.min(max_rows.saturating_sub(2));
+        // theme's limit. Expanded, the card takes what the pane gives, so the theme's limit lifts.
+        let body_cap = if self.expanded {
+            usize::MAX
+        } else {
+            look.theme.approval_max_rows
+        };
+        let body_budget = body_cap.min(max_rows.saturating_sub(2));
         let body_style = fg(look.theme.body);
         let total: usize = groups.iter().map(Vec::len).sum();
-        let more_text =
-            |count: usize| fill(&look.theme.approval_more, &[("count", &count.to_string())]);
+        let more_text = |template: &str, count: usize| {
+            fill(
+                template,
+                &[
+                    ("count", &count.to_string()),
+                    ("expand", &look.expand_key_label),
+                ],
+            )
+        };
         // The last argument is the gate's reason. Its rows take the budget first, so a long command
         // never pushes the reason off the card; the rows before it keep the first of what is left,
         // and the count of rows left out rides on the hint line rather than taking a body slot.
@@ -270,9 +285,15 @@ impl ApprovalRow<'_> {
         ];
         let hint = fill(&drop_unbound(template, &keys), &keys);
         // The count is dropped rather than cut into the hint, so every key label stays in view.
+        // The count with the expand key when it fits beside the hint, else the shorter count.
         let more = (omitted > 0)
-            .then(|| format!("  {}", more_text(omitted)))
-            .filter(|more| visible_width(&hint) + visible_width(more) <= width);
+            .then(|| {
+                [&look.theme.approval_more_key, &look.theme.approval_more]
+                    .into_iter()
+                    .map(|template| format!("  {}", more_text(template, omitted)))
+                    .find(|more| visible_width(&hint) + visible_width(more) <= width)
+            })
+            .flatten();
         match more {
             Some(more) => lines.push(Line::from(vec![
                 Span::styled(hint, fg(look.theme.approval_key_colour)),

@@ -237,6 +237,7 @@ impl ChatState {
     fn open_next_approval(&mut self) {
         if self.approval.is_none() {
             self.approval = self.approvals.pop_front().map(ApprovalPrompt::new);
+            self.approval_expanded = false;
         }
     }
 

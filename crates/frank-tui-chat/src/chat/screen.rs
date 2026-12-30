@@ -294,6 +294,9 @@ pub struct ChromeRows {
 pub struct ChromeOverlays<'a> {
     pub popup_rows: u16,
     pub approval_rows: u16,
+    /// The approval card is open to its full height, so the rows of the status, pending calls and popup
+    /// give way to it.
+    pub approval_full: bool,
     pub ask: Option<&'a AskView<'a>>,
     /// The `/issue` card's lines, `Some` only in the drawer shape with no `/btw` card on screen.
     pub drawer: Option<&'a [Line<'static>]>,
@@ -361,11 +364,24 @@ pub fn chrome_rows(
         strip: 0,
         drawer: 0,
     };
+    // An expanded approval card takes the status and pending rows too.
+    if overlays.approval_full && overlays.approval_rows > 0 {
+        rows.status = 0;
+        rows.pending = 0;
+    }
     // Three rows are the box's smallest form: border, one text row, border.
     let input_min = rows.input.min(3);
     // A waiting approval takes priority over an ask picker: cap it before the picker is fitted.
     let standing = ChromeRows { approval: 0, input: 0, ask: 0, ..rows }.total();
-    let approval_room = max_height.saturating_sub(standing).saturating_sub(input_min);
+    // An expanded card leaves an open ask picker the rows it draws.
+    let ask_rows = overlays.ask.map_or(0, |ask| {
+        u16::try_from(ask_picker::lines(ask, width, u16::MAX, look).lines.len()).unwrap_or(u16::MAX)
+    });
+    let reserved = if overlays.approval_full { ask_rows } else { 0 };
+    let approval_room = max_height
+        .saturating_sub(standing)
+        .saturating_sub(input_min)
+        .saturating_sub(reserved);
     rows.approval = rows.approval.min(approval_room);
     if let Some(ask) = overlays.ask {
         let picker = ask_picker::lines(ask, width, u16::MAX, look);
@@ -383,7 +399,7 @@ pub fn chrome_rows(
         let height = u16::try_from(card.len() + 2).unwrap_or(u16::MAX).min(cap);
         rows.drawer = if height < 3 { 0 } else { height };
     }
-    if overlays.ask.is_some() || rows.drawer > 0 {
+    if overlays.ask.is_some() || rows.drawer > 0 || (overlays.approval_full && rows.approval > 0) {
         // Every row but the input box's own.
         let others = ChromeRows { input: 0, ..rows }.total();
         rows.input = rows.input.min(max_height.saturating_sub(others).max(input_min));
@@ -490,6 +506,7 @@ fn plan(
             .unwrap_or(u16::MAX)
             .min(area.height),
         approval_rows: u16::try_from(approval_height).unwrap_or(u16::MAX),
+        approval_full: screen.approval.is_some_and(|row| row.expanded),
         ask: screen.ask.as_ref(),
         drawer: screen.issue_card.filter(|_| {
             screen.issue_shape == IssueShape::Drawer && screen.btw_card.is_none()

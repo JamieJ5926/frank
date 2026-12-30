@@ -1609,6 +1609,7 @@ fn sample_approval_row(body: &[String]) -> ApprovalRow<'_> {
         approve_key: "y",
         deny_key: "n",
         interrupt_key: "esc",
+        expanded: false,
     }
 }
 

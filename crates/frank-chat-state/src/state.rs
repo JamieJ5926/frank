@@ -177,6 +177,8 @@ pub struct ChatState {
     pub expanded_thinking: bool,
     /// Whether tool, error, message and interrupt bodies show every row rather than the folded ones.
     pub expanded_bodies: bool,
+    /// Whether the open approval card shows at its full height (the expand key); reset when it is answered.
+    pub approval_expanded: bool,
     pub scroll: ScrollView, jump_selected: Option<usize>, jump_tops: Vec<usize>,
     /// The `lane:<lane>` and `inbox:<id>` rows this chat already picked in `/catchup`. In memory
     /// only: the chat-open stamp is the one persisted seen state.
@@ -594,6 +596,7 @@ impl ChatState {
             pending_digest: None,
             expanded_thinking: false,
             expanded_bodies: false,
+            approval_expanded: false,
             scroll: ScrollView::new(scroll_page_overlap_rows), jump_selected: None, jump_tops: Vec::new(),
             catchup_seen: std::collections::HashSet::new(),
             catchup_return: Vec::new(),

@@ -309,6 +309,9 @@ pub struct ChatLook {
     /// The last approval row when the arguments run past `approval_max_rows`. `{count}` is how many
     /// rows were left out.
     pub approval_more: String = "approvalMore",
+    /// The same count with the expand key, on the approval card when the line has room. `{count}`
+    /// and `{expand}`.
+    pub approval_more_key: String = "approvalMoreKey",
     /// The transcript line after an approval is answered yes. `{number}` and `{tool}`.
     pub approval_approved_notice: String = "approvalApprovedNotice",
     /// The transcript line after an approval is answered no. `{number}` and `{tool}`.
