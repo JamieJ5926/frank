@@ -72,7 +72,9 @@ impl SelfBinaryWatch {
 /// Runs `exe --version` for any frank binary: the first stdout line must start with `prefix`.
 /// Returns that first stdout line.
 pub fn probe_exe_with_prefix(exe: &Path, prefix: &str) -> Result<String, String> {
-    const DEADLINE_SECS: u64 = 5;
+    // A fresh copy of a new binary took 2.5-3.7 s on its first --version under load 33-38
+    // with 0.00 s CPU; a hung start is still killed at this bound.
+    const DEADLINE_SECS: u64 = 30;
     const POLL_MS: u64 = 20;
     let deadline = Duration::from_secs(DEADLINE_SECS);
     let mut child = Command::new(exe)
