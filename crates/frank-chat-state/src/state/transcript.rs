@@ -680,7 +680,20 @@ impl ChatState {
     /// Pushes the error row that ends a failed turn, and marks the turn failed.
     pub fn fail_turn(&mut self, text: String) {
         self.last_end = Some(ReplyEnd::Failed);
-        self.push_error(text);
+        self.flush_stream();
+        // A failed reply already drew its own error row, and the turn's end repeats that message as
+        // `...: <message>`. Show the failure once.
+        let shown = self
+            .entries
+            .iter()
+            .rev()
+            .find(|entry| !matches!(entry, Entry::User { .. } | Entry::AgentNotes(_)));
+        if let Some(Entry::Error { text: last, .. }) = shown
+            && text.ends_with(&format!(": {last}"))
+        {
+            return;
+        }
+        self.push_error_row(text);
     }
 
     /// Pushes a user row for `text` without touching the input: the row a message that was not typed
