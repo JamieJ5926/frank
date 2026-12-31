@@ -729,7 +729,11 @@ struct NextTurn {
 }
 
 impl NextTurn {
-    fn from_settings(settings: &frank_settings::Settings, fast_mode: bool) -> Self {
+    fn from_settings(
+        settings: &frank_settings::Settings,
+        fast_mode: bool,
+        seat_cache_retention: Option<frank_types::CacheRetention>,
+    ) -> Self {
         Self {
             compaction: settings.get::<CompactionSettings>().clone(),
             context_promotion: settings.get::<ContextPromotionSettings>().clone(),
@@ -747,7 +751,7 @@ impl NextTurn {
                     pause_cap: session.max_pause_continuations,
                 }
             },
-            options: stream_options(settings, fast_mode),
+            options: stream_options(settings, fast_mode, seat_cache_retention),
             loop_guard: settings.get::<frank_settings::loop_settings::LoopSettings>().clone(),
             wake_on_completion: settings.get::<BashSettings>().wake_on_completion,
             max_consecutive_wakes: settings.get::<BashSettings>().max_consecutive_wakes,
@@ -844,6 +848,11 @@ impl Chat {
         self.lane.as_ref()?.seat.as_deref()
     }
 
+    /// The seat's prompt-cache lifetime at spawn, `None` for a root chat or a seat naming none.
+    fn lane_cache_retention(&self) -> Option<frank_types::CacheRetention> {
+        self.lane.as_ref()?.cache_retention
+    }
+
     /// Makes this chat its session file's writer (`SessionManager::install`).
     pub fn install_session(&self) { self.session.borrow_mut().install(); }
 }
@@ -862,6 +871,8 @@ struct LaneRun {
     /// The seat's `extensionTools` at spawn, `None` for a lane with no seat. A seat with no `mcp` list
     /// starts only the frank rows these grants reach, and a reload applies the same rule.
     extension_tools: Option<Vec<String>>,
+    /// The seat's prompt-cache lifetime at spawn, applied on every build and reload.
+    cache_retention: Option<frank_types::CacheRetention>,
     depth: u16,
     context: Option<String>,
     delegation_cap: Option<frank_types::Delegation>,

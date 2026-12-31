@@ -672,7 +672,7 @@ fn fold_one<'a>(
 /// [`crate::merge::merge`] merges them: a scalar the child sets wins, lists union parent-first,
 /// hooks merge per event. A child with its own `agent.md` keeps its own prompt, so the base's
 /// prompt fragments drop out, and every `agent.md` field it leaves unset (model, thinking level,
-/// spawn and delegation settings, output, template, MCP and extension lists, the compaction line)
+/// spawn and delegation settings, output, template, MCP and extension lists, the compaction line, the cache lifetime)
 /// takes the base's. A
 /// child without one takes the base's `agent.md` under its own name and canary. A field the child's
 /// files set keeps the child's file, and a field only the base sets keeps the base's file, so the
@@ -698,6 +698,7 @@ fn inherit(child: &RoleFolder, base: RoleFolder) -> RoleFolder {
         agent.compaction_threshold_tokens = agent
             .compaction_threshold_tokens
             .or(from.compaction_threshold_tokens);
+        agent.cache_retention = agent.cache_retention.or(from.cache_retention);
         agent.mcp = agent.mcp.or_else(|| from.mcp.clone());
         if agent.mcp_exclude.is_empty() {
             agent.mcp_exclude = from.mcp_exclude.clone();

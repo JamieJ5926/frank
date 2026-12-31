@@ -3,7 +3,7 @@
 //!
 //! A seat's `agent.md` frontmatter gives `name` and `description`, and may give `tools`, `model`,
 //! `thinkingLevel`, `spawns`, `delegation`, `spawnClass`, `offer`, `autoloadSkills`, `extensionTools`, `output`,
-//! `maxToolCalls`, `wallSecs`, `compactionThresholdTokens`, `canary`, `mcp`, `mcpExclude` and `personaMode`. Its body is the child's system prompt. The role
+//! `maxToolCalls`, `wallSecs`, `compactionThresholdTokens`, `cacheRetention`, `canary`, `mcp`, `mcpExclude` and `personaMode`. Its body is the child's system prompt. The role
 //! folder's four TOML files fold onto
 //! those defaults through [`crate::merge::merge`]. Precedence by name is project, then agent dir,
 //! then the agent directory, as in pi's subagent example (`agents.ts` at donor commit 746d995); a folder beats a
@@ -14,7 +14,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use frank_types::{Delegation, ThinkingLevel};
+use frank_types::{CacheRetention, Delegation, ThinkingLevel};
 use serde_json::Value;
 
 use crate::folder::{RoleFolder, RoleRoots};
@@ -121,6 +121,8 @@ pub struct Seat {
     pub wall_secs: Option<u64>,
     /// The token count at which this seat's session compacts, from `compactionThresholdTokens`.
     pub compaction_threshold_tokens: Option<u64>,
+    /// How long this seat's prompt cache lives, from `cacheRetention`. `None` leaves it to the setting and the model row.
+    pub cache_retention: Option<CacheRetention>,
     /// Model requests the seat's child may send.
     pub requests: Option<u32>,
     /// The eval kernel this seat's children run in.
@@ -305,6 +307,7 @@ fn build(folder: RoleFolder, diagnostics: &mut Vec<String>) -> Result<Seat, Stri
         max_tool_calls: spec.max_tool_calls,
         wall_secs: spec.wall_secs,
         compaction_threshold_tokens: agent.compaction_threshold_tokens,
+        cache_retention: agent.cache_retention,
         requests: spec.requests,
         kernel: spec.kernel,
         template: agent.template.clone(),
@@ -372,6 +375,8 @@ pub struct AgentFile {
     pub max_tool_calls: Option<u32>,
     pub wall_secs: Option<u64>,
     pub compaction_threshold_tokens: Option<u64>,
+    /// How long this seat's prompt cache lives, from `cacheRetention`. `None` leaves it to the setting and the model row.
+    pub cache_retention: Option<CacheRetention>,
     pub template: Option<String>,
     /// The canary marker this file declares, or none.
     pub canary: Option<String>,
@@ -431,6 +436,7 @@ impl PartialEq for Seat {
             && self.max_tool_calls == other.max_tool_calls
             && self.wall_secs == other.wall_secs
             && self.compaction_threshold_tokens == other.compaction_threshold_tokens
+            && self.cache_retention == other.cache_retention
             && self.requests == other.requests
             && self.kernel == other.kernel
             && self.template == other.template
@@ -526,6 +532,7 @@ pub(crate) fn parse_agent(
             label,
             diagnostics,
         ),
+        cache_retention: parse_cache_retention(fields.get("cacheRetention"), label, diagnostics),
         template: text_field("template").filter(|name| !name.is_empty()),
         canary: text_field("canary").filter(|canary| !canary.is_empty()),
         mcp: parse_mcp(fields.get("mcp"), label, diagnostics),
@@ -568,6 +575,25 @@ fn parse_persona_mode(
         _ => {
             diagnostics.push(format!(
                 "{label}: personaMode must be append or replace, got {value}"
+            ));
+            None
+        }
+    }
+}
+
+/// `cacheRetention` is `short`, `long` or `none`. An absent key is `None`; any other value is a
+/// diagnostic and `None`, so the seat still loads and follows the setting and the model row.
+fn parse_cache_retention(
+    value: Option<&Value>,
+    label: &str,
+    diagnostics: &mut Vec<String>,
+) -> Option<CacheRetention> {
+    let value = value?;
+    match value.as_str().and_then(CacheRetention::from_name) {
+        Some(retention) => Some(retention),
+        None => {
+            diagnostics.push(format!(
+                "{label}: cacheRetention must be short, long or none, got {value}"
             ));
             None
         }

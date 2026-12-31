@@ -17,6 +17,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio_util::sync::CancellationToken;
 
+use crate::cache::CacheRetention;
 use crate::call;
 use crate::idle::bounded;
 use crate::provider::{BoxFuture, Endpoint, Provider};
@@ -82,6 +83,9 @@ struct Request<'a> {
 struct RequestOptions {
     json_object: bool,
     fast_mode: bool,
+    /// The cache lifetime the caller asks for. Unset leaves it to the key holder's settings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache_retention: Option<CacheRetention>,
 }
 
 /// One reply line: an event, the final done, or a refusal before any event.
@@ -172,6 +176,7 @@ impl Provider for RelayProvider {
                 options: RequestOptions {
                     json_object: options.json_object,
                     fast_mode: options.fast_mode,
+                    cache_retention: options.cache.retention,
                 },
                 // The lane that sends the call, or empty for a call no lane makes. The key holder files
                 // the call under it.

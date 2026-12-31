@@ -7,21 +7,12 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::Hasher;
 use std::io;
 
+pub use frank_types::CacheRetention;
 use frank_types::{Context, PrefixSlot};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 /// Anthropic accepts at most four `cache_control` blocks per request. A row's `maxCacheBreakpoints` replaces this.
 pub const DEFAULT_MAX_BREAKPOINTS: usize = 4;
-
-/// How long a cached prefix lives, from the `cacheRetention` setting or the row's `cacheRetention`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum CacheRetention {
-    #[default]
-    Short,
-    Long,
-    None,
-}
 
 /// The `cacheRetention` and `cacheMessageWindow` settings, read per request. A `None` retention is
 /// unset, so the row decides ([`retention`]).
@@ -32,8 +23,9 @@ pub struct CacheOptions {
     pub message_window: usize,
 }
 
-/// The retention one request uses: the `cacheRetention` setting when it is set, else the row's own
-/// `cacheRetention`, else the credential's default.
+/// The retention one request uses: the seat's `cacheRetention` or else the `cacheRetention` setting
+/// (the `setting` argument), when one is set, else the row's own `cacheRetention`, else the
+/// credential's default.
 ///
 /// A Claude subscription login keeps the one-hour window, because a subscription seat's own client
 /// does, so an idle gap costs the messages since the last turn instead of the whole

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use frank_ai::accounts::{Route, Spend};
-use frank_ai::cache::CacheOptions;
+use frank_ai::cache::{CacheOptions, CacheRetention};
 use frank_ai::catalog::{
     ModelRow, RELAY_ROWS_FILE, USER_MODELS_FILE, clamp_level, find_in_rows, load_merged,
     providers_with_env_credential, supported_levels,
@@ -203,6 +203,9 @@ struct Request {
 struct RequestOptions {
     json_object: bool,
     fast_mode: bool,
+    /// The cache lifetime the peer asks for; older peers send none.
+    #[serde(default)]
+    cache_retention: Option<CacheRetention>,
 }
 
 /// One reply line: an event, the final done, or a refusal before any event.
@@ -714,13 +717,14 @@ impl RelayServer {
 }
 
 /// The provider settings one relayed call streams with, read from the call's `settings`; mirrors
-/// `runtime::chat`'s `stream_options`, with the request's own `jsonObject` and `fastMode`.
+/// `runtime::chat`'s `stream_options`, with the request's own `jsonObject`, `fastMode` and, when it
+/// names one, `cacheRetention`.
 fn stream_options(settings: &Settings, request: &RequestOptions) -> StreamOptions {
     StreamOptions {
         json_object: request.json_object,
         fast_mode: request.fast_mode,
         cache: CacheOptions {
-            retention: settings.cache_retention,
+            retention: request.cache_retention.or(settings.cache_retention),
             message_window: settings.cache_message_window,
         },
         idle: settings.idle_timeout(),

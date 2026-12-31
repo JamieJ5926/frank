@@ -1286,6 +1286,7 @@ impl Chat {
             self.lane_id.clone(),
             self.step_models.clone(),
             self.lane.is_some(),
+            self.lane_cache_retention(),
         )?;
         // A kept prompt offers the tool list its stored base carries; a fresh build offers what it built.
         let offered = if fresh {
@@ -1532,7 +1533,7 @@ impl Chat {
         let runtime = self.next_turn.borrow().runtime;
         *self.next_turn.borrow_mut() = NextTurn {
             runtime,
-            ..NextTurn::from_settings(settings, self.fast.get())
+            ..NextTurn::from_settings(settings, self.fast.get(), self.lane_cache_retention())
         };
     }
 
@@ -7207,13 +7208,17 @@ fn rpc(code: i64, message: impl Into<String>) -> RpcError {
 }
 
 /// The provider settings one reply streams with, read from the settings a run loaded.
-pub(super) fn stream_options(settings: &frank_settings::Settings, fast_mode: bool) -> StreamOptions {
+pub(super) fn stream_options(
+    settings: &frank_settings::Settings,
+    fast_mode: bool,
+    seat_cache_retention: Option<frank_types::CacheRetention>,
+) -> StreamOptions {
     crate::relay::install_provider(settings);
     StreamOptions {
         json_object: false,
         fast_mode,
         cache: CacheOptions {
-            retention: settings.cache_retention,
+            retention: seat_cache_retention.or(settings.cache_retention),
             message_window: settings.cache_message_window,
         },
         idle: settings.idle_timeout(),
@@ -7265,6 +7270,7 @@ pub(super) fn agent_for(
     lane_id: Rc<RefCell<Option<Arc<str>>>>,
     step_models: Rc<RefCell<Option<(String, String)>>>,
     lane: bool,
+    seat_cache_retention: Option<frank_types::CacheRetention>,
 ) -> Result<Agent> {
     let settings = &setup.loaded.settings;
     let masking = crate::secrets::for_session(
@@ -7303,7 +7309,7 @@ pub(super) fn agent_for(
     let agent = Agent::new(
         Box::new(RouteStream {
             route: route.clone(),
-            options: stream_options(settings, fast_mode),
+            options: stream_options(settings, fast_mode, seat_cache_retention),
             chain: chain.clone(),
             warnings: notices.clone(),
             inflight,

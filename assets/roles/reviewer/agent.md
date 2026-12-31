@@ -19,6 +19,7 @@ spawns:
 model:
   - "@reviewer"
 thinkingLevel: high
+cacheRetention: short
 read-summarize: false
 output:
   properties:

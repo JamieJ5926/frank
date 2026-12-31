@@ -891,7 +891,7 @@ impl Setup {
             self.loaded.settings.clone(),
             self.global_only.settings.clone(),
             bash.clone(),
-            super::chat::stream_options(&self.loaded.settings, false), &self.cwd,
+            super::chat::stream_options(&self.loaded.settings, false, None), &self.cwd,
         )?;
         let scratch_dir = self.agent_dir.join("scratch");
         // Empty localDir is local/<root session id> under scratch. Children share the root id.

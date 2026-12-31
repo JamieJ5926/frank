@@ -21,6 +21,7 @@ spawns:
 model:
   - "@planner"
 thinkingLevel: xhigh
+cacheRetention: short
 maxToolCalls: 1000
 read-summarize: false
 autoloadSkills: []

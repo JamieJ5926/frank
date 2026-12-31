@@ -5,6 +5,7 @@ description: "Read-only research brief."
 model:
   - "@researcher"
 thinkingLevel: low
+cacheRetention: short
 tools:
   - read
   - grep

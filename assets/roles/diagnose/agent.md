@@ -20,6 +20,7 @@ spawns:
 model:
   - "@diagnose"
 thinkingLevel: max
+cacheRetention: short
 read-summarize: false
 autoloadSkills: []
 ---

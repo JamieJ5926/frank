@@ -7,6 +7,7 @@ mcpExclude: [grep]
 model:
   - "@explorer"
 thinkingLevel: low
+cacheRetention: short
 read-summarize: false
 ---
 

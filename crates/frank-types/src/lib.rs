@@ -569,6 +569,35 @@ impl ThinkingLevel {
     }
 }
 
+/// How long a cached prefix lives, from the `cacheRetention` setting, a model row's
+/// `cacheRetention` or a seat's `cacheRetention`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CacheRetention {
+    #[default]
+    Short,
+    Long,
+    None,
+}
+
+impl CacheRetention {
+    /// The wire name: the setting value and the `cacheRetention` a role file stores.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Short => "short",
+            Self::Long => "long",
+            Self::None => "none",
+        }
+    }
+
+    /// The lifetime a name stands for, or `None` for any other word.
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::Short, Self::Long, Self::None]
+            .into_iter()
+            .find(|retention| retention.name() == name)
+    }
+}
+
 /// A chat model: the fields a request and a cost calculation read. The upstream `Model`, cut to M1.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

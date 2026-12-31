@@ -5,6 +5,7 @@ description: "Bounded code writer."
 model:
   - "@implementer"
 thinkingLevel: low
+cacheRetention: short
 tools:
   - read
   - grep

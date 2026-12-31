@@ -263,6 +263,7 @@ pub(super) async fn launch(call: &Call<'_>, reuse: &Option<Reuse<'_>>) -> Result
         mcp: lane_seat.as_ref().and_then(|seat| seat.mcp.clone()),
         mcp_exclude: lane_seat.as_ref().map(|seat| seat.mcp_exclude.clone()).unwrap_or_default(),
         extension_tools: lane_seat.as_ref().map(|seat| seat.extension_tools.clone()),
+        cache_retention: lane_seat.as_ref().and_then(|seat| seat.cache_retention),
         depth: lane.depth,
         context: lane.context.map(str::to_owned),
         delegation_cap: lane.delegation,
@@ -1646,6 +1647,7 @@ pub(super) async fn assemble(wiring: Wiring, call: Call<'_>) -> Result<Chat> {
     let inflight = Rc::new(RefCell::new(None));
     let lane_id = Rc::new(RefCell::new(None));
     let step_models = Rc::new(RefCell::new(None));
+    let lane_cache_retention = lane_seat.as_ref().and_then(|seat| seat.cache_retention);
     let agent = agent_for(
         &setup,
         &route,
@@ -1684,6 +1686,7 @@ pub(super) async fn assemble(wiring: Wiring, call: Call<'_>) -> Result<Chat> {
         lane_id.clone(),
         step_models.clone(),
         lane.is_some(),
+        lane_cache_retention,
     )?;
     let stored = base.as_ref().map(stored_tools).transpose()?;
     let exclude = lane_seat
@@ -1755,7 +1758,7 @@ pub(super) async fn assemble(wiring: Wiring, call: Call<'_>) -> Result<Chat> {
             .settings
             .get::<frank_settings::todo::TodoSettings>()
             .reminders && todo_offered && !flags.overrides.print,
-        next_turn: RefCell::new(NextTurn::from_settings(&loaded.settings, false)),
+        next_turn: RefCell::new(NextTurn::from_settings(&loaded.settings, false, lane_cache_retention)),
         steer_caps: {
             let daemon = loaded.settings.get::<DaemonSettings>();
             SteerCaps {
