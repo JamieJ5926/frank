@@ -630,7 +630,7 @@ fn parse_rows(lines: &[&str], in_label: bool) -> Vec<Vec<Span>> {
             code = code && code_closes_later(&chars, i);
             // One `***` closes bold and italic together, which neither single search sees.
             let both = bold && italic == Some('*') && triple_closes_later(&chars, i, code);
-            bold = bold && (both || bold_closes_later(&chars, i, code));
+            bold = bold && (both || bold_closes_later(&chars, i, code, italic == Some('*')));
             italic = italic.filter(|&mark| both || closes_later(&chars, i, mark, 1, code));
             strike = strike && closes_later(&chars, i, '~', 2, code);
             continue;
@@ -726,7 +726,7 @@ fn parse_rows(lines: &[&str], in_label: bool) -> Vec<Vec<Span>> {
         if !code && c == '*' && chars.get(i + 1) == Some(&'*') {
             if bold && ends_word(&chars[i + 2..]) {
                 bold = false;
-            } else if !bold && opens_bold(&chars, i) {
+            } else if !bold && opens_bold(&chars, i, italic == Some('*')) {
                 bold = true;
             } else {
                 push(&mut spans, "**", style, None);
@@ -1040,20 +1040,50 @@ fn code_closes_later(chars: &[char], from: usize) -> bool {
 
 /// Whether bold open at the line break before `from` closes later in the paragraph: the next
 /// `**` outside code must follow text and end a word, or it opens a span of its own. A quoted
-/// `'**'` names the marker, so the search passes it.
-fn bold_closes_later(chars: &[char], from: usize, mut code: bool) -> bool {
+/// `'**'` names the marker, so the search passes it. The last two stars of a longer run close
+/// bold only when an italic is open to close the first star; otherwise the run is literal.
+fn bold_closes_later(chars: &[char], from: usize, mut code: bool, mut italic: bool) -> bool {
     for k in from..chars.len() {
         match chars[k] {
             '`' if code || !escaped(chars, k) => code = !code,
-            '\n' => code = code && code_closes_later(chars, k + 1),
+            '\n' => {
+                code = code && code_closes_later(chars, k + 1);
+                italic = italic
+                    && (triple_closes_later(chars, k + 1, code)
+                        || closes_later(chars, k + 1, '*', 1, code));
+            }
             '*' if !code
                 && !escaped(chars, k)
                 && chars.get(k + 1) == Some(&'*')
                 && chars.get(k + 2) != Some(&'*')
+                && (chars.get(k.wrapping_sub(1)) != Some(&'*') || italic)
                 && !(matches!(chars[k - 1], '"' | '\'')
                     && chars.get(k + 2) == Some(&chars[k - 1])) =>
             {
                 return follows_text(chars, k) && ends_word(&chars[k + 2..]);
+            }
+            '*' if !code
+                && !escaped(chars, k)
+                && chars.get(k + 1) != Some(&'*')
+                && (k == 0 || chars[k - 1] != '*') =>
+            {
+                if italic {
+                    if !chars[k - 1].is_whitespace() && ends_word(&chars[k + 1..]) {
+                        italic = false;
+                    }
+                } else if starts_word(chars, k)
+                    && chars.get(k + 1).is_some_and(|c| !c.is_whitespace())
+                    && (has_italic_closer(
+                        &chars[..chars[k..]
+                            .iter()
+                            .position(|&c| c == '\n')
+                            .map_or(chars.len(), |n| k + n)],
+                        k,
+                        '*',
+                    ) || closes_later(chars, k + 1, '*', 1, code))
+                {
+                    italic = true;
+                }
             }
             _ => {}
         }
@@ -1160,12 +1190,12 @@ fn dunder_end(chars: &[char], i: usize) -> Option<usize> {
 /// Whether the `**` at `i` opens bold: where a word starts, even with no closer yet, so a
 /// streamed reply is bold from the start. Before `/` or a space it is a glob or an operator
 /// unless the next `**` closes it.
-fn opens_bold(chars: &[char], i: usize) -> bool {
+fn opens_bold(chars: &[char], i: usize, italic: bool) -> bool {
     if !starts_word(chars, i) {
         return false;
     }
     let quoted = i > 0 && matches!(chars[i - 1], '"' | '\'' | '\u{201c}' | '\u{2018}');
-    if quoted && !bold_closes_later(chars, i + 2, false) {
+    if quoted && !bold_closes_later(chars, i + 2, false, italic) {
         return false;
     }
     let glob = match chars.get(i + 2) {
