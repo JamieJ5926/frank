@@ -7,6 +7,9 @@ const DAY_MS: i64 = 86_400_000;
 /// Tool rows selected at a time; the ones to delete go in one transaction.
 const BATCH_ROWS: i64 = 2000;
 
+/// The prune rule's version: 1 skipped every NULL-tool row; 2 prunes it like a named row.
+const PRUNE_RULE_VERSION: i64 = 2;
+
 /// The cutoff of the retention window the last pass stored, or 0 when none ran or retention is off. A `tool`
 /// row older than it is not written again, so a later read of its transcript cannot bring back a row pruned
 /// from outside the window.
@@ -92,6 +95,24 @@ pub(super) fn prune(conn: &Connection, retention_days: u64, cutoff: i64) -> anyh
          ON CONFLICT(id) DO UPDATE SET cutoff_ms = excluded.cutoff_ms",
         params![cutoff],
     )?;
+    // The mark is where the walk starts. A stored mark from an older rule may sit past rows that rule skipped
+    // (NULL tool), so the first pass under a newer rule walks from the start once.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS tool_prune_rule (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL)",
+        [],
+    )?;
+    let stored_rule: i64 = conn
+        .query_row("SELECT version FROM tool_prune_rule WHERE id = 1", [], |row| row.get(0))
+        .optional()?
+        .unwrap_or(0);
+    if stored_rule < PRUNE_RULE_VERSION {
+        conn.execute("DELETE FROM tool_prune_mark", [])?;
+        conn.execute(
+            "INSERT INTO tool_prune_rule (id, version) VALUES (1, ?1) \
+             ON CONFLICT(id) DO UPDATE SET version = excluded.version",
+            params![PRUNE_RULE_VERSION],
+        )?;
+    }
     let mark = conn
         .query_row("SELECT cutoff_ms FROM tool_prune_mark WHERE id = 1", [], |row| row.get(0))
         .optional()?
@@ -103,7 +124,7 @@ pub(super) fn prune(conn: &Connection, retention_days: u64, cutoff: i64) -> anyh
             let mut statement = conn.prepare(
                 "SELECT timestamp_ms, id, session_file FROM session_messages \
                  WHERE role = 'tool' AND timestamp_ms < ?1 AND (timestamp_ms, id) > (?2, ?3) \
-                 AND tool NOT IN ('edit', 'write', 'ast_rewrite') \
+                 AND (tool IS NULL OR tool NOT IN ('edit', 'write', 'ast_rewrite')) \
                  ORDER BY timestamp_ms, id LIMIT ?4",
             )?;
             let found = statement.query_map(params![cutoff, after.0, after.1, BATCH_ROWS], |row| {
