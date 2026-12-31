@@ -244,15 +244,33 @@ impl Descriptors {
         }
     }
 
-    /// The saved descriptor of session `id`, or `None` when none is on disk.
+    /// The saved descriptor of session `id`, or `None` when none is on disk or the file is empty or not JSON.
+    /// An empty or non-JSON file is logged once and read as absent, so the reopen builds from the transcript with
+    /// default choices. A JSON file of another schema version is refused and left untouched.
     pub fn load(&self, id: &str) -> io::Result<Option<Descriptor>> {
         flush_descriptor_writer();
-        let bytes = match std::fs::read(self.path(id)?) {
+        let path = self.path(id)?;
+        let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
-        serde_json::from_slice(&bytes).map(Some).map_err(io::Error::other)
+        if bytes.iter().all(u8::is_ascii_whitespace) {
+            eprintln!("frank-daemon: descriptor {path:?} is empty; reopening {id} from its transcript with default choices");
+            return Ok(None);
+        }
+        if let Err(error) = serde_json::from_slice::<serde::de::IgnoredAny>(&bytes) {
+            eprintln!("frank-daemon: descriptor {path:?} is not JSON ({error}); reopening {id} from its transcript with default choices");
+            return Ok(None);
+        }
+        let descriptor: Descriptor = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+        if descriptor.version != VERSION {
+            return Err(io::Error::other(format!(
+                "descriptor {path:?} has schema version {}; this build reads version {VERSION}",
+                descriptor.version
+            )));
+        }
+        Ok(Some(descriptor))
     }
 
     /// Every descriptor this build can read, oldest use first. A file this build cannot read or
