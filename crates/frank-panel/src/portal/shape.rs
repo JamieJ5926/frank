@@ -197,6 +197,9 @@ pub struct Post {
     /// When the answer to a question reached its chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent_at: Option<u64>,
+    /// Why a recorded answer could not be delivered to the chat that asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
     /// The chat the answer went to: a project's name, or `main`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,

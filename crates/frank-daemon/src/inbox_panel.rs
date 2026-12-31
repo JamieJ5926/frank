@@ -122,6 +122,8 @@ pub(super) fn panel_line(item: &InboxItem, lanes: &[LaneInfo], excerpt_chars: us
         state,
         answer,
         answered_at_ms,
+        closed_by: item.closed_by.clone(),
+        undelivered: item.undelivered.clone(),
         read: None,
         unit: stop.map(|(_, landing)| Box::new(cut(stop_report(landing), excerpt_chars))),
         person,

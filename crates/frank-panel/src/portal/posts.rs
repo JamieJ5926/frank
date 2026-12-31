@@ -84,6 +84,8 @@ struct Kept {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sent_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    problem: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     to: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reply: Option<String>,
@@ -145,6 +147,7 @@ impl Kept {
             also: Vec::new(),
             answer: None,
             sent_at: None,
+            problem: None,
             to: None,
             reply: None,
             chat: None,
@@ -588,6 +591,7 @@ impl Book {
             times: u64::from(kept.times.max(1)),
             taken_up: kept.kind == PostKind::Problem && carried_on,
             sent_at: kept.sent_at,
+            problem: kept.problem.clone(),
             to: kept.to.clone(),
             reply: kept.reply.clone(),
             answering,
@@ -957,6 +961,7 @@ fn chose(call: Call) -> Post {
         times: 1,
         taken_up: false,
         sent_at: call.sent_at,
+        problem: call.problem,
         to: call.to,
         reply: call.reply,
         answering: call.answering,
@@ -1363,6 +1368,7 @@ fn batch_post(project: &str, batch: &today::Batch) -> Post {
         times: 1,
         taken_up: false,
         sent_at: None,
+        problem: None,
         to: None,
         reply: None,
         answering: false,
@@ -1518,6 +1524,7 @@ fn act_post(portal: &Portal, say: &Say) -> Result<Value, Refusal> {
             also: Vec::new(),
             answer: None,
             sent_at: None,
+            problem: None,
             to: None,
             reply: None,
             chat: None,
@@ -1642,7 +1649,12 @@ fn sync_answered(portal: &Portal) {
             let answer = call.answer.clone();
             if let Some(old) = book.posts.get(&call.id) {
                 let answer = call.answer.clone().or_else(|| old.answer.clone());
-                let sent_at = call.sent_at.or(old.sent_at);
+                let problem = call.problem.clone();
+                let sent_at = if problem.is_some() {
+                    None
+                } else {
+                    call.sent_at.or(old.sent_at)
+                };
                 // `call.sent_at` is the settled line's `answered_at_ms`: the post moves to it, and never backwards.
                 let at = call.sent_at.map_or(old.at, |sent| sent.max(old.at));
                 let to = call.to.clone().or_else(|| old.to.clone());
@@ -1652,6 +1664,7 @@ fn sync_answered(portal: &Portal) {
                     || old.at != at
                     || old.answer != answer
                     || old.sent_at != sent_at
+                    || old.problem != problem
                     || old.to != to
                     || old.reply != reply
                     || old.chat != chat
@@ -1665,6 +1678,7 @@ fn sync_answered(portal: &Portal) {
                     next.at = at;
                     next.answer = answer;
                     next.sent_at = sent_at;
+                    next.problem = problem;
                     next.to = to;
                     next.reply = reply;
                     next.chat = chat;
@@ -1686,6 +1700,7 @@ fn sync_answered(portal: &Portal) {
                 );
                 kept.answer = answer;
                 kept.sent_at = call.sent_at;
+                kept.problem = call.problem.clone();
                 kept.to = call.to.clone();
                 kept.reply = call.reply.clone();
                 kept.chat = call.chat.clone();
@@ -2220,6 +2235,7 @@ fn posts_of(portal: &Portal, project: &str, run: &Run) -> Vec<Line> {
                 also: Vec::new(),
                 answer: None,
                 sent_at: None,
+                problem: None,
                 to: None,
                 reply: None,
                 chat: None,

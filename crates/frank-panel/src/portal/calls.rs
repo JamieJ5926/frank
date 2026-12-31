@@ -62,6 +62,8 @@ enum Stage {
     Sending,
     /// The chat has it. Kept to say who answered.
     Sent,
+    /// The inbox recorded it and closed the question, but the chat could not take it.
+    Saved { why: String },
     /// It did not get there; the question is open again with this reason.
     Failed { why: String },
 }
@@ -162,7 +164,12 @@ fn answered_with(portal: &Portal, since: Option<u64>) -> Vec<Call> {
     let answered = |line: &InboxLine| {
         let short = call(portal, &state, &projects, line);
         let session = chat_session(&state, &projects, &main, line);
-        let sent_at = line.answered_at_ms;
+        let undelivered = line.undelivered.clone();
+        let sent_at = if undelivered.is_some() {
+            None
+        } else {
+            line.answered_at_ms
+        };
         let reply = sent_at
             .zip(session.as_deref())
             .and_then(|(at, session)| chat::said_after(session, at));
@@ -182,7 +189,11 @@ fn answered_with(portal: &Portal, since: Option<u64>) -> Vec<Call> {
                 None => line.answer.clone(),
             },
             at: line.answered_at_ms.unwrap_or(line.created_ms),
-            by: given.get(&line.id).map(|answer| answer.by.clone()),
+            by: given
+                .get(&line.id)
+                .map(|answer| answer.by.clone())
+                .or_else(|| line.closed_by.clone()),
+            problem: undelivered,
             sent_at,
             to: Some(to),
             reply,
@@ -204,7 +215,7 @@ fn answered_with(portal: &Portal, since: Option<u64>) -> Vec<Call> {
         for line in inbox.items.iter().filter(|line| line.person) {
             let on_its_way = match given.get(&line.id).map(|answer| &answer.stage) {
                 Some(Stage::Held { .. } | Stage::Sending) => true,
-                Some(Stage::Sent) => !is_open(portal, &line.id),
+                Some(Stage::Sent | Stage::Saved { .. }) => !is_open(portal, &line.id),
                 _ => false,
             };
             if on_its_way {
@@ -297,6 +308,17 @@ fn open_in(portal: &Portal, state: &PanelState) -> Vec<Call> {
                     call.problem = Some(why.clone());
                     call.answer = Some(answer.text.clone());
                     call.by = Some(answer.by.clone());
+                    return Some(call);
+                }
+                // Reopened before the deadline: the live inbox is open again, so show its controls.
+                Stage::Saved { .. } if is_open(portal, &line.id) => return Some(call),
+                // Recorded and closed, but the chat could not take it: never shown as sent.
+                Stage::Saved { why } => {
+                    call.state = CallState::Answered;
+                    call.answer = Some(shown(answer));
+                    call.by = Some(answer.by.clone());
+                    call.problem = Some(why.clone());
+                    call.sent_at = None;
                     return Some(call);
                 }
                 // The document is older than the answer, or somebody opened the question again.
@@ -739,7 +761,10 @@ fn act_answer(portal: &Portal, say: &Say) -> Result<Value, Refusal> {
             Some(answer) if matches!(answer.stage, Stage::Held { .. } | Stage::Sending) => {
                 return Err(already(answer));
             }
-            Some(answer) if !item.is_open() && answer.stage == Stage::Sent => {
+            Some(answer)
+                if !item.is_open()
+                    && matches!(answer.stage, Stage::Sent | Stage::Saved { .. }) =>
+            {
                 return Err(already(answer));
             }
             _ if !item.is_open() => {
@@ -897,6 +922,7 @@ fn deliver(portal: &Portal, id: &str, answer: &Answer) -> Option<Stage> {
             item: id.to_owned(),
             answer: text.to_owned(),
             selected: answer.selected.clone(),
+            by: Some(answer.by.clone()),
         },
     );
     let refusal = match sent {
@@ -907,8 +933,20 @@ fn deliver(portal: &Portal, id: &str, answer: &Answer) -> Option<Stage> {
         && let Some(item) = items.first()
         && !item.is_open()
     {
-        let mine = json!(item).get("answer").and_then(Value::as_str) == Some(text);
-        return mine.then_some(Stage::Sent);
+        let value = json!(item);
+        let answerer = value.get("closedBy").and_then(Value::as_str);
+        let mine = value.get("answer").and_then(Value::as_str) == Some(text)
+            && answerer.is_none_or(|who| who == answer.by);
+        if mine {
+            return Some(match value.get("undelivered").and_then(Value::as_str) {
+                Some(why) => Stage::Saved {
+                    why: why.to_owned(),
+                },
+                None => Stage::Sent,
+            });
+        }
+        // Another answer already settled the question: drop this losing draft.
+        return None;
     }
     let why = match refusal {
         Refusal::Down(why) => why,

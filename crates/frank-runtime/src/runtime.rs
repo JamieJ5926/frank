@@ -599,6 +599,10 @@ pub struct Chat {
     /// The settings notices queued for the next turn, as `Message::Custom`. `push_settings_notice` appends
     /// them; the next `send` or `send_messages` puts them ahead of its messages and clears the queue.
     settings_notices: RefCell<Vec<Message>>,
+    /// Hidden model notes queued for the next typed message sent into a running turn
+    /// (a steer or a follow-up). `steer_images` and `follow_up_images` take them ahead of the
+    /// user's message so a busy root chat reads open questions too.
+    typed_notes: RefCell<Vec<Message>>,
     /// Set when a model switch or fast-mode change during a reply left the agent's tools, prompt or
     /// stream for the next idle moment; `settle` installs them at the turn's start and end.
     rebuild_pending: Cell<bool>,

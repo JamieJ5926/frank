@@ -14,12 +14,15 @@ pub enum InboxCall {
     Remind { secs: u64, text: String },
     /// Answers an open item. `answer` is the single option label or free text; `selected` names the ticked
     /// option labels of a multi-select question. An old client's call decodes with `selected` empty.
+    /// `by` names who closed it, such as a chat session or the portal device; an old client sends none.
     Answer {
         item: String,
         #[serde(default)]
         answer: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         selected: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
     },
     /// Reopens an answered item: it is open again, its answer dropped. Answered with the item.
     Reopen { item: String },

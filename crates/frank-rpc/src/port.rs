@@ -364,6 +364,10 @@ pub trait RpcChat {
     fn steer_images(&self, text: &str, images: Vec<ImageContent>, force: bool, id: Option<&str>) -> Result<String>;
     /// Queues `text` as a follow-up and returns the new id it is queued under.
     fn follow_up_images(&self, text: &str, images: Vec<ImageContent>) -> Result<String>;
+    /// Queues a hidden model note ahead of the next typed steer or follow-up.
+    fn queue_typed_note(&self, _note: String) {}
+    /// Drops hidden notes queued for a typed message that was refused.
+    fn clear_typed_notes(&self) {}
     /// Drops the queued messages the ids name and returns the ids it dropped, steering then follow-up.
     fn clear_queued_ids(&self, steering: &[String], follow_up: &[String]) -> (Vec<String>, Vec<String>);
     fn send_images_from(

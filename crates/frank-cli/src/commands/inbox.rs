@@ -33,7 +33,9 @@ pub(crate) async fn run(args: &InboxArgs, trust_override: Option<bool>) -> ExitC
         }
         InboxCmd::List { all, json } => inbox_cmd::list(trust_override, *all, *json).await,
         InboxCmd::Show { id, json } => inbox_cmd::show(trust_override, id, *json).await,
-        InboxCmd::Answer { id, text } => inbox_cmd::answer(trust_override, id, text).await,
+        InboxCmd::Answer { id, text, by } => {
+            inbox_cmd::answer(trust_override, id, text, by.as_deref()).await
+        }
         InboxCmd::Reopen { id } => inbox_cmd::reopen(trust_override, id).await,
         InboxCmd::Defer { id, duration } => inbox_cmd::defer(trust_override, id, *duration).await,
         InboxCmd::Dismiss { id } => inbox_cmd::dismiss(trust_override, id).await,

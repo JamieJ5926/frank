@@ -291,7 +291,40 @@ impl InboxService {
 
     /// Records the user's answer to the item the claim holds.
     pub fn answer(&self, claim: &Claim<'_>, text: &str, now: u64) -> Result<InboxItem, String> {
-        self.update(claim.id(), |item| item.answer(text, now))
+        self.answer_with(claim, text, None, None, now)
+    }
+
+    /// Records the user's answer to the item the claim holds, with who closed it and why a
+    /// recorded answer could not be delivered to its chat.
+    pub fn answer_with(
+        &self,
+        claim: &Claim<'_>,
+        text: &str,
+        by: Option<&str>,
+        undelivered: Option<&str>,
+        now: u64,
+    ) -> Result<InboxItem, String> {
+        self.update(claim.id(), |item| item.answer_as(text, by, undelivered, now))
+    }
+
+    /// Marks the already answered item `id` as not delivered to its chat, for example the earlier
+    /// answers of a multi-question call whose delivery failed when its last answer settled.
+    pub fn mark_undelivered(&self, id: &str, why: &str) -> Result<InboxItem, String> {
+        self.update_unclaimed(id, |item| {
+            if item.is_open() {
+                return Err("the item is not answered".to_owned());
+            }
+            item.undelivered = Some(why.to_owned());
+            Ok(())
+        })
+    }
+
+    /// Clears an earlier undelivered marker from an answered item once its call is delivered.
+    pub fn clear_undelivered(&self, id: &str) -> Result<InboxItem, String> {
+        self.update_unclaimed(id, |item| {
+            item.undelivered = None;
+            Ok(())
+        })
     }
 
     /// Reopens the answered item `id`, the undo of [`InboxService::answer`]. The effects the answer had

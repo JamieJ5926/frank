@@ -647,7 +647,7 @@ pub async fn settle_ask(session: &str, call_id: &str, answers: &[Answer], now: u
                 .unwrap_or_default();
             if let Err(error) = service
                 .claim(&item.id)
-                .and_then(|claim| service.answer(&claim, &text, now))
+                .and_then(|claim| service.answer_with(&claim, &text, Some("user"), None, now))
             {
                 failed.push(format!("{}: {error}", item.id));
             }
@@ -848,7 +848,12 @@ pub async fn apply(daemon: &Daemon, call: InboxCall) -> Result<Vec<InboxItem>, S
                 Err(error) => Err(format!("inbox task did not finish: {error}")),
             }
         }
-        InboxCall::Answer { item, answer, selected } => answer_item(daemon, &item, &answer, &selected, now)
+        InboxCall::Answer {
+            item,
+            answer,
+            selected,
+            by,
+        } => answer_item(daemon, &item, &answer, &selected, by.as_deref(), now)
             .await
             .map(|item| vec![item]),
         InboxCall::Reopen { item } => {
@@ -1038,6 +1043,7 @@ async fn answer_item(
     id: &str,
     text: &str,
     selected: &[String],
+    by: Option<&str>,
     now: u64,
 ) -> Result<InboxItem, String> {
     let service = shared();
@@ -1098,13 +1104,28 @@ async fn answer_item(
     }
     // A loaded chat takes its answer before the item settles, as its waiting ask needs. A chat that is not
     // loaded cannot take it: the answer is still recorded, below, so the question leaves NEEDS YOU.
-    let mut undelivered = None;
+    // A session whose project folder is gone after a restart cannot be adopted either; it takes the
+    // same recorded-not-delivered path.
+    let mut undelivered: Option<(String, Option<String>)> = None;
+    let delivery_call = delivery
+        .as_ref()
+        .map(|(session, call, _, _)| (session.clone(), call.clone()));
     if let Some((session, call, questions, answers)) = delivery {
         match daemon.registry().session(&session) {
             Some(entry) => {
-                deliver_ask_answer(daemon.registry(), &entry, &call, &questions, answers).await?;
+                let loaded = entry.loaded();
+                if let Err(why) = deliver_ask_answer(daemon.registry(), &entry, &call, &questions, answers).await {
+                    if !loaded
+                        && !entry.loaded()
+                        && (why.contains("cwd does not exist") || why.contains("cwd is not a directory"))
+                    {
+                        undelivered = Some((session, Some(why)));
+                    } else {
+                        return Err(why);
+                    }
+                }
             }
-            None => undelivered = Some(session),
+            None => undelivered = Some((session, None)),
         }
     }
     // A lane's answer is sent before the item settles. For its BLOCKED stop report, a lane that
@@ -1150,8 +1171,19 @@ async fn answer_item(
         write_setting(&glue()?.global_file, &item, text)?;
     }
     let owned_text = stored;
+    let closed_by = by.unwrap_or("user").to_owned();
+    let undelivered_note = undelivered.as_ref().map(|(session, why)| {
+        why.clone()
+            .unwrap_or_else(|| format!("session {session} is not loaded"))
+    });
     let answered = match tokio::task::spawn_blocking(move || {
-        let answered = service.answer(&claim, &owned_text, now);
+        let answered = service.answer_with(
+            &claim,
+            &owned_text,
+            Some(&closed_by),
+            undelivered_note.as_deref(),
+            now,
+        );
         (claim, answered)
     })
     .await
@@ -1162,8 +1194,38 @@ async fn answer_item(
         }
         Err(error) => return Err(format!("inbox task did not finish: {error}")),
     };
-    if let Some(session) = undelivered {
-        return Err(format!("session {session} is not loaded: the answer is recorded, not delivered"));
+    if let Some((session, why)) = undelivered {
+        let reason = why
+            .clone()
+            .unwrap_or_else(|| format!("session {session} is not loaded"));
+        if let Some((call_session, call_id)) = &delivery_call {
+            for sibling in call_items(call_session, call_id) {
+                if sibling.id != item.id && matches!(sibling.state, InboxState::Answered { .. }) {
+                    if let Err(error) = service.mark_undelivered(&sibling.id, &reason) {
+                        eprintln!(
+                            "frank-daemon: inbox: sibling {} of call {call_id} not marked undelivered: {error}",
+                            sibling.id
+                        );
+                    }
+                }
+            }
+        }
+        return Err(match why {
+            Some(why) => format!("session {session} is not loaded: the answer is recorded, not delivered ({why})"),
+            None => format!("session {session} is not loaded: the answer is recorded, not delivered"),
+        });
+    }
+    if let Some((call_session, call_id)) = delivery_call {
+        for sibling in call_items(&call_session, &call_id) {
+            if sibling.id != item.id && sibling.undelivered.is_some() {
+                if let Err(error) = service.clear_undelivered(&sibling.id) {
+                    eprintln!(
+                        "frank-daemon: inbox: sibling {} of call {call_id} not marked delivered: {error}",
+                        sibling.id
+                    );
+                }
+            }
+        }
     }
     if item.kind != InboxKind::Question && !matches!(item.from, Source::Lane(_)) {
         notify_poster(daemon.registry(), &answered).await;
@@ -1186,6 +1248,63 @@ fn write_setting(global_file: &Path, item: &InboxItem, text: &str) -> Result<(),
 fn answer_notice(id: &str, answer: &str) -> String {
     format!("Answer to your inbox item {id}: {answer}")
 }
+
+/// Whether `text` is a daemon-generated notice rather than the operator's own words, so a root
+/// chat's open-question note does not attach to it.
+pub(crate) fn daemon_notice(text: &str) -> bool {
+    text.starts_with("Answer to your inbox item ")
+        || text.starts_with("Inbox item ")
+        || text.starts_with("Answer to question ")
+        || text.starts_with("<system-notice>")
+}
+
+/// The open questions a typed message of `entry` is read against, one hidden line for the model:
+/// each id and title, `this chat` for its own, `another chat` for one of the same project, or
+/// `an ended chat` when its session is no longer loaded. Questions of other projects are left
+/// out. Empty when no question is open. The model closes one with the existing
+/// `frank inbox answer` command and the user's exact words; the daemon never edits his message.
+pub(crate) fn open_questions_note(registry: &Registry, entry: &SessionEntry) -> Option<String> {
+    let session = entry.id();
+    let cwd = entry.descriptor().cwd.clone();
+    let open: Vec<String> = shared().read_all(|items| {
+        items
+            .filter(|item| item.is_open() && item.kind == InboxKind::Question)
+            .filter_map(|item| {
+                let Source::Session(owner) = &item.from else {
+                    return None;
+                };
+                let whose = if owner == session {
+                    "this chat"
+                } else {
+                    // A question whose owning session is unknown cannot be placed in this
+                    // project, so it is left out rather than offered to every chat.
+                    let owner_entry = registry.session(owner)?;
+                    if owner_entry.descriptor().cwd != cwd {
+                        return None;
+                    }
+                    if owner_entry.loaded() {
+                        "another chat"
+                    } else {
+                        "an ended chat"
+                    }
+                };
+                let title: String = item.title.chars().take(80).collect();
+                Some(format!("{} \"{title}\" ({whose})", item.id))
+            })
+            .take(MAX_NOTED_QUESTIONS)
+            .collect()
+    });
+    if open.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "[Open questions waiting for the user: {}. If his message above answers one of them, close it with bash: `frank inbox answer <id> --by \"chat {session}\" \"<his words, copied exactly>\"`. If he says a question no longer matters, close it the same way with his words. A question back to you, or a message on another topic, closes nothing. Never close a question he did not answer.]",
+        open.join("; ")
+    ))
+}
+
+/// The most open questions one typed message is shown.
+const MAX_NOTED_QUESTIONS: usize = 8;
 
 /// Tells the poster of an item that settled with an answer, or that passed its decision time with
 /// none. Best effort: a failed send is logged and not retried. A root poster is told nothing.

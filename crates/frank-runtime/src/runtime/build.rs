@@ -1799,6 +1799,7 @@ pub(super) async fn assemble(wiring: Wiring, call: Call<'_>) -> Result<Chat> {
             notices
         },
         settings_notices: RefCell::new(Vec::new()),
+        typed_notes: RefCell::new(Vec::new()),
         memory_passes: memory::MemoryPasses::default(),
         ask_labels: Default::default(),
         rewords: Default::default(),

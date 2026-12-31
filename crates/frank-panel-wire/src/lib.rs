@@ -1858,6 +1858,12 @@ pub struct InboxLine {
     /// When the item was answered, unix milliseconds; absent until answered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answered_at_ms: Option<u64>,
+    /// Who closed the item with its answer, such as a chat session or the portal device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_by: Option<String>,
+    /// Why an answer was recorded but could not be delivered to the chat that asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undelivered: Option<String>,
     /// Whether the chat has shown the item to the user; only the chat sets it, so absent in the daemon document.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read: Option<bool>,

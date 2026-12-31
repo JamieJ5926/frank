@@ -70,6 +70,8 @@ export const afterAnswer = (ctx, entry) => {
     html = step('ok', '✓', `Sent to ${esc(chatName(entry.to))}, ${time(entry.sentAt)}`);
     if (entry.reply) html += `<blockquote class="said"><p class="msg-h"><b>${esc(chatName(entry.to).replace(/^the /, ''))}</b></p><p>${withCode(entry.reply)}</p></blockquote>`;
     else if (entry.answering) html += step('now', '…', 'It’s answering');
+  } else if (entry.problem) {
+    html = step('now', '!', `Saved to the inbox, not delivered to ${esc(chatName(entry.to))}: ${esc(entry.problem)}`);
   }
   return html ? `<div class="track" role="status">${html}</div>` : '';
 };
@@ -223,7 +225,7 @@ const refreshReading = async (ctx, id, tries = 0) => {
       return;
     }
     const { post } = await ctx.get('posts', { id }).catch(() => ({}));
-    if (post?.kind === 'chose' && post.answer && post.sentAt) {
+    if (post?.kind === 'chose' && post.answer && (post.sentAt || post.problem)) {
       showAsk(ctx, { ...(reading?.id === id ? reading : {}), ...post, state: 'answered' });
       if (post.answering) again();
       return;

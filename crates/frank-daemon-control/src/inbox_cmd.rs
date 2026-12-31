@@ -103,13 +103,19 @@ pub async fn show(trust_override: Option<bool>, id: &str, json: bool) -> Result<
 }
 
 /// `frank inbox answer`: answers an open item with `text`.
-pub async fn answer(trust_override: Option<bool>, id: &str, text: &str) -> Result<()> {
+pub async fn answer(
+    trust_override: Option<bool>,
+    id: &str,
+    text: &str,
+    by: Option<&str>,
+) -> Result<()> {
     call(
         trust_override,
         InboxCall::Answer {
             item: id.to_owned(),
             answer: text.to_owned(),
             selected: Vec::new(),
+            by: by.map(str::to_owned),
         },
     )
     .await?;

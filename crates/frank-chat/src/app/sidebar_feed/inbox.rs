@@ -33,7 +33,15 @@ const FINDING_HEAD_CHARS: usize = 32;
 /// all send here. Says whether the daemon accepted the answer: a refused one leaves the item open.
 pub(crate) async fn answer(socket: PathBuf, item: String, text: String, selected: Vec<String>) -> bool {
     let accepted = match UnixClient::connect(&socket).await {
-        Ok(mut client) => client.inbox(InboxCall::Answer { item, answer: text, selected }).await.is_ok(),
+        Ok(mut client) => client
+            .inbox(InboxCall::Answer {
+                item,
+                answer: text,
+                selected,
+                by: Some("chat".to_owned()),
+            })
+            .await
+            .is_ok(),
         Err(_) => false,
     };
     if !accepted {

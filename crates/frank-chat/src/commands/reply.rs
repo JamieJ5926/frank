@@ -66,6 +66,7 @@ async fn answer_item(ui: &mut Ui<'_>, id: &str, answer: &str) -> Option<bool> {
                     item: id.to_owned(),
                     answer: answer.to_owned(),
                     selected: Vec::new(),
+                    by: Some("chat".to_owned()),
                 })
                 .await?,
         )

@@ -82,10 +82,23 @@ pub fn steer(
     if let Some(line) = chat.unknown_command(text) {
         anyhow::bail!("{line}");
     }
+    // A typed message to a registered root chat carries the open questions of its project as a
+    // hidden note ahead of it. A daemon notice carries none.
+    if !crate::inbox::daemon_notice(text)
+        && registry.is_registered_root(&entry)
+        && let Some(note) = crate::inbox::open_questions_note(registry, &entry)
+    {
+        chat.queue_typed_note(note);
+    }
     // The chat takes the text first: its refusal (SteerRefused) is the client's error, and only an
     // accepted steer records its client id.
-    let queued = chat.steer_images(text, Vec::new(), force)
-        .map_err(|refused| anyhow::anyhow!(refused))?;
+    let queued = match chat.steer_images(text, Vec::new(), force) {
+        Ok(queued) => queued,
+        Err(refused) => {
+            chat.clear_typed_notes();
+            return Err(anyhow::anyhow!(refused));
+        }
+    };
     record_answer_ask(registry, &entry, text, false);
     entry.queue_steer(client_id, text, chat.queued_steer_count());
     entry.announce_queue(None);

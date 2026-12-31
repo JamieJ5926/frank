@@ -441,6 +441,33 @@ impl Registry {
             started = true;
             entry.broadcast(ServerMsg::TurnStarted);
         }
+        // A root chat's typed message is read against the open questions of its project: the model
+        // gets one hidden line naming them and closes the one the user answered with his own words.
+        // A daemon answer notice (an interactive prompt with no client id) carries no note.
+        let operator_typed = match &input {
+            Input::Prompt {
+                text,
+                source: frank_types::hook::PromptSource::Interactive,
+                print: false,
+                ..
+            } => !crate::inbox::daemon_notice(text),
+            Input::Queued(messages) => {
+                !messages
+                    .iter()
+                    .any(|m| matches!(m, Message::Custom(note) if note.custom_type == "inbox"))
+                    && chat
+                        .queued_message_texts(messages)
+                        .iter()
+                        .any(|text| !crate::inbox::daemon_notice(text))
+            }
+            _ => false,
+        };
+        if operator_typed
+            && self.is_registered_root(&entry)
+            && let Some(note) = crate::inbox::open_questions_note(self, &entry)
+        {
+            chat.push_model_note(note);
+        }
         let run = Box::pin(forward_asks(&entry, async {
             // The turn's first user message is the prompt's own; a later one is a steer the turn
             // drained, matched against the steers clients queued with an id.

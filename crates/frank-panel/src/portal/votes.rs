@@ -165,6 +165,7 @@ fn find(portal: &Portal, id: &str) -> Result<Post, Refusal> {
             times: 1,
             taken_up: false,
             sent_at: call.sent_at,
+            problem: call.problem,
             to: call.to,
             reply: call.reply,
             answering: call.answering,

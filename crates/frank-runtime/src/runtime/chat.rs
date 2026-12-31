@@ -2143,6 +2143,42 @@ impl Chat {
         }
     }
 
+    /// The hidden model-only message for `note`.
+    fn model_note_message(note: String) -> Message {
+        Message::Custom(CustomMessage {
+            custom_type: "inbox".into(),
+            content: UserMessageContent::Text(note),
+            display: false,
+            details: Some(json!({"origin": "frank-harness", "customType": "inbox"})),
+            timestamp: now_ms(),
+        })
+    }
+
+    /// Queues a note for the chat's model alone: it reaches the model once with the next typed
+    /// turn and is not drawn in the chat or stored in the user's message.
+    pub fn push_model_note(&self, note: String) {
+        self.settings_notices
+            .borrow_mut()
+            .push(Self::model_note_message(note));
+    }
+
+    /// Queues a hidden model note ahead of the next typed message sent into a running turn (a
+    /// steer or a follow-up).
+    pub fn queue_typed_note(&self, note: String) {
+        self.typed_notes
+            .borrow_mut()
+            .push(Self::model_note_message(note));
+    }
+
+    /// Drops hidden notes queued for a typed message that was refused.
+    pub fn clear_typed_notes(&self) {
+        self.typed_notes.borrow_mut().clear();
+    }
+
+    pub(super) fn take_typed_notes(&self) -> Vec<Message> {
+        std::mem::take(&mut *self.typed_notes.borrow_mut())
+    }
+
     /// Takes the settings notices queued for the next turn, leaving the queue empty.
     fn take_settings_notices(&self) -> Vec<Message> {
         std::mem::take(&mut *self.settings_notices.borrow_mut())

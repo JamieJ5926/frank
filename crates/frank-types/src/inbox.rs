@@ -122,6 +122,14 @@ pub struct InboxItem {
     pub created: u64,
     pub replies: Vec<Reply>,
     pub mirrors: Vec<Mirror>,
+    /// Who closed the item with its answer: the chat session, the portal device or the user.
+    /// Absent on items closed before this was recorded, or closed by an expiry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_by: Option<String>,
+    /// Why an answer was recorded but not delivered to the chat that asked. Absent when it was
+    /// delivered or the item was not answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undelivered: Option<String>,
 }
 
 /// What a poster sends. `key` names the item for dedupe; `decide_by_secs` is how long the user has.
@@ -207,6 +215,8 @@ impl InboxItem {
             created: now,
             replies: Vec::new(),
             mirrors: Vec::new(),
+            closed_by: None,
+            undelivered: None,
         })
     }
 
@@ -228,6 +238,18 @@ impl InboxItem {
 
     /// The user's answer, checked by [`InboxItem::check_answer`].
     pub fn answer(&mut self, text: &str, now: u64) -> Result<(), String> {
+        self.answer_as(text, None, None, now)
+    }
+
+    /// The user's answer, recording who closed it and why a recorded answer could not be
+    /// delivered to the chat that asked.
+    pub fn answer_as(
+        &mut self,
+        text: &str,
+        by: Option<&str>,
+        undelivered: Option<&str>,
+        now: u64,
+    ) -> Result<(), String> {
         if !self.is_open() {
             return Err("the item is not open".to_owned());
         }
@@ -236,6 +258,8 @@ impl InboxItem {
             answer: text.to_owned(),
             answered_at: now,
         };
+        self.closed_by = by.map(str::to_owned);
+        self.undelivered = undelivered.map(str::to_owned);
         Ok(())
     }
 
@@ -249,6 +273,8 @@ impl InboxItem {
             return Err("the item's decision time has passed".to_owned());
         }
         self.state = InboxState::Open;
+        self.closed_by = None;
+        self.undelivered = None;
         Ok(())
     }
 

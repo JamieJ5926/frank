@@ -788,6 +788,7 @@ fn chat_tries(
                 times: 1,
                 taken_up: false,
                 sent_at: None,
+                problem: None,
                 to: None,
                 reply: None,
                 answering: false,

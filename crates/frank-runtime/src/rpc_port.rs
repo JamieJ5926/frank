@@ -852,6 +852,14 @@ impl RpcChat for Chat {
         Ok(Chat::track_queued(self, false, None, queued))
     }
 
+    fn queue_typed_note(&self, note: String) {
+        Chat::queue_typed_note(self, note)
+    }
+
+    fn clear_typed_notes(&self) {
+        Chat::clear_typed_notes(self)
+    }
+
     fn clear_queued_ids(&self, steering: &[String], follow_up: &[String]) -> (Vec<String>, Vec<String>) {
         Chat::clear_queued_ids(self, steering, follow_up)
     }

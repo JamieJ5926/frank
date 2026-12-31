@@ -2389,6 +2389,16 @@ async fn rpc<T: Transport>(
             .as_ref()
             .ok()
             .is_some_and(|(_, _, command)| busy_typed_prompt(command).is_some());
+        if !print
+            && parsed
+                .as_ref()
+                .ok()
+                .is_some_and(|(_, _, command)| busy_typed_note(command))
+            && registry.is_registered_root(&entry)
+            && let Some(note) = crate::inbox::open_questions_note(registry, &entry)
+        {
+            chat.queue_typed_note(note);
+        }
         let mut replies: Vec<RpcResponse> = Vec::new();
         let answered = drain_bound_while(
             transport,
@@ -2418,6 +2428,9 @@ async fn rpc<T: Transport>(
         // else a failed response for the refusal. Only an accepted steer records its id. The turn
         // drains a steer only on its own task, so it cannot have taken this one yet.
         let accepted = replies.first().is_some_and(|response| response.success);
+        if !accepted {
+            chat.clear_typed_notes();
+        }
         if let Some(path) = deleted
             && accepted
         {
@@ -2818,6 +2831,19 @@ fn dropped_texts(before: &[String], after: &[String]) -> Vec<String> {
 /// The texts `after` holds beyond `before`, in order: what a queue took on one accepted message.
 fn added_texts(before: &[String], after: &[String]) -> Vec<String> {
     dropped_texts(after, before)
+}
+
+/// Whether a busy `RpcCommand` is a message the operator typed, so a root chat's open-question
+/// note belongs with it. A daemon notice is not.
+fn busy_typed_note(command: &RpcCommand) -> bool {
+    match command {
+        RpcCommand::Steer(_) | RpcCommand::FollowUp(_) => true,
+        RpcCommand::Prompt(prompt) => {
+            prompt.source == PromptSource::Interactive
+                && !crate::inbox::daemon_notice(&prompt.message)
+        }
+        _ => false,
+    }
 }
 
 /// The typed message a busy `RpcCommand` sends: its text, images, client id, prompt source, and

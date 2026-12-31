@@ -45,6 +45,9 @@ use frank_types::{JsonObject, QueueMode};
 /// ahead of the plain ones, so the forced messages are always the queue's prefix.
 struct PendingQueue {
     messages: Vec<Message>,
+    /// Hidden model notes that travel with the message at the same index, delivered before it in
+    /// the same drain so one-at-a-time mode still sends the note with the typed message.
+    notes: Vec<Vec<Message>>,
     forced: Vec<bool>,
     mode: QueueMode,
 }
@@ -53,6 +56,7 @@ impl PendingQueue {
     fn new(mode: QueueMode) -> Self {
         Self {
             messages: Vec::new(),
+            notes: Vec::new(),
             forced: Vec::new(),
             mode,
         }
@@ -60,19 +64,26 @@ impl PendingQueue {
 
     /// Queues `message` at the end, or, when `forced`, after the forced messages already queued.
     fn push(&mut self, message: Message, forced: bool) {
+        self.push_with_notes(message, Vec::new(), forced);
+    }
+
+    /// Queues `message` with hidden notes delivered just before it in the same drain.
+    fn push_with_notes(&mut self, message: Message, notes: Vec<Message>, forced: bool) {
         let at = if forced {
             self.forced.iter().take_while(|flag| **flag).count()
         } else {
             self.messages.len()
         };
         self.messages.insert(at, message);
+        self.notes.insert(at, notes);
         self.forced.insert(at, forced);
     }
 
-    /// Takes the newest queued message off the end of the queue.
-    fn pop_newest(&mut self) -> Option<Message> {
+    /// Takes the newest queued message and its notes off the end of the queue.
+    fn pop_newest(&mut self) -> Option<(Message, Vec<Message>)> {
         self.forced.pop();
-        self.messages.pop()
+        let notes = self.notes.pop().unwrap_or_default();
+        self.messages.pop().map(|message| (message, notes))
     }
 
     /// Whether the message the next drain takes is a forced steer.
@@ -90,27 +101,38 @@ impl PendingQueue {
     fn drain(&mut self) -> Vec<Message> {
         let n = self.take_len();
         self.forced.drain(..n);
-        self.messages.drain(..n).collect()
+        let messages = self.messages.drain(..n);
+        let notes = self.notes.drain(..n);
+        let mut out = Vec::new();
+        for (message, note) in messages.zip(notes) {
+            out.extend(note);
+            out.push(message);
+        }
+        out
     }
 
     fn clear(&mut self) {
         self.messages.clear();
+        self.notes.clear();
         self.forced.clear();
     }
 
     /// Takes the old queue's entries without changing this queue's drain mode.
     fn take_entries_from(&mut self, old: &mut Self) {
         self.messages = std::mem::take(&mut old.messages);
+        self.notes = std::mem::take(&mut old.notes);
         self.forced = std::mem::take(&mut old.forced);
     }
 
     /// Removes each message `remove` accepts and keeps the rest in order.
     fn retain(&mut self, mut remove: impl FnMut(&Message) -> bool) {
         let messages = std::mem::take(&mut self.messages);
+        let notes = std::mem::take(&mut self.notes);
         let forced = std::mem::take(&mut self.forced);
-        for (message, flag) in messages.into_iter().zip(forced) {
+        for ((message, note), flag) in messages.into_iter().zip(notes).zip(forced) {
             if !remove(&message) {
                 self.messages.push(message);
+                self.notes.push(note);
                 self.forced.push(flag);
             }
         }
@@ -615,6 +637,14 @@ impl Agent {
         self.steering.borrow_mut().push(message, true);
     }
 
+    /// Queues `message` with hidden `notes` delivered just before it in the same drain, forced
+    /// when `force` is set.
+    pub fn steer_with_notes(&self, notes: Vec<Message>, message: Message, force: bool) {
+        self.steering
+            .borrow_mut()
+            .push_with_notes(message, notes, force);
+    }
+
     /// Queues `edit` for the loop to apply before its next model request, so a running child sees
     /// the corrected brief. It waits for a run when none is active.
     pub fn amend_brief(&self, edit: BriefEdit) {
@@ -638,13 +668,22 @@ impl Agent {
         self.follow_up.borrow_mut().push(message, false);
     }
 
+    /// Queues `message` as a follow-up with hidden `notes` delivered just before it in the same drain.
+    pub fn follow_up_with_notes(&self, notes: Vec<Message>, message: Message) {
+        self.follow_up
+            .borrow_mut()
+            .push_with_notes(message, notes, false);
+    }
+
     /// Moves the newest queued follow-up to the end of the steering queue, so the loop takes it
     /// before its next model call. `false` when no follow-up is queued.
     pub fn promote_follow_up(&self) -> bool {
-        let Some(message) = self.follow_up.borrow_mut().pop_newest() else {
+        let Some((message, notes)) = self.follow_up.borrow_mut().pop_newest() else {
             return false;
         };
-        self.steering.borrow_mut().push(message, false);
+        self.steering
+            .borrow_mut()
+            .push_with_notes(message, notes, false);
         true
     }
 

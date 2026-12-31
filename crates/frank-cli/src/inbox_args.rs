@@ -43,6 +43,9 @@ pub enum InboxCmd {
         id: String,
         /// The answer.
         text: String,
+        /// Who closed it, such as the chat session or portal device; stored on the item.
+        #[arg(long, value_name = "WHO")]
+        by: Option<String>,
     },
     /// Reopen an answered item: it is open again, its answer dropped.
     Reopen {

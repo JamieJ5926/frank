@@ -316,11 +316,8 @@ impl Chat {
         let queued = self.expanded(text).into_owned();
         let message = user_images(&queued, images);
         self.admit(&message)?;
-        if force {
-            self.agent.steer_now(message);
-        } else {
-            self.agent.steer(message);
-        }
+        self.agent
+            .steer_with_notes(self.take_typed_notes(), message, force);
         self.spent_wakes.set(0);
         self.record_orchestrate(text);
         Ok(queued)
@@ -350,7 +347,8 @@ impl Chat {
         let message = user_images(&queued, images);
         self.admit(&message)?;
         self.record_orchestrate(text);
-        self.agent.follow_up(message);
+        self.agent
+            .follow_up_with_notes(self.take_typed_notes(), message);
         self.spent_wakes.set(0);
         Ok(queued)
     }
