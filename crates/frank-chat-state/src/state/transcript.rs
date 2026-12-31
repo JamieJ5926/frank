@@ -86,6 +86,15 @@ pub(super) fn time_label(zone: TimestampZone, millis: u64) -> String {
     hms(zone, at)
 }
 
+/// `millis` as `HH:MM` on `zone`'s clock, the turn footer's clock, without the chat's state.
+pub(super) fn minute_label(zone: TimestampZone, millis: u64) -> String {
+    let at = i64::try_from(millis)
+        .ok()
+        .and_then(DateTime::<Utc>::from_timestamp_millis)
+        .unwrap_or_else(Utc::now);
+    hm(zone, at)
+}
+
 pub(super) fn hms(zone: TimestampZone, at: DateTime<Utc>) -> String {
     match zone {
         TimestampZone::Local => at
@@ -354,6 +363,63 @@ fn custom_notice_card(custom: &CustomMessage) -> ToolCard {
         other => capitalised(&other.replace('-', " ")),
     };
     note_card(&title, body)
+}
+
+/// Pushes the rows a custom message draws, in its turn: the one owner of how a display custom
+/// message reads, for the transcript's replay and for the session archive's rows alike. A message
+/// that is not displayed draws nothing.
+pub(super) fn push_custom_rows(
+    rows: &mut Rows,
+    turn: &mut TurnOwner,
+    sums: &mut TurnSums,
+    zone: TimestampZone,
+    texts: &chat_theme::Look,
+    custom: &CustomMessage,
+) {
+    if !custom.display {
+        return;
+    }
+    // Every row a harness message draws is in its turn, as `place` draws it live.
+    if custom.custom_type == frank_types::ASK_ROUND_TYPE {
+        sums.begin(custom.timestamp, minute_label(zone, custom.timestamp));
+        turn.round();
+    } else {
+        turn.harness();
+    }
+    if let Some(card) = job_card(custom) {
+        rows.push_fold(Entry::Tool(card), turn.next_fold());
+        return;
+    }
+    if rules_card::fold_advisor(rows, custom) {
+        return;
+    }
+    if let Some(entry) = advisor_entry(custom) {
+        rows.push_fold(entry, turn.next_fold());
+        return;
+    }
+    if let Some(entry) = custom_rule_entry(custom) {
+        rows.push_fold(entry, turn.next_fold());
+        rules_card::fold(rows, custom);
+        return;
+    }
+    if let Some(card) = todo_reminder_card(custom) {
+        rows.push_fold(Entry::Tool(card), turn.next_fold());
+        return;
+    }
+    if let Some(entry) = harness_entry(custom) {
+        rows.push_fold(entry, turn.next_fold());
+        return;
+    }
+    let text = user_text(&custom.content);
+    let time = time_label(zone, custom.timestamp);
+    match result_entries(&text, &time, texts) {
+        Some(drawn) => {
+            for entry in drawn {
+                rows.push_fold(entry, turn.next_fold());
+            }
+        }
+        None => rows.push_fold(Entry::Note(custom_notice_card(custom)), turn.next_fold()),
+    }
 }
 
 /// `text` with its first letter capitalised.
@@ -635,52 +701,14 @@ impl ChatState {
                     self.replay_user(user, &mut rows, &mut turn);
                 }
                 Message::Custom(custom) => {
-                    if custom.display {
-                        // Every row a harness message draws is in its turn, as `place` draws it live.
-                        if custom.custom_type == frank_types::ASK_ROUND_TYPE {
-                            sums.begin(custom.timestamp, self.minute_at(custom.timestamp));
-                            turn.round();
-                        } else {
-                            turn.harness();
-                        }
-                        if let Some(card) = job_card(custom) {
-                            rows.push_fold(Entry::Tool(card), turn.next_fold());
-                            continue;
-                        }
-                        if rules_card::fold_advisor(&mut rows, custom) {
-                            continue;
-                        }
-                        if let Some(entry) = advisor_entry(custom) {
-                            rows.push_fold(entry, turn.next_fold());
-                            continue;
-                        }
-                        if let Some(entry) = custom_rule_entry(custom) {
-                            rows.push_fold(entry, turn.next_fold());
-                            rules_card::fold(&mut rows, custom);
-                            continue;
-                        }
-                        if let Some(card) = todo_reminder_card(custom) {
-                            rows.push_fold(Entry::Tool(card), turn.next_fold());
-                            continue;
-                        }
-                        if let Some(entry) = harness_entry(custom) {
-                            rows.push_fold(entry, turn.next_fold());
-                            continue;
-                        }
-                        let text = user_text(&custom.content);
-                        let time = self.time_at(custom.timestamp);
-                        match result_entries(&text, &time, &self.texts) {
-                            Some(drawn) => {
-                                for entry in drawn {
-                                    rows.push_fold(entry, turn.next_fold());
-                                }
-                            }
-                            None => rows.push_fold(
-                                Entry::Note(custom_notice_card(custom)),
-                                turn.next_fold(),
-                            ),
-                        }
-                    }
+                    push_custom_rows(
+                        &mut rows,
+                        &mut turn,
+                        &mut sums,
+                        self.zone,
+                        &self.texts,
+                        custom,
+                    );
                 }
                 Message::Assistant(reply) => {
                     let from = rows.len();
@@ -1670,10 +1698,6 @@ impl ChatState {
 
     /// `millis` as `HH:MM` on the transcript's clock, the turn footer's clock.
     pub(super) fn minute_at(&self, millis: u64) -> String {
-        let at = i64::try_from(millis)
-            .ok()
-            .and_then(DateTime::<Utc>::from_timestamp_millis)
-            .unwrap_or_else(Utc::now);
-        hm(self.zone, at)
+        minute_label(self.zone, millis)
     }
 }

@@ -1,10 +1,12 @@
 use super::stream::{card_key, streamed_card, streamed_draw};
-use super::transcript::{DecisionFloor, compaction_note, fixed_context_note, time_label};
+use super::transcript::{
+    DecisionFloor, compaction_note, fixed_context_note, push_custom_rows, rules_card, time_label,
+};
 use super::*;
 use crate::tree_rows::earlier_notice;
 use frank_rpc::window::round_at_ms;
 use frank_runtime::panel::Rosters;
-use frank_types::{LaneLive, LiveBlock, RunningCall};
+use frank_types::{CustomMessage, LaneLive, LiveBlock, RunningCall, UserMessageContent};
 
 /// The tool result messages among `messages`, the ones a later page's pending cards search.
 fn tool_results(messages: &[Message]) -> Vec<Message> {
@@ -318,14 +320,33 @@ impl ChatState {
     }
 
     /// The chat's rows for the archive's messages of a session file, as the chat draws them: a `user`
-    /// row is a user message, an `assistant` row a finished reply, and any other row a notice of its text.
+    /// row is a user message, an `assistant` row a finished reply, a `custom:<type>` row a custom
+    /// message drawn as the replay draws it, and any other row a notice of its text. `texts` is the
+    /// chat's theme texts, so the rows read as the file view reads them.
     pub fn archive_entries(
         zone: TimestampZone,
+        texts: &chat_theme::Look,
         rows: &[frank_archive::session_archive::SessionRow],
     ) -> Vec<Entry> {
         let time = |millis: i64| time_label(zone, u64::try_from(millis).unwrap_or_default());
-        rows.iter()
-            .map(|row| match row.role.as_str() {
+        let mut drawn = Rows::default();
+        // The archive draws no turn folds and no usage footer, so the turn and the sums a custom
+        // row moves are never read back here.
+        let mut turn = TurnOwner::default();
+        let mut sums = TurnSums::default();
+        for row in rows {
+            if let Some(custom_type) = row.role.strip_prefix("custom:") {
+                let custom = CustomMessage {
+                    custom_type: custom_type.to_owned(),
+                    content: UserMessageContent::Text(row.text.clone()),
+                    display: true,
+                    details: None,
+                    timestamp: u64::try_from(row.timestamp_ms).unwrap_or_default(),
+                };
+                push_custom_rows(&mut drawn, &mut turn, &mut sums, zone, texts, &custom);
+                continue;
+            }
+            drawn.push(match row.role.as_str() {
                 "user" => Entry::User {
                     text: row.text.clone(),
                     time: time(row.timestamp_ms),
@@ -339,8 +360,10 @@ impl ChatState {
                     interrupted: false,
                 },
                 _ => Entry::Notice(row.text.clone()),
-            })
-            .collect()
+            });
+        }
+        rules_card::number_stops(&mut drawn);
+        drawn.into_vec()
     }
 
     /// Shows the archive's `rows` for `path`, a session file the disk does not hold, in place of this

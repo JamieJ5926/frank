@@ -48,21 +48,11 @@ struct Pending {
 /// items and every other line joins the item above it. Otherwise each unindented non-empty line starts
 /// an item, and indented lines, fenced code, `<fact ` blocks and `DO NOW` lines join the item above.
 fn parse_items(body: &str) -> Vec<NoteItem> {
-    let ruled = body.lines().any(|line| rule_head(line).is_some());
+    let ruled = has_rule_line(body);
     let mut items: Vec<Pending> = Vec::new();
     let mut fence = false;
     let mut fact = false;
     for line in body.lines() {
-        if ruled {
-            match rule_head(line) {
-                Some((label, rest)) => items.push(Pending {
-                    label,
-                    lines: vec![rest.trim().to_owned()],
-                }),
-                None => join(&mut items, line),
-            }
-            continue;
-        }
         let trimmed = line.trim_start();
         if fence {
             fence = !trimmed.starts_with("```");
@@ -76,6 +66,14 @@ fn parse_items(body: &str) -> Vec<NoteItem> {
         } else if trimmed.starts_with("<fact ") {
             fact = !line.contains("</fact>");
             join(&mut items, line);
+        } else if ruled {
+            match rule_head(line) {
+                Some((label, rest)) => items.push(Pending {
+                    label,
+                    lines: vec![rest.trim().to_owned()],
+                }),
+                None => join(&mut items, line),
+            }
         } else if trimmed.starts_with("DO NOW")
             || line.starts_with(char::is_whitespace)
             || line.trim().is_empty()
@@ -89,6 +87,18 @@ fn parse_items(body: &str) -> Vec<NoteItem> {
         }
     }
     items.into_iter().filter_map(finish).collect()
+}
+
+/// Whether a line outside a fenced code block is a `RULE` line.
+fn has_rule_line(body: &str) -> bool {
+    let mut fence = false;
+    body.lines().any(|line| {
+        if line.trim_start().starts_with("```") {
+            fence = !fence;
+            return false;
+        }
+        !fence && rule_head(line).is_some()
+    })
 }
 
 /// Adds `line` to the item above it, or starts an unlabelled item when no item is open.
