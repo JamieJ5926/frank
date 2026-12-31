@@ -7,6 +7,10 @@ const DAY_MS: i64 = 86_400_000;
 /// Tool rows selected at a time; the ones to delete go in one transaction.
 const BATCH_ROWS: i64 = 2000;
 
+/// Batches that delete rows one pass commits before it stops and leaves the mark unset, so the next pass walks on
+/// from the start past the rows already deleted. Bounds one pass's deletes to `MAX_BATCHES_PER_PASS * BATCH_ROWS` rows.
+const MAX_BATCHES_PER_PASS: usize = 25;
+
 /// The prune rule's version: 1 skipped every NULL-tool row; 2 prunes it like a named row.
 const PRUNE_RULE_VERSION: i64 = 2;
 
@@ -119,6 +123,7 @@ pub(super) fn prune(conn: &Connection, retention_days: u64, cutoff: i64) -> anyh
         .unwrap_or(i64::MIN);
     let mut after = (mark, i64::MIN);
     let mut present: HashMap<String, bool> = HashMap::new();
+    let mut batches = 0usize;
     loop {
         let batch: Vec<(i64, i64, String)> = {
             let mut statement = conn.prepare(
@@ -151,13 +156,18 @@ pub(super) fn prune(conn: &Connection, retention_days: u64, cutoff: i64) -> anyh
         }
         if !doomed.is_empty() {
             let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+            let locked = std::time::Instant::now();
             {
                 let mut delete = tx.prepare("DELETE FROM session_messages WHERE id = ?1 AND session_file = ?2")?;
                 for (id, session_file) in doomed {
                     delete.execute(params![id, session_file])?;
                 }
             }
-            tx.commit()?;
+            commit_then_leave_gap(tx, locked)?;
+            batches += 1;
+            if batches == MAX_BATCHES_PER_PASS {
+                return Ok(());
+            }
         }
         after = (last_ms, last_id);
     }
