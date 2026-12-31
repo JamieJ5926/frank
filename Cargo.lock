@@ -1518,7 +1518,7 @@ dependencies = [
 
 [[package]]
 name = "frank-cli"
-version = "0.1.0"
+version = "0.1.515"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1683,7 +1683,7 @@ dependencies = [
 
 [[package]]
 name = "frank-daemon-bin"
-version = "0.1.0"
+version = "0.1.515"
 dependencies = [
  "dhat",
  "frank-build-stamp",
@@ -2099,7 +2099,7 @@ dependencies = [
 
 [[package]]
 name = "frank-panel-bin"
-version = "0.1.0"
+version = "0.1.515"
 dependencies = [
  "frank-build-stamp",
  "frank-panel",
@@ -2282,7 +2282,7 @@ dependencies = [
 
 [[package]]
 name = "frank-sessions"
-version = "0.1.0"
+version = "0.1.515"
 dependencies = [
  "anyhow",
  "frank-admin",
