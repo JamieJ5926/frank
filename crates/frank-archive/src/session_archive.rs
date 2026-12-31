@@ -131,6 +131,7 @@ CREATE TABLE IF NOT EXISTS session_messages (
 -- The newest-first walk of `frank sessions search` (SEARCH in session_archive/search.rs) reads this index and stops at its LIMIT.
 CREATE INDEX IF NOT EXISTS session_messages_timestamp ON session_messages(timestamp_ms);
 CREATE INDEX IF NOT EXISTS session_messages_user_seq ON session_messages(session_file, seq) WHERE role = 'user';
+CREATE INDEX IF NOT EXISTS session_messages_session_seq ON session_messages(session_file, seq);
 CREATE TABLE IF NOT EXISTS tool_row_floor (id INTEGER PRIMARY KEY CHECK (id = 1), cutoff_ms INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS fts_merge_state (id INTEGER PRIMARY KEY CHECK (id = 1), last_merge_ms INTEGER NOT NULL, merging INTEGER NOT NULL);
 -- The hash of the master repo's refs that the unknown lane rows were last checked against (`cache_git_outcomes`).
