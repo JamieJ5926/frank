@@ -160,6 +160,11 @@ pub fn set_agents_wide_cols(cols: usize) {
     host().agents_wide_cols = cols;
 }
 
+/// Minimum docked body width, in cells, for `panel.agentsChatSplit` to draw.
+pub fn agents_wide_cols() -> usize {
+    host().agents_wide_cols
+}
+
 /// The requested `panel.agentsChatSplit` preference, even while the panel is too narrow to split.
 pub fn agents_chat_split_enabled() -> bool {
     host().agents_chat_split

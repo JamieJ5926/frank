@@ -37,6 +37,7 @@ use frank_tui::osc::{BlockedKind, ProgramStatus};
 use frank_tui::sink::TtyOut;
 use frank_tui_chat::chat::panel::{
     body_rect, chat_area, clamp_cols, divider_col, is_stacked, panel_area, strip_y, tab_at,
+    wide_panel_cols,
 };
 use frank_tui_chat::chat::{FooterData, GitStatus, IssueShape, Look, PanelMode, PanelView, PendingRows, Selection, Viewport};
 use frank_tui_chat::chat::screen::{ChromeOverlays, ask_reserve, chrome_rows};
@@ -2873,6 +2874,23 @@ impl super::Ui<'_> {
         }
     }
 
+    /// When the docked body is narrower than the split needs and the wide column the panel-wide
+    /// key sets would reach it, the width the wide layout gives; `None` otherwise.
+    fn split_widen_cols(&self) -> Option<u16> {
+        let (stamp, rect) = self.panel_rect.as_ref()?;
+        let rect = (*rect)?;
+        let (size, mode, _, _) = stamp;
+        if *mode != PanelMode::Docked {
+            return None;
+        }
+        let threshold = u16::try_from(frank_sidebar::agents_wide_cols()).unwrap_or(u16::MAX);
+        if rect.width >= threshold {
+            return None;
+        }
+        let wide = wide_panel_cols(size.width, self.limits.min_cols, self.limits.chat_min_cols)?;
+        (wide >= threshold).then_some(wide)
+    }
+
     /// Offers the Agents and Home bodies their split layout controls before their lane composer or tree handles the key.
     pub(super) fn agents_chat_split_control(
         &mut self,
@@ -2895,13 +2913,24 @@ impl super::Ui<'_> {
         if (focused || chord) && crate::tab_mode::agents_chat_split_key(&self.prefs.keys, id) {
             if key.kind == KeyEventKind::Press {
                 let who = frank_settings::who_user("panel-settings", chat.session_id().as_deref());
-                match crate::tab_mode::toggle_agents_chat_split(chat.trust_override(), &who) {
-                    Ok(line) => {
-                        self.settings_rows = None;
-                        self.panel_shown = None;
-                        self.state.push_notice(line);
+                let widen = self.split_widen_cols();
+                if widen.is_some() && frank_sidebar::agents_chat_split_enabled() {
+                    // The split is on but the docked body is too narrow to draw it: widen, the
+                    // same state the panel-wide key sets, instead of turning the split off.
+                    self.state.sidebar.wide = true;
+                    self.panel_shown = None;
+                } else {
+                    match crate::tab_mode::toggle_agents_chat_split(chat.trust_override(), &who) {
+                        Ok(line) => {
+                            if widen.is_some() {
+                                self.state.sidebar.wide = true;
+                            }
+                            self.settings_rows = None;
+                            self.panel_shown = None;
+                            self.state.push_notice(line);
+                        }
+                        Err(error) => self.state.push_error(format!("{error:#}")),
                     }
-                    Err(error) => self.state.push_error(format!("{error:#}")),
                 }
             }
             true

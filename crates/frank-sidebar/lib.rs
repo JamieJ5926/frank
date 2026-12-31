@@ -142,7 +142,7 @@ pub use ui::plan_quota::{set_forecast_rows, ForecastLine};
 pub use ui::lane_detail;
 pub use ui::lane_detail::{focus_agents_chat_pane, focus_agents_list_from_chat};
 pub use ui::config::{
-    agents_active_only, agents_chat_split_enabled, set_agents_chat_split_enabled,
+    agents_active_only, agents_chat_split_enabled, agents_wide_cols, set_agents_chat_split_enabled,
     set_agents_chat_split_focus_hint, set_agents_chat_split_hint, set_agents_chat_split_notice,
 };
 /// The project registry the panel feed sets once per refresh: every tab's project names and colours come from it.

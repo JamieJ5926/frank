@@ -373,11 +373,20 @@ fn wide_cols(width: u16) -> u16 {
 /// The widest docked column the screen leaves beside the chat, or `None` when the screen is too
 /// narrow for a column at all, so the panel stacks under the chat.
 fn side_room(area_width: u16, view: &PanelView) -> Option<u16> {
-    let beside_chat = view
-        .chat_min_cols
-        .saturating_add(PANEL_OFFSET)
-        .saturating_add(1);
-    (area_width >= beside_chat.saturating_add(view.min_cols)).then(|| area_width - beside_chat)
+    side_room_for(area_width, view.min_cols, view.chat_min_cols)
+}
+
+fn side_room_for(area_width: u16, min_cols: u16, chat_min_cols: u16) -> Option<u16> {
+    let beside_chat = chat_min_cols.saturating_add(PANEL_OFFSET).saturating_add(1);
+    (area_width >= beside_chat.saturating_add(min_cols)).then(|| area_width - beside_chat)
+}
+
+/// The docked column width the wide layout gives on a screen `area_width` cells wide, for the
+/// column minimum `min_cols` and the chat's `chat_min_cols`; `None` when the screen stacks the
+/// panel, where the wide flag changes no width.
+pub fn wide_panel_cols(area_width: u16, min_cols: u16, chat_min_cols: u16) -> Option<u16> {
+    let room = side_room_for(area_width, min_cols, chat_min_cols)?;
+    Some(wide_cols(area_width).max(min_cols).min(room))
 }
 
 /// Whether a docked panel stacks under the chat on a screen `area_width` cells wide.
