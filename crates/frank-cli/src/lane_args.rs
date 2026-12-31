@@ -32,7 +32,8 @@ pub enum LaneCmd {
         /// Only the lanes of the project DIR belongs to (its git main checkout root; a lane spawned from a worktree of that checkout counts).
         #[arg(long, value_name = "DIR")]
         project: Option<std::path::PathBuf>,
-        /// Maximum number of rows to print (defaults to `lanes.listPageSize`; 0 prints all rows).
+        /// Maximum number of rows to print; 0 prints all rows. Unset, `--json` prints all rows and
+        /// the table prints `lanes.listPageSize`.
         #[arg(long, value_name = "N")]
         limit: Option<usize>,
         /// Number of leading rows to skip before printing a page.

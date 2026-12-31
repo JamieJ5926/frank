@@ -24,6 +24,8 @@ frank lane show "$LANE" --json
 frank lane show "$LANE" --report --json
 ```
 
+To count or look up lanes, read `frank lane list --json`: it prints every row unless `--limit` is given. Only the table without `--json` stops at `lanes.listPageSize`, and it says so in its footer.
+
 Frank's cleanup never takes a held lane for finished: its folder, build output and scratch stay, as does a folder another revived lane works in. A lane that yields while its children run is held. Its row reports `held`, `wait` and `follow` do not treat its `completed` state as settled (`wait --timeout 0` or an expired timeout exits 124), and `frank lane list` shows `waiting for children`. `frank lane send` to it wakes it. Text sent while its turn was still settling wakes it once, as soon as no child runs, also when the last descendant has ended by then. A lane whose settle then fails takes no wake. Its report goes to waiters when the hold ends: the wake run's report, or the held one if the hold ends without a wake; a cancel of a held lane answers with the held report. Failed, cancelled and budget lanes answer at once, held or not.
 
 Run these as separate calls. A failed lane's `show --json` always carries a non-null `error` reason: the row's error text, or the sentinel `(empty error)` when a legacy row has none or a blank one; other states carry `null` unless the row names a cause. `show --json` carries a lane's yielded `data` after a daemon restart too: for a settled row without it, the command reads the lane's last accepted `yield` from its session file. A parent's `read agent://<child>/<field>` after a restart gets it too: the daemon reads the same payload from the child's session file.

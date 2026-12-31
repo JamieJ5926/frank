@@ -18,7 +18,7 @@ pub const ROWS: &[SettingMeta] = &[
         category: Category::Lanes,
         ty: SettingTy::Int,
         default: "25",
-        doc: "Default number of rows `frank lane list` prints per page when `--limit` is not given. 0 prints every row.",
+        doc: "Default number of rows the `frank lane list` table prints per page when `--limit` is not given. 0 prints every row. `--json` is never paged by it.",
         project_settable: true,
         apply: Apply::NewProcess,
         scope: Scope::Machine,

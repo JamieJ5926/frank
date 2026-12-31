@@ -466,7 +466,7 @@ fn lane_state_filter(word: &str) -> Result<LaneState, &str> {
 /// and `frank lane show` still answers for it. `--json` keeps every row, since its roster names each lane id.
 /// `project` keeps lanes whose `project` is the main checkout of that directory; a daemon older than
 /// the `lane_project` capability refuses it. Rows are ordered with running lanes first, then newest
-/// first, and bounded by `limit` (defaulting to `lanes.listPageSize`; `0` prints all) and `offset`.
+/// first, and bounded by `limit` (`0` prints all; unset: all with `json`, else `lanes.listPageSize`) and `offset`.
 #[allow(clippy::too_many_arguments)]
 pub async fn list(
     trust_override: Option<bool>,
@@ -503,7 +503,7 @@ pub async fn list(
         Err(code) => return code,
     };
     let lanes_settings = setup.global_only.settings.get::<LanesSettings>();
-    let effective_limit = limit.unwrap_or(lanes_settings.list_page_size);
+    let effective_limit = limit.unwrap_or(if json { 0 } else { lanes_settings.list_page_size });
     // The day's rate counts the rows the table shows (not hidden or superseded ones), whatever
     // `--project`, `--state` and `--seat` show.
     let now = Local::now();
