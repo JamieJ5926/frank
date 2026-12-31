@@ -1325,20 +1325,25 @@ impl ChangeLog {
                 store_task(move || log.apply(&change, redone)),
             )
             .await;
-            let (moved, line) = match step {
-                Ok(Step::Restored) => (true, format!("restored {shown}")),
-                Ok(Step::Recreated) => (true, format!("recreated {shown}")),
-                Ok(Step::Removed) => (true, format!("removed {shown}")),
-                Ok(Step::Already) => (false, format!("{shown} already held that version")),
-                Ok(Step::Left(reason)) => (false, format!("skipped {shown}: {reason}")),
+            let (moved, line, settled) = match step {
+                Ok(Step::Restored) => (true, format!("restored {shown}"), false),
+                Ok(Step::Recreated) => (true, format!("recreated {shown}"), false),
+                Ok(Step::Removed) => (true, format!("removed {shown}"), false),
+                Ok(Step::Already) => (
+                    false,
+                    format!("{shown} already held that version"),
+                    redone,
+                ),
+                Ok(Step::Left(reason)) => (false, format!("skipped {shown}: {reason}"), false),
                 Ok(Step::Unrecorded(reason)) => (
                     false,
                     format!("skipped {shown}: no version of it is recorded, {reason}"),
+                    false,
                 ),
-                Err(error) => (false, format!("skipped {shown}: {error:#}")),
+                Err(error) => (false, format!("skipped {shown}: {error:#}"), false),
             };
             lines.push(line);
-            if moved {
+            if moved || settled {
                 changes[index].undone = !redone;
                 let (log, saved) = (self.clone(), changes.clone());
                 store_task(move || log.save(&saved)).await?;
@@ -1367,6 +1372,9 @@ impl ChangeLog {
             .unwrap_or(false)
         {
             return Ok(Step::Left("it is now a symlink"));
+        }
+        if Path::new(&canonical_key(&change.path)) != change.path {
+            return Ok(Step::Left("a parent directory is now a symlink"));
         }
         let (current, bytes) = hold(&change.path, self.max_bytes);
         if current.matches(to) {
@@ -1504,7 +1512,7 @@ impl TurnRecorder {
             let mut replaced = None;
             match changes.iter_mut().find(|change| change.path == path) {
                 Some(change) => {
-                    change.foreign |= !change.after.same(&call.before);
+                    change.foreign |= !change.after.matches(&call.before);
                     replaced = Some(std::mem::replace(&mut change.after, after));
                 }
                 None => changes.push(Change {
