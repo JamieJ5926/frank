@@ -382,7 +382,10 @@ fn render<T: Table>(
         if let Some(message) = missing_archive(&path) {
             return Ok(format!("{text}{message}"));
         }
-        let archive = frank_archive::session_archive::open(&path, archive_busy_timeout_ms(&setup))?;
+        let archive = frank_archive::session_archive::open_read_only_at(
+            &path,
+            u32::try_from(archive_busy_timeout_ms(&setup)).unwrap_or(u32::MAX),
+        )?;
         let index = metrics::program::read(&archive, &conn)?;
         return Ok(format!(
             "{text}{}",
@@ -390,10 +393,17 @@ fn render<T: Table>(
         ));
     }
     if group_by.is_some_and(GroupBy::reads_session_lanes) {
-        let archive = frank_archive::session_archive::open(
-            &archive_path(&setup)?,
-            archive_busy_timeout_ms(&setup),
-        )?;
+        let path = archive_path(&setup)?;
+        // A missing archive is created empty by the writable open, as it always was, so unattributed
+        // calls still group; an archive that exists is only read.
+        let archive = if path.is_file() {
+            frank_archive::session_archive::open_read_only_at(
+                &path,
+                u32::try_from(archive_busy_timeout_ms(&setup)).unwrap_or(u32::MAX),
+            )?
+        } else {
+            frank_archive::session_archive::open(&path, archive_busy_timeout_ms(&setup))?
+        };
         metrics::load_session_lanes(&conn, &archive)?;
     }
     let report = metrics::report(&conn, &filter, group_by, request.from_calls)?;

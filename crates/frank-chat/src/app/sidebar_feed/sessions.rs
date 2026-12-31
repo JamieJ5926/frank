@@ -18,7 +18,6 @@ use frank_chat_state::state::session_listings;
 use frank_panel_wire::{SessionPhase, SessionRowView};
 use frank_session::session::SessionListing;
 use frank_settings;
-use frank_settings::metrics::MetricsSettings;
 use frank_settings::panel::PanelDesign;
 use chrono::Utc;
 use frank_sidebar::session_source;
@@ -175,9 +174,8 @@ fn held(ui: &Ui<'_>, ids: &[String]) -> (HashMap<String, Facts>, Option<DaemonAv
     let signature = format!("{}|{}", path.display(), ids.join(","));
     request(
         signature,
-        path,
+        ui.agent_dir.to_path_buf(),
         ids.to_vec(),
-        busy_timeout_ms(ui.agent_dir),
         ui.daemon.socket(),
         ui.sample,
     )
@@ -186,9 +184,8 @@ fn held(ui: &Ui<'_>, ids: &[String]) -> (HashMap<String, Facts>, Option<DaemonAv
 /// Returns the cached facts and daemon state at once and starts at most one probe to refresh them.
 fn request(
     signature: String,
-    path: PathBuf,
+    agent_dir: PathBuf,
     ids: Vec<String>,
-    busy: Option<u64>,
     socket: PathBuf,
     sample: Duration,
 ) -> (HashMap<String, Facts>, Option<DaemonAvailability>) {
@@ -213,19 +210,13 @@ fn request(
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .is_ok()
     {
-        start_probe(signature, path, ids, busy, socket);
+        start_probe(signature, agent_dir, ids, socket);
     }
     (facts, daemon)
 }
 
-fn start_probe(
-    signature: String,
-    path: PathBuf,
-    ids: Vec<String>,
-    busy: Option<u64>,
-    socket: PathBuf,
-) {
-    let job = move || probe(signature, path, ids, busy, socket);
+fn start_probe(signature: String, agent_dir: PathBuf, ids: Vec<String>, socket: PathBuf) {
+    let job = move || probe(signature, agent_dir, ids, socket);
     if let Ok(runtime) = tokio::runtime::Handle::try_current() {
         // The panel tick's git_start uses this pool too; the host-fed snapshot stops old Frank's refresher thread.
         drop(runtime.spawn_blocking(job));
@@ -247,11 +238,9 @@ impl Drop for ClearInFlight {
     }
 }
 
-fn probe(signature: String, path: PathBuf, ids: Vec<String>, busy: Option<u64>, socket: PathBuf) {
+fn probe(signature: String, agent_dir: PathBuf, ids: Vec<String>, socket: PathBuf) {
     let _clear = ClearInFlight;
-    let facts = busy
-        .map(|busy| read_facts(&path, &ids, busy))
-        .unwrap_or_default();
+    let facts = read_facts(&agent_dir, &ids);
     let daemon = if socket_up(&socket) {
         DaemonAvailability::Available
     } else {
@@ -266,11 +255,6 @@ fn probe(signature: String, path: PathBuf, ids: Vec<String>, busy: Option<u64>, 
     PROBE_ANSWERED.notify_one();
 }
 
-/// `metrics.busyTimeoutMs` from the settings under `agent_dir`, `None` when they do not load.
-pub(super) fn busy_timeout_ms(agent_dir: &Path) -> Option<u64> {
-    metrics_read(agent_dir).busy_ms
-}
-
 /// What the panel reads from `settings.toml` for one agent directory: the metrics index path and
 /// the busy timeout (`None` when the file does not load).
 /// Each file `settings::load` reads for an agent directory: the layer in each format, then
@@ -282,7 +266,6 @@ struct MetricsRead {
     agent: PathBuf,
     stamp: Stamp,
     path: PathBuf,
-    busy_ms: Option<u64>,
 }
 
 thread_local! {
@@ -334,22 +317,36 @@ fn metrics_read(agent_dir: &Path) -> MetricsRead {
             agent: agent_dir.to_path_buf(),
             stamp,
             path,
-            busy_ms: loaded
-                .as_ref()
-                .map(|loaded| loaded.settings.get::<MetricsSettings>().busy_timeout_ms),
         };
         *slot = Some(read.clone());
         read
     })
 }
 
-fn read_facts(path: &Path, ids: &[String], busy_timeout_ms: u64) -> HashMap<String, Facts> {
-    if ids.is_empty() || !path.is_file() {
+/// The metrics index path the sidebar feeds read and stamp: the path `metrics_read` resolves, which
+/// follows `metrics.dbPath` when the settings change.
+pub(super) fn metrics_path(agent_dir: &Path) -> PathBuf {
+    metrics_read(agent_dir).path
+}
+
+/// The metrics index under `agent_dir`, located from its settings: the same path as `metrics_read`.
+pub(super) fn metrics_location(agent_dir: &Path) -> anyhow::Result<frank_archive::index::Location> {
+    let file = agent_dir.join(frank_settings::FILE);
+    let settings = frank_settings::load(&file, &file, false)?.settings;
+    Ok(frank_archive::index::Location::of(agent_dir, &settings))
+}
+
+fn read_facts(agent_dir: &Path, ids: &[String]) -> HashMap<String, Facts> {
+    if ids.is_empty() {
         return HashMap::new();
     }
-    let Ok(conn) = frank_archive::index::open(path, busy_timeout_ms) else {
+    let Ok(location) = metrics_location(agent_dir) else {
         return HashMap::new();
     };
+    let Ok(Some(store)) = location.open_read_only() else {
+        return HashMap::new();
+    };
+    let conn = store.conn;
     let Ok(rows) = frank_archive::metrics::query::session_facts(&conn, ids) else {
         return HashMap::new();
     };

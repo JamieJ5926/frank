@@ -90,7 +90,7 @@ pub fn forecast(
                     && value.label == window.account_key
             })
             .map(|index| values.swap_remove(index));
-        let mut row = window_forecast(&window, &climbs, lookback_ms, now_ms);
+        let mut row = window_forecast(&window, &climbs, lookback_ms);
         row.api_usd = plan_value.as_ref().map(|value| value.api_usd);
         row.plan_value = plan_value;
         rows.push(row);
@@ -174,12 +174,13 @@ pub fn forecast(
 
 /// One window's row: its newest reading against 100%, at the points per hour it climbed between the
 /// first and the newest reading in `climbs`. There is no rate until those two readings are at least
-/// half the lookback apart. `frank usage`, `frank accounts` and the Costs page all read this.
+/// half the lookback apart. The run-out time counts from that reading's own observation, not from
+/// now, so an old reading does not project further out than it was. `frank usage`, `frank accounts`
+/// and the Costs page all read this.
 pub fn window_forecast(
     window: &quota::LatestWindow,
     climbs: &[quota::WindowClimb],
     lookback_ms: i64,
-    now_ms: i64,
 ) -> Forecast {
     let per_hour = climbs
         .iter()
@@ -200,7 +201,7 @@ pub fn window_forecast(
         window.used_percent,
         per_hour,
         window.cycle_end_ms,
-        now_ms,
+        window.observed_at_ms,
     )
 }
 

@@ -269,7 +269,10 @@ impl ChatState {
             return;
         };
         let from_ms = branch_from_ms.map_or(from_ms, |floor| floor.min(from_ms));
-        let Ok(conn) = frank_archive::session_archive::open(archive, decision_calls::WRITE_BUSY_TIMEOUT_MS) else {
+        let Ok(conn) = frank_archive::session_archive::open_read_only_at(
+            archive,
+            u32::try_from(decision_calls::WRITE_BUSY_TIMEOUT_MS).unwrap_or(u32::MAX),
+        ) else {
             return;
         };
         let Ok(calls) = decision_calls::in_window(&conn, from_ms, to_ms) else {

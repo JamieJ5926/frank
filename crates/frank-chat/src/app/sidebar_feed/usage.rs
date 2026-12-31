@@ -480,8 +480,6 @@ struct FailuresStamp {
     auth_dir: Option<PathBuf>,
 }
 
-/// Resolved metrics path for one agent directory. `Setup::load` is not a per-tick cost.
-static PLAN_PATH: Mutex<Option<(PathBuf, PathBuf)>> = Mutex::new(None);
 /// The last read's plan limits as the wire rows the panel document carries. Replaced with every read.
 static WIRE_LIMITS: Mutex<Vec<frank_panel_wire::PlanLimit>> = Mutex::new(Vec::new());
 /// The last read's accounts there are now and request failures among them. `None` before the first.
@@ -561,9 +559,7 @@ impl Drop for ClearPlanInFlight {
 
 fn read_plan_limits_job(agent_dir: &Path, seat_hold_secs: u64) {
     let _clear = ClearPlanInFlight;
-    let Some(path) = metrics_path(agent_dir) else {
-        return;
-    };
+    let path = super::sessions::metrics_path(agent_dir);
     // Stamped before any read, so a write that lands during one is seen by the next job.
     let stamp = index_stamp(&path);
     let missing = stamp.0.is_none();
@@ -590,10 +586,7 @@ fn publish_limits_and_balances(agent_dir: &Path, path: &Path, stamp: &IndexStamp
     let (limits, balances) = if missing {
         (Vec::new(), Vec::new())
     } else {
-        let Some(busy) = super::sessions::busy_timeout_ms(agent_dir) else {
-            return;
-        };
-        match read_plan_limits(path, busy, agent_dir) {
+        match read_plan_limits(agent_dir) {
             Ok(read) => read,
             Err(_) => return,
         }
@@ -619,7 +612,7 @@ fn publish_request_failures(agent_dir: &Path, path: &Path, stamp: &IndexStamp, m
     if failures_unchanged(agent_dir, path, stamp, missing) {
         return;
     }
-    let read = match read_request_failures(agent_dir, path, missing) {
+    let read = match read_request_failures(agent_dir, missing) {
         Ok(read) => read,
         Err(_) => {
             *FAILURES_STAMP
@@ -675,11 +668,7 @@ struct FailuresRead {
     failing: Vec<RequestFailure>,
 }
 
-fn read_request_failures(
-    agent_dir: &Path,
-    path: &Path,
-    missing: bool,
-) -> anyhow::Result<FailuresRead> {
+fn read_request_failures(agent_dir: &Path, missing: bool) -> anyhow::Result<FailuresRead> {
     let file = agent_dir.join(frank_settings::FILE);
     let layers = failure_layers(agent_dir);
     let settings = frank_settings::load(&file, &file, false)?.settings;
@@ -687,12 +676,14 @@ fn read_request_failures(
         frank_archive::accounts::auth_dir(settings.auth_dir.as_deref()).map(Path::to_path_buf);
     let files = (layers, auth_dir.as_deref().and_then(auth_dir_stamp));
     let held = failures::held_accounts(agent_dir, settings.auth_dir.as_deref())?;
-    let failing = match super::sessions::busy_timeout_ms(agent_dir) {
-        Some(busy) if !missing => {
-            let conn = frank_archive::index::open(path, busy)?;
-            failures::request_failures(&conn, &held)?
+    let failing = if missing {
+        Vec::new()
+    } else {
+        let location = super::sessions::metrics_location(agent_dir)?;
+        match location.open_read_only()? {
+            Some(store) => failures::request_failures(&store.conn, &held)?,
+            None => Vec::new(),
         }
-        _ => Vec::new(),
     };
     Ok(FailuresRead {
         files,
@@ -721,10 +712,7 @@ fn publish_day_spend(
         remember_day(agent_dir, path, stamp, missing, now_ms);
         return;
     }
-    let Some(busy) = super::sessions::busy_timeout_ms(agent_dir) else {
-        return;
-    };
-    match read_day_spend(path, busy, seat_hold_secs, now_ms) {
+    match read_day_spend(agent_dir, path, seat_hold_secs, now_ms) {
         Ok(()) => remember_day(agent_dir, path, stamp, missing, now_ms),
         Err(_) => clear_day(),
     }
@@ -779,13 +767,27 @@ fn clear_day() {
 
 /// Reads the day and publishes it with the held seat rows and the held longer trends.
 fn read_day_spend(
+    agent_dir: &Path,
     path: &Path,
-    busy_timeout_ms: u64,
     seat_hold_secs: u64,
     now_ms: i64,
 ) -> anyhow::Result<()> {
-    let conn = frank_archive::index::open(path, busy_timeout_ms)?;
-    metrics::ensure_generation(&conn)?;
+    let location = super::sessions::metrics_location(agent_dir)?;
+    // Read-only while the rollup generation is current, so the read never takes the write lock; a
+    // stale generation is rebuilt through the writable open.
+    let store = location.open_read_only()?;
+    let current = match &store {
+        Some(store) => metrics::rollup::readiness::generation_current(&store.conn)?,
+        None => false,
+    };
+    let conn = match store {
+        Some(store) if current => store.conn,
+        _ => {
+            let frank_archive::index::Store { conn, .. } = location.open()?;
+            metrics::ensure_generation(&conn)?;
+            conn
+        }
+    };
     let since_ms = now_ms - DAY_MS as i64;
     let filter = Filter {
         since_ms: Some(since_ms),
@@ -830,18 +832,28 @@ fn publish_seat_spend(agent_dir: &Path, path: &Path, stamp: &IndexStamp, seat_ho
     if !held_seats(path, seat_hold_secs).1 {
         return;
     }
-    let Some(busy) = super::sessions::busy_timeout_ms(agent_dir) else {
-        return;
-    };
     // The rows stay due, so the next job reads again.
-    let _ = read_seat_spend(path, busy, stamp);
+    let _ = read_seat_spend(agent_dir, path, stamp);
 }
 
 /// Reads the seat rows and the longer trend ranges, holds them, and publishes them into the day with
 /// the hour's trend it already has. A failed read of either holds and publishes nothing.
-fn read_seat_spend(path: &Path, busy_timeout_ms: u64, stamp: &IndexStamp) -> anyhow::Result<()> {
-    let conn = frank_archive::index::open(path, busy_timeout_ms)?;
-    metrics::ensure_generation(&conn)?;
+fn read_seat_spend(agent_dir: &Path, path: &Path, stamp: &IndexStamp) -> anyhow::Result<()> {
+    let location = super::sessions::metrics_location(agent_dir)?;
+    // Same read-first shape as the day read: the writable open only for a stale generation.
+    let store = location.open_read_only()?;
+    let current = match &store {
+        Some(store) => metrics::rollup::readiness::generation_current(&store.conn)?,
+        None => false,
+    };
+    let conn = match store {
+        Some(store) if current => store.conn,
+        _ => {
+            let frank_archive::index::Store { conn, .. } = location.open()?;
+            metrics::ensure_generation(&conn)?;
+            conn
+        }
+    };
     let now_ms = Utc::now().timestamp_millis();
     let since_ms = now_ms - DAY_MS as i64;
     let seat_filter = Filter {
@@ -1168,25 +1180,6 @@ fn wire_plan_limits(limits: &[frank_sidebar::PlanLimit]) -> Vec<frank_panel_wire
         .collect()
 }
 
-fn metrics_path(agent_dir: &Path) -> Option<PathBuf> {
-    let mut slot = PLAN_PATH
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(path) = slot
-        .as_ref()
-        .and_then(|(dir, path)| (dir == agent_dir).then(|| path.clone()))
-    {
-        return Some(path);
-    }
-    let path = frank_runtime::runtime::setup::Setup::load(None)
-        .ok()
-        .filter(|setup| setup.agent_dir == agent_dir)
-        .and_then(|setup| setup.index_location().path().ok())
-        .unwrap_or_else(|| agent_dir.join("metrics.sqlite"));
-    *slot = Some((agent_dir.to_path_buf(), path.clone()));
-    Some(path)
-}
-
 fn plan_unchanged(agent_dir: &Path, path: &Path, stamp: &IndexStamp, missing: bool) -> bool {
     PLAN_STAMP
         .lock()
@@ -1207,14 +1200,16 @@ fn remember_plan(stamp: PlanStamp) {
 }
 
 fn read_plan_limits(
-    path: &Path,
-    busy_timeout_ms: u64,
     agent_dir: &Path,
 ) -> anyhow::Result<(
     Vec<frank_sidebar::PlanLimit>,
     Vec<frank_sidebar::BalanceLine>,
 )> {
-    let conn = frank_archive::index::open(path, busy_timeout_ms)?;
+    let location = super::sessions::metrics_location(agent_dir)?;
+    let Some(store) = location.open_read_only()? else {
+        return Ok((Vec::new(), Vec::new()));
+    };
+    let conn = store.conn;
     let windows = frank_archive::metrics::quota::latest_active(&conn)?;
     let file = agent_dir.join(frank_settings::FILE);
     let settings = frank_settings::load(&file, &file, false)?.settings;

@@ -423,7 +423,10 @@ pub fn lane_stats_text<T: Table>(
     json: bool,
     busy_timeout_ms: u64,
 ) -> anyhow::Result<String> {
-    let conn = frank_archive::session_archive::open(path, busy_timeout_ms)?;
+    let conn = frank_archive::session_archive::open_read_only_at(
+        path,
+        u32::try_from(busy_timeout_ms).unwrap_or(u32::MAX),
+    )?;
     let mut stmt = conn.prepare(LANE_ROWS_SQL)?;
     let rows = stmt.query_map((window.0, window.1, BAKE_LABEL_PATTERN), |row| {
         Ok(LaneRow {
@@ -691,7 +694,10 @@ pub fn issues_text<T: Table>(
     json: bool,
     busy_timeout_ms: u64,
 ) -> anyhow::Result<String> {
-    let conn = frank_archive::session_archive::open(path, busy_timeout_ms)?;
+    let conn = frank_archive::session_archive::open_read_only_at(
+        path,
+        u32::try_from(busy_timeout_ms).unwrap_or(u32::MAX),
+    )?;
     let mut stmt = conn.prepare(ISSUES_SQL)?;
     let rows = stmt.query_map([], |row| {
         Ok(IssueRow {

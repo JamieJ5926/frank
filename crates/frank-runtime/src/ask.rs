@@ -143,7 +143,10 @@ pub fn reworded_repeat(
     if !decision.enabled || decision.ask_per_pass == 0 {
         return Ok(None);
     }
-    let conn = session_archive::open(archive, busy_timeout_ms)?;
+    let conn = session_archive::open_read_only_at(
+        archive,
+        u32::try_from(busy_timeout_ms).unwrap_or(u32::MAX),
+    )?;
     let Some((typed, typed_ms, siblings)) =
         session_archive::repeat_siblings(&conn, session_file, entry_id)?
     else {

@@ -51,18 +51,25 @@ async fn report(
 ) -> Result<String> {
     let file = loaded.file;
     let rows = catalog::load_merged(&setup.agent_dir)?;
-    let frank_archive::index::Store { conn, notes } = setup.index_location().open()?;
-    warnings.extend(notes.into_iter().map(|note| format!("frank: {note}")));
-    let windows = quota::latest_active(&conn)?;
-    let balances = quota::latest_balance(&conn)?;
     let now = now_ms() as i64;
-    let values = plan_value::plan_values(&conn, now)?;
     let accounts_settings = setup
         .global_only
         .settings
         .get::<frank_settings::providers::AccountsSettings>();
     let lookback_ms = i64::from(accounts_settings.forecast_lookback_mins) * 60_000;
-    let climbs = quota::window_climb(&conn, now.saturating_sub(lookback_ms))?;
+    // A report only reads, so it opens the index read-only: `open` takes the write lock and fails
+    // while the daemon writes. The reads share one transaction, so percent and pace come from one snapshot.
+    let (windows, balances, values, climbs) = match setup.index_location().open_read_only()? {
+        Some(frank_archive::index::Store { conn, .. }) => {
+            let tx = conn.unchecked_transaction()?;
+            let windows = quota::latest_active(&tx)?;
+            let balances = quota::latest_balance(&tx)?;
+            let values = plan_value::plan_values(&tx, now)?;
+            let climbs = quota::window_climb(&tx, now.saturating_sub(lookback_ms))?;
+            (windows, balances, values, climbs)
+        }
+        None => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
+    };
     let providers = catalog::providers(&setup.agent_dir)?;
     let names = accounts::account_names(&setup.agent_dir);
     let mut table = vec![
@@ -253,13 +260,17 @@ fn hours_left<'a>(
             unknown = true;
             continue;
         }
-        let row = forecast::window_forecast(window, climbs, lookback_ms, now);
+        let row = forecast::window_forecast(window, climbs, lookback_ms);
         match row.outlook {
             Outlook::Out => return "0h".to_owned(),
             Outlook::Unknown => unknown = true,
             Outlook::Flat => {}
             Outlook::RunsOut | Outlook::ResetsFirst => {
                 if let Some(out) = row.runs_out_ms {
+                    // The pace from an old reading put the run-out before now: it is used up by now.
+                    if row.outlook == Outlook::RunsOut && out <= now {
+                        return "0h".to_owned();
+                    }
                     let found = (
                         row.outlook == Outlook::ResetsFirst,
                         out,

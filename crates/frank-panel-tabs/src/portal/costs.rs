@@ -1612,7 +1612,7 @@ fn windows(conn: &Connection, lookback_ms: i64) -> Result<Vec<(String, String, W
             ));
             continue;
         }
-        let estimate = window_forecast(&window, &climbs, lookback_ms, now_ms);
+        let estimate = window_forecast(&window, &climbs, lookback_ms);
         let pace = match estimate.outlook {
             Outlook::Out => Pace::UsedUp,
             Outlook::RunsOut => Pace::RunsOut,
