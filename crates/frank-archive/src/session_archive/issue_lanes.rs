@@ -29,20 +29,22 @@ pub struct IssueLane {
     pub branch: bool,
     /// The repository the lane works in, `lane_facts.target_repo`; `None` when the record names none or there is no record.
     pub repo: Option<String>,
+    /// `lane_runs.deliverable_kind`, what the lane was spawned to deliver; `None` when the record names none or there is no record.
+    pub deliverable_kind: Option<String>,
 }
 
-/// The chat ask a lane is linked to: a `user_asks` row, or a typed ask no row holds, by its text.
+/// The chat ask a lane is linked to: a `user_asks` row, or a typed ask by its text.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AskKey {
     /// The `user_asks` row's id. The lane's `IssueLane::issue` repeats it.
     Row(i64),
-    /// The text of a typed ask no `user_asks` row holds (`ChatAsk::text`); its `IssueLane::issue` is `NO_ASK`.
+    /// The text of the typed ask whose words the lane quotes (`ChatAsk::text`); its `IssueLane::issue` is `NO_ASK`.
     Text(String),
 }
 
 /// The `lane_runs` columns `lane_row` reads, in order, then the repository and the ask: the issue is the ninth,
-/// the repository the tenth, the ask the eleventh.
-const LANE_COLUMNS: &str = "lane_runs.lane, lane_runs.transcript, lane_runs.started_ms, lane_runs.landed, lane_runs.landed_sha, lane_runs.landed_at_ms, lane_runs.outcome, lane_runs.branch, lane_runs.issue, lane_facts.target_repo, lane_runs.ask";
+/// the repository the tenth, the ask the eleventh and the deliverable kind the twelfth.
+const LANE_COLUMNS: &str = "lane_runs.lane, lane_runs.transcript, lane_runs.started_ms, lane_runs.landed, lane_runs.landed_sha, lane_runs.landed_at_ms, lane_runs.outcome, lane_runs.branch, lane_runs.issue, lane_facts.target_repo, lane_runs.ask, lane_runs.deliverable_kind";
 
 /// The tables `LANE_COLUMNS` reads: each lane's record and its facts, which name the repository it works in.
 const LANE_FROM: &str = "lane_runs LEFT JOIN lane_facts ON lane_facts.lane = lane_runs.lane";
@@ -228,9 +230,9 @@ const NO_ASK: i64 = 0;
 
 /// The lanes whose brief's first `ask: ` line, or a relayed message sent to them, quotes a span of at least
 /// `WORD_LINK_MIN` characters (see `quoted_spans`) that a typed ask the user sent before contains: before the lane
-/// started for a brief, before the message was sent for a relay. A span links to the newest such ask that a
-/// `user_asks` row holds, by that row (`AskKey::Row`, as before). When no such row, it links to the newest typed ask
-/// (`ChatAsk::ask`) with the span, by its text (`AskKey::Text`). A lane started when its brief was typed, as
+/// started for a brief, before the message was sent for a relay. A span links to the newest such ask a `user_asks`
+/// row holds, else to the newest typed ask (`ChatAsk::ask`) with the span, by that message's text (`AskKey::Text`):
+/// each distinct typed message is its own row. A lane started when its brief was typed, as
 /// `issue_lanes` has its start when no record exists. Briefs and relays sent at or after `since_ms` are read, the
 /// window `chat_asks` reads its messages in, so every message one can link is in `chats`. `chats` are those
 /// messages, newest first. A relay's quotes were matched when the archive took it in (`relay_links`).
@@ -328,34 +330,26 @@ pub fn word_lanes(conn: &Connection, chats: &[ChatAsk], since_ms: i64) -> anyhow
         else {
             continue;
         };
-        let keys: Vec<AskKey> = if chat.asks.is_empty() {
-            vec![AskKey::Text(chat.text.clone())]
-        } else {
-            chat.asks.iter().map(|&ask| AskKey::Row(ask)).collect()
-        };
-        for key in keys {
-            let issue = match &key {
-                AskKey::Row(ask) => *ask,
-                AskKey::Text(_) => NO_ASK,
-            };
-            let entry = (key, file.clone());
-            if found.contains_key(&entry) {
+        // Each distinct typed message is its own row, so the lane links by the message's text, whether a
+        // `user_asks` row holds the message or not. Linking by the row would put the lane on every row holding a
+        // message that row holds, and a row can hold messages of other words, which are other asks' rows.
+        let entry = (AskKey::Text(chat.text.clone()), file.clone());
+        if found.contains_key(&entry) {
+            continue;
+        }
+        let mut runs: Vec<IssueLane> = on_transcript
+            .query_map(params![file], |row| lane_row(row, NO_ASK))?
+            .collect::<rusqlite::Result<_>>()?;
+        if relay {
+            // A relay reaches only the runs already started when it was sent; an older run never received it.
+            runs.retain(|run| run.started_ms.is_some_and(|at| at <= started_ms));
+            if runs.is_empty() {
                 continue;
             }
-            let mut runs: Vec<IssueLane> = on_transcript
-                .query_map(params![file], |row| lane_row(row, issue))?
-                .collect::<rusqlite::Result<_>>()?;
-            if relay {
-                // A relay reaches only the runs already started when it was sent; an older run never received it.
-                runs.retain(|run| run.started_ms.is_some_and(|at| at <= started_ms));
-                if runs.is_empty() {
-                    continue;
-                }
-            } else if runs.is_empty() {
-                runs.push(brief_lane(issue, file.clone(), started_ms));
-            }
-            found.insert(entry, runs);
+        } else if runs.is_empty() {
+            runs.push(brief_lane(NO_ASK, file.clone(), started_ms));
         }
+        found.insert(entry, runs);
     }
     Ok(runs_of(found).collect())
 }
@@ -417,6 +411,7 @@ fn brief_lane(issue: i64, transcript: String, started_ms: i64) -> IssueLane {
         outcome: None,
         branch: false,
         repo: None,
+        deliverable_kind: None,
     }
 }
 
@@ -474,6 +469,7 @@ fn lane_row(row: &Row<'_>, issue: i64) -> rusqlite::Result<IssueLane> {
         outcome: row.get(6)?,
         branch: branch.is_some_and(|branch| !branch.is_empty()),
         repo: repo.filter(|repo| !repo.is_empty()),
+        deliverable_kind: row.get::<_, Option<String>>(11)?.filter(|kind| !kind.is_empty()),
     })
 }
 

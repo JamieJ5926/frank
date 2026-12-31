@@ -2,8 +2,9 @@
 //! `gate.statusMilestone` gets a row, and so does each chat ask the user typed since the start date: the local day
 //! after the earliest issue whose text names `(last <date>)`. A row has its state, when it was asked, when a lane
 //! started and landed, whether the installed build has the landing, and its cost. Done means a closed issue GitHub
-//! completed, a chat ask whose own record is done, or one no lane is linked to that a reply answered; a landing alone
-//! is part landed, never done.
+//! completed, a chat ask whose own record is done, one no lane is linked to that a reply answered, or a chat ask whose
+//! linked jobs ended with their report and either a reply answered it or every job's deliverable is not code; a
+//! landing alone is part landed, never done.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
@@ -49,7 +50,7 @@ const HEADER: [&str; 8] = ["id", "ask", "asked last", "state", "started", "lande
 /// The lines under the table: what its id, state and cost columns mean.
 const LEGEND: [&str; 3] = [
     "id: #N is a GitHub issue; a bare number is a chat ask's first `ask: N` row (a lane brief may name a later repeat); `-` when it has none.",
-    "state: done = closed as completed on GitHub, or a chat ask whose record is done, or whose reply answered it and whose linked jobs all ended with their report; part landed = a lane landed and no newer branch work is outstanding; running; stuck, with the reason (a lane stopped short, or a chat ask's record is waiting, paused or blocked/stopped even with no linked lane); not started = no lane; open = a chat ask with no linked lane whose carried record is still open, whatever a reply says. no job on record = a chat ask with no linked lane, no open record, and no reply that answers it.",
+    "state: done = closed as completed on GitHub, or a chat ask whose record is done, or whose reply answered it and whose linked jobs all ended with their report, or whose linked jobs all ended with their report and their deliverable is not code; part landed = a lane landed and no newer branch work is outstanding; running; stuck, with the reason (a lane stopped short, or a chat ask's record is waiting, paused or blocked/stopped even with no linked lane); not started = no lane; open = a chat ask with no linked lane whose carried record is still open, whatever a reply says. no job on record = a chat ask with no linked lane, no open record, and no reply that answers it.",
     "cost: the spend of the row's lanes and their run trees, each transcript counted once; `-` when the row has no lane or the archive was not read.",
 ];
 
@@ -174,6 +175,7 @@ pub async fn run<T: Table>(
                         outcome: None,
                         branch: row.branch.is_some(),
                         repo: row.project.clone(),
+                        deliverable_kind: None,
                     });
                 }
             }
@@ -212,7 +214,7 @@ pub async fn run<T: Table>(
                     }
                 },
             };
-            asked.retain(|(_, lane)| belongs(lane, index.of(lane), &project, &workspace));
+            asked.retain(|(_, lane)| chat_lane(lane, index.of(lane), &project, &workspace, &folder_text));
             let roots: Vec<String> = lanes
                 .iter()
                 .chain(asked.iter().map(|(_, lane)| lane))
@@ -703,6 +705,12 @@ fn in_workspace(transcript: &str, workspace: &str) -> bool {
     transcript.split('/').any(|part| part == workspace)
 }
 
+/// Whether an archive lane is a job of this project's chat: its transcript is in the chat's own session folder, or
+/// the lane belongs to the project by `belongs`. A task the chat spawns counts wherever its repository is.
+fn chat_lane(lane: &IssueLane, daemon: Option<&LaneRow>, project: &Path, workspace: &str, folder: &str) -> bool {
+    Path::new(&lane.transcript).starts_with(folder) || belongs(lane, daemon, project, workspace)
+}
+
 /// A session file's path without a `.zst` ending.
 fn plain(path: &Path) -> String {
     let text = path.to_string_lossy().into_owned();
@@ -853,14 +861,39 @@ fn settled(lanes: &[Joined]) -> bool {
     })
 }
 
+/// Whether every linked job's deliverable is something other than code: a research, vault or verify job's report is
+/// its finished work, so it needs no landing. A lane with no recorded deliverable kind is not counted.
+fn not_code(lanes: &[Joined]) -> bool {
+    !lanes.is_empty()
+        && lanes.iter().all(|joined| {
+            matches!(joined.lane.deliverable_kind.as_deref(), Some(kind) if kind != "code")
+        })
+}
+
 /// Whether every linked job was research or review: no writer ran, so a build request has not been built.
 fn research_only(lanes: &[Joined]) -> bool {
     lanes.iter().all(|joined| matches!(joined.lane.outcome.as_deref(), Some("read-only" | "verdict" | "yielded" | "last-message")))
 }
 
-/// Whether the ask's first verb asks for a change to be built, after the polite lead-ins (`can we`, `please`...).
-/// Only such a request is held back when research alone ran: a question about research is done when answered.
+/// Whether any sentence of the ask opens with a verb asking for a change to be built, after the polite lead-ins
+/// (`can we`, `please`...). The ask's start, each line's start, and the start after `.`, `!` or `?` and whitespace
+/// count, so text pasted ahead of a request does not hide it. Only such a request is held back when research alone
+/// ran: a question about research is done when answered.
 fn asks_a_build(text: &str) -> bool {
+    let mut starts = vec![text];
+    let mut rest = text;
+    while let Some(at) = rest.find(|c: char| matches!(c, '\n' | '.' | '!' | '?')) {
+        let after = &rest[at + 1..];
+        if rest[at..].starts_with('\n') || after.starts_with(char::is_whitespace) {
+            starts.push(after);
+        }
+        rest = after;
+    }
+    starts.into_iter().any(opening_build_verb)
+}
+
+/// Whether the text's first verb, after the polite lead-ins, asks for a change to be built.
+fn opening_build_verb(text: &str) -> bool {
     const LEAD_INS: [&str; 10] = ["also ", "please ", "can we ", "could we ", "can you ", "could you ", "we need to ", "let's ", "ok ", "we should "];
     const BUILD_VERBS: [&str; 12] = ["build", "implement", "fix", "ship", "land", "merge", "patch", "write", "add", "change", "make", "deploy"];
     let mut rest = text.trim().to_lowercase();
@@ -907,7 +940,12 @@ fn chat_state(
             TodoStatus::Pending | TodoStatus::InProgress => {}
         }
     }
-    if !lanes.is_empty() && landed.is_none() && row.answered && settled(lanes) && !(asks_a_build(&row.text) && research_only(lanes)) {
+    if !lanes.is_empty()
+        && landed.is_none()
+        && settled(lanes)
+        && !(asks_a_build(&row.text) && research_only(lanes))
+        && (row.answered || not_code(lanes))
+    {
         return State::of(Kind::Done);
     }
     if !lanes.is_empty() {
@@ -1043,6 +1081,9 @@ fn chat_rows(chats: Vec<ChatAsk>, records: &BTreeMap<String, Vec<AskRecord>>, si
         return Vec::new();
     };
     let carried = carried_asks(records);
+    // A typed message that is no ask (`ChatAsk::ask`), such as an acknowledgement, gives no row, even when a
+    // carried record exists for its words: an acknowledgement asks for nothing.
+    let not_asks: BTreeSet<String> = chats.iter().filter(|chat| !chat.ask).map(|chat| words(&chat.text)).collect();
     let ask_of = |said: &str| carried.get(said).map_or(said, |known| known.ask.as_str()).to_owned();
     // Each row by its words.
     let mut rows: BTreeMap<String, ChatRow> = BTreeMap::new();
@@ -1070,6 +1111,9 @@ fn chat_rows(chats: Vec<ChatAsk>, records: &BTreeMap<String, Vec<AskRecord>>, si
         .filter(|record| !record.note.as_deref().is_some_and(|note| note.starts_with(JOINED_NOTE)));
     for record in asked {
         let said = words(&record.goal.objective);
+        if not_asks.contains(&said) {
+            continue;
+        }
         // The time of a message is its own; a record dates only words that no message has.
         let typed = by_words.contains(&said);
         // The row of the message that holds these words, when one does; else the row of the ask they stand for.
