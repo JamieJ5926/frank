@@ -9,7 +9,7 @@
 # Values: `rust` (in-process Rust kernel), `ipython` (IPython kernel, on demand
 # only), `shell` (shell out to python3, no kernel).
 #
-# From FRANK-EVAL-KERNEL-SPIKE-1018 section 6: the Rust tier for pots and
+# From FRANK-EVAL-KERNEL-SPIKE-1018 section 6: the Rust tier for Frank units and
 # leaves, IPython on demand for the root. Both live here as data, so changing a
 # default is an edit to this file and never a code change.
 
@@ -19,5 +19,5 @@ lane = "rust"
 
 [roles]
 # Per-role pin, checked before `defaults.lane`. The root keeps full Python and
-# JS kernels as an external adapter off the pots' path.
+# JS kernels as an external adapter off the Frank units' path.
 root = "ipython"

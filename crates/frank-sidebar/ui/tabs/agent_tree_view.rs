@@ -1,6 +1,6 @@
 //! Daemon-backed Agents tab view derivations.
 //!
-//! The Agents tab renders the nested `root -> pots -> workers` tree the daemon
+//! The Agents tab renders the nested `root -> Frank units -> workers` tree the daemon
 //! answers on its `agent_tree` op. `super::agent_subscribe` folds those wire
 //! rows into `super::agents::Node`s; the folding is per-row. This module holds
 //! the view-side arithmetic that needs the whole tree rather than one node:

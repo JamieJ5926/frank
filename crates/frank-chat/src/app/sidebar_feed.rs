@@ -43,7 +43,7 @@ impl super::Ui<'_> {
         providers::publish(self);
     }
 
-    /// Returns true when an Agents pot row first appeared on this publish.
+    /// Returns true when an Agents Frank unit row first appeared on this publish.
     ///
     /// A tab's publisher runs only while the docked or popup column draws that tab, the same test
     /// `panel.rs` makes for Sessions: `active_tab` is the tab the column paints. A hidden tab is not

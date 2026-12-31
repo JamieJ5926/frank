@@ -26,7 +26,7 @@ use crate::ui::theme::{PROGRESS_KEY_EMPTY, PROGRESS_KEY_FILLED};
 
 #[path = "agents_bar.rs"]
 mod agents_bar;
-use agents_bar::{bar_and_percent, pot_stops};
+use agents_bar::{bar_and_percent, frank_stops};
 #[path = "agents_machine.rs"]
 mod agents_machine;
 #[path = "agents_tree.rs"]
@@ -101,10 +101,10 @@ pub enum ProgressStyle {
     Rail,
 }
 
-/// A pot's stage on the fixed path, in path order. The stage is the feed's reading of the lane; its
+/// A Frank unit's stage on the fixed path, in path order. The stage is the feed's reading of the lane; its
 /// percent is its place on the path, from 0 at Working to 100 at Landed.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum PotStage {
+pub enum FrankStage {
     Working,
     Queued,
     Building,
@@ -114,7 +114,7 @@ pub enum PotStage {
     Landed,
 }
 
-impl PotStage {
+impl FrankStage {
     /// The stages on the path.
     const COUNT: usize = 7;
 
@@ -155,15 +155,15 @@ pub struct ProgressLook {
     /// Cells in a rail.
     pub rail_cells: usize,
     /// The HUD strip line. `{pct}` is the mean percent over every agent row, `{slowest}` the percent
-    /// of the slowest running pot.
+    /// of the slowest running Frank unit.
     pub hud_strip_format: String,
 }
 
 /// The numbers the HUD strip line is built from, computed by the feed each paint.
-pub struct PotStrip {
+pub struct FrankStrip {
     /// Mean percent over every agent row.
     pub mean: u32,
-    /// Percent of the running pot with the lowest percent, when one runs.
+    /// Percent of the running Frank unit with the lowest percent, when one runs.
     pub slowest: Option<u32>,
 }
 
@@ -195,7 +195,7 @@ pub(crate) struct State {
     screenful: usize,
     /// `z`: fold every settled section, not only one taller than the pane. Off by default.
     fold_settled: bool,
-    /// `a`: lift the active rows of every pot, batch and section to the top, order otherwise kept. Off by default.
+    /// `a`: lift the active rows of every Frank unit, batch and section to the top, order otherwise kept. Off by default.
     lift_active: bool,
     /// The one prepared-rows slot: a redraw with an equal key replays it instead of cloning, regrouping and formatting every row.
     prepared: Option<PreparedRows>,
@@ -217,13 +217,13 @@ struct ProgressState {
     style: ProgressStyle,
     hud_strip: bool,
     look: ProgressLook,
-    pot_progress: HashMap<String, PotStage>,
-    strip: Option<PotStrip>,
+    frank_progress: HashMap<String, FrankStage>,
+    strip: Option<FrankStrip>,
 }
-/// The pot progress state. The feed fills it on its own thread while the tab paints on the main
+/// The Frank unit progress state. The feed fills it on its own thread while the tab paints on the main
 /// thread, so it is one process-wide lock, not a per-thread cell.
 static PROGRESS: LazyLock<Mutex<ProgressState>> = LazyLock::new(|| {
-    Mutex::new(ProgressState { style: ProgressStyle::Off, hud_strip: false, look: ProgressLook::default(), pot_progress: HashMap::new(), strip: None })
+    Mutex::new(ProgressState { style: ProgressStyle::Off, hud_strip: false, look: ProgressLook::default(), frank_progress: HashMap::new(), strip: None })
 });
 
 /// The host root's model and the key-hint text. The chat sets each before a
@@ -268,9 +268,9 @@ pub fn set_progress(style: ProgressStyle, hud_strip: bool, look: ProgressLook) {
     });
 }
 
-pub fn set_pot_progress(map: HashMap<String, PotStage>, strip: Option<PotStrip>) {
+pub fn set_frank_progress(map: HashMap<String, FrankStage>, strip: Option<FrankStrip>) {
     write_progress(|state| {
-        state.pot_progress = map;
+        state.frank_progress = map;
         state.strip = strip;
     });
 }
@@ -281,7 +281,7 @@ pub fn set_cancel_ask(ask: Option<(String, String)>) {
     STATE.with(|cell| cell.borrow_mut().cancel_ask = ask);
 }
 
-/// Whether anything shows pot progress: the Agents bars or rail, or the HUD strip. When nothing does,
+/// Whether anything shows Frank unit progress: the Agents bars or rail, or the HUD strip. When nothing does,
 /// the feed skips reading the session journals.
 pub fn progress_wanted() -> bool {
     read_progress(|state| {
@@ -289,8 +289,8 @@ pub fn progress_wanted() -> bool {
     })
 }
 
-/// The HUD strip line, when the theme's `panelHudProgress` is `strip` and a pot is known, built from
-/// the look's `hud_strip_format`. `{slowest}` is empty when no pot runs.
+/// The HUD strip line, when the theme's `panelHudProgress` is `strip` and a Frank unit is known, built from
+/// the look's `hud_strip_format`. `{slowest}` is empty when no Frank unit runs.
 pub fn progress_strip_text() -> Option<String> {
     read_progress(|state| {
         if !state.hud_strip {
@@ -308,15 +308,15 @@ pub fn progress_strip_text() -> Option<String> {
     })
 }
 
-/// A row's measure is its pot stage's percent. A row with no stage (`None`) has no measure, so it draws
+/// A row's measure is its Frank unit stage's percent. A row with no stage (`None`) has no measure, so it draws
 /// no bar and no percent.
-pub fn pot_pct(stage: Option<PotStage>) -> Option<u32> {
-    stage.map(PotStage::pct)
+pub fn frank_pct(stage: Option<FrankStage>) -> Option<u32> {
+    stage.map(FrankStage::pct)
 }
 
-fn get_pot_progress(id: &str) -> Option<PotStage> {
+fn get_frank_progress(id: &str) -> Option<FrankStage> {
     read_progress(|state| {
-        state.pot_progress.get(id).copied()
+        state.frank_progress.get(id).copied()
     })
 }
 
@@ -326,7 +326,7 @@ fn batch_pct(node: &Node) -> Option<u32> {
     let measured: Vec<u32> = node
         .kids
         .iter()
-        .filter_map(|kid| pot_pct(get_pot_progress(&kid.id)))
+        .filter_map(|kid| frank_pct(get_frank_progress(&kid.id)))
         .collect();
     // Every child must have a measure: one finished child would otherwise read as the batch's 100%.
     if measured.is_empty() || measured.len() != node.kids.len() {
@@ -511,9 +511,9 @@ fn empty_state(view: AgentsView, scope: Option<&Path>) -> Paragraph<'static> {
     }
 }
 
-/// True when `seat` runs the pot role.
-pub fn is_pot_seat(seat: &str) -> bool {
-    seat_role(seat) == "pot"
+/// True when `seat` runs the Frank unit role.
+pub fn is_unit_seat(seat: &str) -> bool {
+    seat_role(seat) == "frank"
 }
 
 /// Whether a seat is a reviewer (`reviewer`, `frank-reviewer`, `frank-reviewer-fast`).
@@ -1015,7 +1015,7 @@ fn running_under(node: &Node) -> usize {
 }
 
 /// The running agents a standing chat's row counts: those under it. Of its sections only the host root's Workers
-/// section holds the chat's own agents; the state sections hold other lanes and are skipped. The host root's own pots
+/// section holds the chat's own agents; the state sections hold other lanes and are skipped. The host root's own Frank units
 /// sit directly under it, so they count as any row does.
 fn chat_running(node: &Node) -> usize {
     node.kids
@@ -1249,7 +1249,7 @@ fn progress_inputs_from(previous: &ProgressInputs) -> ProgressInputs {
         let leaf: BTreeMap<String, Option<u32>> = previous
             .leaf
             .keys()
-            .map(|id| (id.clone(), pot_pct(state.pot_progress.get(id).copied())))
+            .map(|id| (id.clone(), frank_pct(state.frank_progress.get(id).copied())))
             .collect();
         let batches: BTreeMap<String, (Vec<String>, Option<u32>)> = previous
             .batches
@@ -1279,7 +1279,7 @@ fn progress_snapshot(every: &Flat) -> ProgressInputs {
         for (node, ..) in every {
             if node.kind == Kind::Batch {
                 let kids: Vec<String> = node.kids.iter().map(|kid| kid.id.clone()).collect();
-                let measured: Vec<u32> = kids.iter().filter_map(|kid| pot_pct(state.pot_progress.get(kid).copied())).collect();
+                let measured: Vec<u32> = kids.iter().filter_map(|kid| frank_pct(state.frank_progress.get(kid).copied())).collect();
                 let measure = if measured.is_empty() || measured.len() != kids.len() {
                     None
                 } else {
@@ -1287,7 +1287,7 @@ fn progress_snapshot(every: &Flat) -> ProgressInputs {
                 };
                 batches.insert(node.id.clone(), (kids, measure));
             } else {
-                leaf.entry(node.id.clone()).or_insert_with(|| pot_pct(state.pot_progress.get(&node.id).copied()));
+                leaf.entry(node.id.clone()).or_insert_with(|| frank_pct(state.frank_progress.get(&node.id).copied()));
             }
         }
         ProgressInputs { style: state.style, look: state.look.clone(), leaf, batches }
@@ -1415,7 +1415,7 @@ fn row_parts(
         (Kind::Lane, _) if node.action == REVIVE_HINT => Color::Indexed(245),
         _ => Color::Indexed(250),
     };
-    // The host root row shows the chat's model, and nothing when the chat has none. Pot and worker rows
+    // The host root row shows the chat's model, and nothing when the chat has none. Frank unit and worker rows
     // show their own model; batch and root rows show none. Below 100 columns the tag drops its provider and brackets.
     let is_host_root = depth == 0 && node.id == "root/host";
     let short = width < 100;
@@ -1449,11 +1449,11 @@ fn row_parts(
         let pct = if node.kind == Kind::Batch {
             batch_pct(node)
         } else {
-            pot_pct(get_pot_progress(&node.id))
+            frank_pct(get_frank_progress(&node.id))
         };
-        // A lane that is not a unit (not a pot seat, not a batch) with no measure draws its state word in the
-        // cells' place: no bar, no percent. A pot seat with no stage (failed or cancelled) draws nothing.
-        if pct.is_none() && node.kind != Kind::Batch && !is_pot_seat(&node.seat) {
+        // A lane that is not a unit (not a Frank unit seat, not a batch) with no measure draws its state word in the
+        // cells' place: no bar, no percent. A Frank unit seat with no stage (failed or cancelled) draws nothing.
+        if pct.is_none() && node.kind != Kind::Batch && !is_unit_seat(&node.seat) {
             vec![Span::raw(" "), Span::raw(state)]
         } else {
             progress_spans(progress_style, state, pct)
@@ -2009,7 +2009,7 @@ pub(crate) const KEEP_COLOURS: Modifier = Modifier::from_bits_retain(1 << 15);
 /// The progress cells after a row: a bar of the look's `bar_width` cells with its percent, or a rail of
 /// `rail_cells` cells with the cells up to the row's stage lit. A row with no stage draws nothing, so it carries
 /// no bar and no percent.
-fn progress_spans(style: ProgressStyle, pot_state: &str, pct: Option<u32>) -> Vec<Span<'static>> {
+fn progress_spans(style: ProgressStyle, frank_state: &str, pct: Option<u32>) -> Vec<Span<'static>> {
     let Some(pct) = pct else {
         return Vec::new();
     };
@@ -2017,7 +2017,7 @@ fn progress_spans(style: ProgressStyle, pot_state: &str, pct: Option<u32>) -> Ve
         ProgressStyle::Bars => {
             let width = read_progress(|state| state.look.bar_width);
             let mut spans = vec![Span::raw(" ")];
-            spans.extend(bar_and_percent(pct, width, pot_stops(pot_state)));
+            spans.extend(bar_and_percent(pct, width, frank_stops(frank_state)));
             spans
         }
         ProgressStyle::Rail => read_progress(|state| {
@@ -2065,7 +2065,7 @@ fn folds_by_default(n: &Node, st: &State) -> bool {
     if any_active(&n.kids) {
         return false;
     }
-    // `z` closes every pot and section with nothing active under it; a root stays open.
+    // `z` closes every Frank unit and section with nothing active under it; a root stays open.
     let closed_by_z = st.fold_settled && (n.id.contains("/section/") || (n.kind == Kind::Lane && !is_structure(&n.id)));
     closed_by_z || (SETTLED.iter().any(|tail| n.id.ends_with(tail)) && drawn_below(n, st) > st.screenful)
 }
@@ -2124,7 +2124,7 @@ pub(super) fn state_color(s: &str) -> Color {
 pub(super) fn seat_role(seat: &str) -> &str {
     match seat.strip_prefix("frank-").unwrap_or(seat) {
         "poteto-agent-deep" => "deep",
-        "poteto-agent" => "pot",
+        "poteto-agent" | "pot" | "frank" => "frank",
         "lead" => "lead",
         role => role,
     }
@@ -2176,7 +2176,7 @@ fn node_label(n: &Node) -> String {
             } else if n.seat.is_empty() {
                 n.name.clone()
             } else {
-                let seat = n.seat.replace("frank-", "f·").replace("poteto-agent", "unit");
+                let seat = n.seat.replace("frank-", "f·").replace("poteto-agent", "unit").replace("frank", "unit");
                 if config::agents_playbook_tag() {
                     let playbook = n.playbook.as_deref().unwrap_or("-");
                     format!("{}  ⟨{seat} · {playbook}⟩", n.name)
@@ -2308,8 +2308,8 @@ fn child_dots(n: &Node, cap: usize) -> String {
     }
     out
 }
-/// A batch's state is its members' derived state. With `panel.waitingView` off, a pot in `wait` with a running
-/// or gating child also shows `run`, since the child is doing the work the pot waits on. Any other row shows its own.
+/// A batch's state is its members' derived state. With `panel.waitingView` off, a Frank unit in `wait` with a running
+/// or gating child also shows `run`, since the child is doing the work the Frank unit waits on. Any other row shows its own.
 pub(super) fn node_state(n: &Node) -> &'static str {
     if n.kind == Kind::Batch {
         derive_state(&n.kids.iter().map(|x| x.state).collect::<Vec<_>>())

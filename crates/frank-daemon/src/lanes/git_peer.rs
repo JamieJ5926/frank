@@ -473,7 +473,7 @@ pub fn push_fetched_head(cwd: &Path, sha: &str, branch: &str, stall: Duration) -
 }
 
 /// Fetches commit `commit` from the peer's checkout into `reference` here, returning the commit it
-/// now names. The commit is named by sha, because a pot's worktree is on its unit branch, not on the
+/// now names. The commit is named by sha, because a Frank unit's worktree is on its unit branch, not on the
 /// lane's `frank/lane/<id>`: the sha is the head the machine reported. The leading `+` lets a repeat
 /// move `reference` onto the same commit again.
 pub fn fetch_commit(

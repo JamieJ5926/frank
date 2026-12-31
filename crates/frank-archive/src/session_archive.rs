@@ -1192,7 +1192,7 @@ pub fn open(path: &Path, busy_timeout_ms: u64) -> anyhow::Result<Connection> {
         "CREATE INDEX IF NOT EXISTS session_messages_nz_time ON session_messages(datetime(timestamp_ms/1000,'unixepoch','+13 hours'))",
         [],
     )?;
-    // regress.py's load_pot_fanout runs SELECT DISTINCT lane FROM session_messages WHERE
+    // regress.py's load_frank_fanout runs SELECT DISTINCT lane FROM session_messages WHERE
     // tool IN ('task','inspect_many') AND lane IS NOT NULL, which otherwise scans session_messages.
     tx.execute(
         "CREATE INDEX IF NOT EXISTS session_messages_tool_lane ON session_messages(tool, lane) \
@@ -3151,8 +3151,8 @@ UPDATE lane_runs SET unit = found.unit FROM found
 WHERE lane_runs.lane = found.lane AND lane_runs.unit IS NOT found.unit
 ");
 
-/// Fills `review_runs.parent_unit` from the spawning lane's unit. It runs after `MARK_LANDED`: a pot's
-/// unit is set when a `landing_log` row names it, after its reviewers were ingested. A pot with neither a
+/// Fills `review_runs.parent_unit` from the spawning lane's unit. It runs after `MARK_LANDED`: a Frank unit's
+/// unit is set when a `landing_log` row names it, after its reviewers were ingested. A Frank unit with neither a
 /// `fix/` branch nor a `landing_log` row has no unit, so its reviewers stay NULL.
 const FILL_PARENT_UNITS: &str = "UPDATE review_runs SET parent_unit = (SELECT p.unit FROM lane_runs l JOIN lane_runs p ON p.lane = l.parent WHERE l.lane = review_runs.lane) WHERE parent_unit IS NULL";
 

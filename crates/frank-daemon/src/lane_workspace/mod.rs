@@ -64,7 +64,7 @@ pub struct LaneWorkspaceRequest {
     /// local branch the checkout sits on; a checkout with no remote starts at its `HEAD`. A failed
     /// fetch starts at the last fetched tip, else at `HEAD`, and the lane is told. A source
     /// inside another lane's worktree starts at that worktree's `HEAD` instead, so a worker builds on
-    /// the commits its pot made. A read-only lane with a base gets its own worktree at that commit
+    /// the commits its Frank unit made. A read-only lane with a base gets its own worktree at that commit
     /// instead of sharing the checkout; with no base and not `isolated` it starts at no commit and
     /// reads `source` as it stands.
     pub base: Option<String>,
@@ -1633,7 +1633,7 @@ pub(crate) fn resolve_placed_base(
 
 /// Whether `repo` is a lane's own worktree, `<root>/<lane-id>/wt`, with `root` the lanes root the
 /// source sits under: the daemon's current `workspace_root`, or the older root its row's worktree
-/// still sits under. The pot that spawned such a lane committed the work the lane must build on, and
+/// still sits under. The Frank unit that spawned such a lane committed the work the lane must build on, and
 /// the remote's default branch does not have that work yet. `repo` comes canonical from `repo_place`,
 /// so `root` is canonicalized to match.
 fn is_lane_worktree(repo: &Path, root: &Path) -> bool {

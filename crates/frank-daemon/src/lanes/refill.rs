@@ -1666,7 +1666,7 @@ pub(super) fn arm(rt: &Rc<LaneRuntime>, delay: Duration) {
     });
 }
 
-/// The machine's room for one more lane: disk over the floor, load under the ceiling, and, when `lanes.refillMaxWaiting` is set, fewer builds waiting for a build slot than that; the first failing measurement names itself. Slots are not a launch gate (an earlier issue): at 0 a pot launches while every slot is taken and queues in `tools/build-slot.sh`; a nonzero key holds the next unit while that many builds wait.
+/// The machine's room for one more lane: disk over the floor, load under the ceiling, and, when `lanes.refillMaxWaiting` is set, fewer builds waiting for a build slot than that; the first failing measurement names itself. Slots are not a launch gate (an earlier issue): at 0 a Frank unit launches while every slot is taken and queues in `tools/build-slot.sh`; a nonzero key holds the next unit while that many builds wait.
 fn room(rt: &Rc<LaneRuntime>, lanes: &LanesSettings, waiting: usize) -> Result<(), String> {
     let Some(slot_dir) = rt.slot_dir() else {
         return Err("gate.slotDir does not resolve".to_owned());

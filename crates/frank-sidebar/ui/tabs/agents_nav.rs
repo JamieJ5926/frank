@@ -30,7 +30,7 @@ pub(super) fn jump_to_end(last: bool) -> bool {
         true
     })
 }
-/// `a`: each pot, batch and section keeps its rows in order, with the rows that hold work moved to the top. Drops no row.
+/// `a`: each Frank unit, batch and section keeps its rows in order, with the rows that hold work moved to the top. Drops no row.
 pub(super) fn lift_active_rows(roots: Vec<Node>) -> Vec<Node> {
     roots.into_iter().map(lift_node).collect()
 }
@@ -46,23 +46,23 @@ fn holds_active(node: &Node) -> bool {
     agent_subscribe::is_active(node_state(node)) || node.kids.iter().any(holds_active)
 }
 
-/// `z`: a pot folds its settled children, one seat at a time, into one closed batch row per seat (a seat of one
-/// too); its active children stay open. Recurses through the tree; roots and sections are not pots.
+/// `z`: a Frank unit folds its settled children, one seat at a time, into one closed batch row per seat (a seat of one
+/// too); its active children stay open. Recurses through the tree; roots and sections are not Frank units.
 pub(super) fn fold_settled_rows(roots: Vec<Node>) -> Vec<Node> {
     roots.into_iter().map(fold_settled_node).collect()
 }
 
 fn fold_settled_node(mut node: Node) -> Node {
     node.kids = node.kids.into_iter().map(fold_settled_node).collect();
-    let is_pot = node.kind == Kind::Lane && !is_structure(&node.id);
-    if is_pot && !node.kids.is_empty() {
+    let is_frank = node.kind == Kind::Lane && !is_structure(&node.id);
+    if is_frank && !node.kids.is_empty() {
         node.kids = batch_by_seat(&node.id, node.kids);
     }
     node
 }
 
 /// Active kids and existing batches stay as they are; the settled kids of each seat become one closed batch row.
-fn batch_by_seat(pot_id: &str, kids: Vec<Node>) -> Vec<Node> {
+fn batch_by_seat(frank_id: &str, kids: Vec<Node>) -> Vec<Node> {
     let mut out = Vec::with_capacity(kids.len());
     let mut groups: BTreeMap<String, Vec<Node>> = BTreeMap::new();
     for kid in kids {
@@ -73,17 +73,17 @@ fn batch_by_seat(pot_id: &str, kids: Vec<Node>) -> Vec<Node> {
         }
     }
     for (seat, members) in groups {
-        out.push(settled_batch(pot_id, &seat, members));
+        out.push(settled_batch(frank_id, &seat, members));
     }
     out
 }
 
-fn settled_batch(pot_id: &str, seat: &str, members: Vec<Node>) -> Node {
+fn settled_batch(frank_id: &str, seat: &str, members: Vec<Node>) -> Node {
     let count = members.len();
     let short_seat = seat.strip_prefix("frank-").unwrap_or(seat);
     let model = members.iter().find(|member| !member.model.is_empty()).map(|member| member.model.clone()).unwrap_or_default();
     Node {
-        id: format!("batch/{pot_id}/{short_seat}/{count}"),
+        id: format!("batch/{frank_id}/{short_seat}/{count}"),
         kind: Kind::Batch,
         name: format!("{count}x {short_seat}"),
         seat: short_seat.into(),
@@ -139,11 +139,11 @@ pub(super) fn waiting_view(roots: Vec<Node>) -> Vec<Node> {
 }
 
 fn waiting(mut node: Node) -> Option<Node> {
-    // Read before the kids are filtered: a pot whose child runs shows run (`node_state`), not wait.
+    // Read before the kids are filtered: a Frank unit whose child runs shows run (`node_state`), not wait.
     let shows_wait = !node.id.contains("/section/") && agent_subscribe::is_waiting(node_state(&node));
     node.kids = node.kids.into_iter().filter_map(waiting).collect();
     // A lane is kept in its own `wait` state, and every row above one stays so the wait sits under
-    // its batch, section or pot.
+    // its batch, section or Frank unit.
     // A standing chat's row stays in this view too, quiet or not.
     let keep = !node.kids.is_empty() || shows_wait || node.chat.is_some();
     keep.then(|| single_row(node))

@@ -194,7 +194,7 @@ pub fn reviewers_line_applies(
 
 /// Refuses a spawn the spawning seat's `spawns` list forbids. `spawner` is that seat's name, so
 /// the refusal says which seat refused and what it allows. The panel sentence is added only when
-/// `seat` is the review seat, because the pot that briefed the spawner spawns the panel.
+/// `seat` is the review seat, because the Frank unit that briefed the spawner spawns the panel.
 /// A seat the spawner's own `spawns` list names starts even when it is switched off, since the role
 /// that lists it asked for it; a type the list does not name, or a spawner with no list (the root
 /// chat), still gets the switched-off refusal.

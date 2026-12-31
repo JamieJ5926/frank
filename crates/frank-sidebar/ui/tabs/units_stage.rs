@@ -255,8 +255,8 @@ fn derive_one(u: &UnitRow, inp: &StageInputs, today: NaiveDate) -> Option<UnitSt
 }
 
 /// A wait holds for `unit` when its holder is the unit, or the gate of it (`gate-<unit>`, or a
-/// gate-run name `gate-<unit>-...`, or a pot's `gate-fix-<unit>...`), or a holder `<unit>-...`.
-/// A board row is `<task id> <title>`, and a pot's build-slot holder carries the unit id its title starts
+/// gate-run name `gate-<unit>-...`, or a Frank unit's `gate-fix-<unit>...`), or a holder `<unit>-...`.
+/// A board row is `<task id> <title>`, and a Frank unit's build-slot holder carries the unit id its title starts
 /// with, so the wait matches the task id or the title's first word.
 fn waits_on_unit(w: &SlotWait, unit: &str) -> bool {
     unit.split(' ').filter(|name| !name.is_empty()).take(2).any(|name| waits_on(w, name))
@@ -266,8 +266,8 @@ fn waits_on(w: &SlotWait, unit: &str) -> bool {
     if w.holder == unit {
         return true;
     }
-    // tools/land-branch.sh names its holder `gate-<branch>`, and a pot's branch is `fix/<unit>`, so a
-    // pot's gate is `gate-fix-<unit>...`.
+    // tools/land-branch.sh names its holder `gate-<branch>`, and a Frank unit's branch is `fix/<unit>`, so a
+    // Frank unit's gate is `gate-fix-<unit>...`.
     let (branch, gate_rest) = match w.holder.strip_prefix("gate-") {
         Some(rest) => (rest.strip_prefix("fix-").unwrap_or(rest), Some(rest)),
         None => (w.holder.as_str(), None),

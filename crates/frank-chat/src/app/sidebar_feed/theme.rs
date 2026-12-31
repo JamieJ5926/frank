@@ -31,7 +31,7 @@ pub fn palette(look: &Look) -> Palette {
         ok: Color::Indexed(look.theme.tool_ok),
         warn: Color::Indexed(look.theme.tool_pending),
         err: Color::Indexed(look.theme.tool_fail),
-        role_pot: Color::Indexed(look.theme.role_pot),
+        role_frank: Color::Indexed(look.theme.role_frank),
         role_planner: Color::Indexed(look.theme.role_planner),
         role_explorer: Color::Indexed(look.theme.role_explorer),
         role_implementer: Color::Indexed(look.theme.role_implementer),

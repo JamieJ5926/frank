@@ -4,7 +4,7 @@
 
 # Panel colours. Each is a 256-colour palette index: the panel design's colour nearest to it.
 # Per-model fixed colours.
-modelPot = 208
+modelFrank = 208
 modelPlanner = 183
 modelExplorer = 81
 modelImplementer = 78

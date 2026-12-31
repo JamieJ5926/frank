@@ -267,7 +267,7 @@ global_value() {
 # exists reads as empty here, so no script is copied.
 job_name=$(global_value jobScript | tr -d '"' | sed -e 's|.*/||')
 SCRIPTS=$(global_value installedScripts | tr -d '[]"' | tr ',' ' ')
-# The pot launcher symlink and the install rss measure are the operator's own extras: they run only when the agent dir
+# The Frank unit launcher symlink and the install rss measure are the operator's own extras: they run only when the agent dir
 # names a script to install or a capacity job. A clone installed by a stranger has neither, so neither happens.
 extra_tools=0
 if [ -n "$(echo $SCRIPTS)" ] || [ -n "$job_name" ]; then extra_tools=1; fi
@@ -833,10 +833,10 @@ for rel in $SCRIPTS; do
   echo "installed $prefix/tools/${rel##*/}"
 done
 
-# The pot launcher runs from this checkout: a symlink, so the repo copy is the only copy (no second file to drift).
+# The Frank unit launcher runs from this checkout: a symlink, so the repo copy is the only copy (no second file to drift).
 if [ "$extra_tools" -eq 1 ]; then
-  ln -sfn "$root/tools/v3-pot.sh" "$prefix/v3-pot" || exit 1
-  echo "linked $prefix/v3-pot -> $root/tools/v3-pot.sh"
+  ln -sfn "$root/tools/launch-unit.sh" "$prefix/launch-unit" || exit 1
+  echo "linked $prefix/launch-unit -> $root/tools/launch-unit.sh"
 fi
 
 # An explicit --launcher/FRANK_LAUNCHER is written pointing at this $prefix/frank. With --prefix and

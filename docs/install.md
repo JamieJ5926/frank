@@ -139,7 +139,7 @@ Not run: a clean macOS account. A Mac install builds on that Mac. An empty HOME 
 
 First it stops the daemon of this agent folder, the same way `frank daemon stop` does. If that stop refuses (lanes are running and no terminal is there to confirm), nothing is removed.
 
-Then it removes Frank's files: the binary links in `~/.local/bin` and their `.prev` links, `.frank-install`, the `assets` and `tools` links, `v3-pot`, the `.frank-installed` marker, the installed seed `share/frank`, the PATH line install.sh added to your shell startup file, the capacity and daemon service files when they name this bin dir, the daemon's socket, lock, log and token, and the shipped files in the agent folder that you have not edited. It keeps:
+Then it removes Frank's files: the binary links in `~/.local/bin` and their `.prev` links, `.frank-install`, the `assets` and `tools` links, `launch-unit`, the `.frank-installed` marker, the installed seed `share/frank`, the PATH line install.sh added to your shell startup file, the capacity and daemon service files when they name this bin dir, the daemon's socket, lock, log and token, and the shipped files in the agent folder that you have not edited. It keeps:
 
 - your settings, sign-ins and credentials, sessions, memory and the texts you edited, all in the agent folder;
 - provider keys saved in the OS key store under service `frank`: `frank uninstall` and `--purge` leave them there, so remove them with `frank provider rm <provider>` before uninstalling (it keeps a key another account still uses, and says so), or delete the service `frank` items in the OS key store yourself;

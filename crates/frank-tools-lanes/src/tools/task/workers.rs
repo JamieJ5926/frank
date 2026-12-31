@@ -2,7 +2,7 @@
 //! worker defaults. The task tool refuses a seat the line forbids with `no-<seat>`, and a model
 //! token names the model that seat runs when the item sets none. Naming seats never narrows who
 //! may spawn: a line listing the check seats once refused every explorer and implementer, and
-//! pots did all reading and edits inline (user request, 2026-11-04).
+//! Frank units did all reading and edits inline (user request, 2026-11-04).
 
 use std::collections::{BTreeMap, BTreeSet};
 

@@ -32,7 +32,7 @@ fn fetch_objects(repo: &Path, clone: &Path, settings: &Settings, head: &str) -> 
 /// always re-runs its checks on the merged tree.
 ///
 /// Reuse also requires the record's `ledger=` source head to equal this run's `FRANK_FIX_LEDGER_SOURCE_HEAD`
-/// (both absent matches): a record gated under one source head (`tools/root-land.sh` sets it to the pot head for
+/// (both absent matches): a record gated under one source head (`tools/root-land.sh` sets it to the Frank unit head for
 /// its squash gate) must not reuse under another source head or none, where fix-use-check's ledger ancestry for
 /// that head was never checked.
 ///

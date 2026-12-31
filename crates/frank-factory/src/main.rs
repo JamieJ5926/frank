@@ -264,7 +264,7 @@ fn land_verb(repo: &Path, settings: &Settings, branch: &str, landings: Option<&P
                 None => default_landings_file(),
             }
             .and_then(|path| {
-                // tools/root-land.sh names the pot head it squashed; a landing run by hand has none and keeps the landed head.
+                // tools/root-land.sh names the Frank unit head it squashed; a landing run by hand has none and keeps the landed head.
                 let gated = std::env::var("FRANK_LAND_GATED_SHA").ok().filter(|sha| !sha.is_empty());
                 let lane = land::landed_lanes(repo, settings, &landed, gated.as_deref());
                 // tools/land-batch.sh and tools/land-branch.sh measure the review and name it here, the row's review cell;

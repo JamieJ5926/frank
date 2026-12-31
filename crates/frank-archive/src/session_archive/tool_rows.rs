@@ -347,7 +347,7 @@ fn tool_command(call: Option<&ToolCall>) -> String {
 }
 
 /// The booking kind a waited child's seat counts under: the five report seats keep their name and
-/// every other seat (diagnose, bug-fixer, feature-builder, refactorer, evaluator, lead, pot, task,
+/// every other seat (diagnose, bug-fixer, feature-builder, refactorer, evaluator, lead, Frank unit, task,
 /// unknown) books as `other-child`.
 const REPORT_SEAT_KINDS: [&str; 5] = ["implementer", "reviewer", "verifier", "planner", "explorer"];
 

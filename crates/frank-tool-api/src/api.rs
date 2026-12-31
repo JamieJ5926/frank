@@ -351,7 +351,7 @@ pub struct ToolEnv<'a, C, H> {
     /// True when this run is a lane whose tool names do not include `yield`, so its background
     /// jobs stop when its run ends.
     pub lane_without_yield: bool,
-    /// True when this lane's parent owns its gate (`pot`/`frank` seats): its `READY` yield is a
+    /// True when this lane's parent owns its gate (`Frank unit`/`frank` seats): its `READY` yield is a
     /// handoff, accepted without a gate row, and the parent's claim is the final one. False for
     /// a parentless lane and a child of any other seat, which gate their own claim.
     pub gate_handoff: bool,

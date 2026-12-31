@@ -228,9 +228,9 @@ const SLOTS: &[Slot] = &[
     },
     Slot {
         group: "role",
-        key: "rolePot",
+        key: "roleFrank",
         paints: "unit / lead seat",
-        read: |look, _| index(look.role_pot),
+        read: |look, _| index(look.role_frank),
     },
     Slot {
         group: "role",

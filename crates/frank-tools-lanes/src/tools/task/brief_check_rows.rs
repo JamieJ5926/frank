@@ -114,7 +114,7 @@ fn names_child(brief: &str, child: &ChildRow) -> bool {
 
 /// Whether `brief` names `name` as a whole token. A letter, digit, `-` or `.` directly before the name, or a
 /// letter, digit or `-` directly after it, makes the token longer, so `lane-12` does not name `lane-example` and
-/// `Pot.Review` does not name `Pot.Review.Probe`. A dot after the name is part of the token only when a letter,
+/// `Frank unit.Review` does not name `Frank unit.Review.Probe`. A dot after the name is part of the token only when a letter,
 /// digit or `-` follows it, so `lane-12.` at the end of a sentence still names `lane-12`.
 fn mentions(brief: &str, name: &str) -> bool {
     let continues = |c: char| c.is_alphanumeric() || c == '-';

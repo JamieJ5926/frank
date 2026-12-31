@@ -1,12 +1,12 @@
 # Progress-bars chat theme: a profile of the default theme that draws the Agents tab rows with a
 # bar per agent. It sets only the key below and every other key keeps the default theme's value.
-# The bar's width comes from panelProgressBarWidth of the default theme; its shading comes from the pot's state.
+# The bar's width comes from panelProgressBarWidth of the default theme; its shading comes from the Frank unit's state.
 
 panelAgentsProgress = "bars"
 
 # Panel colours. Each is a 256-colour palette index: the panel design's colour nearest to it.
 # Per-model fixed colours.
-modelPot = 208
+modelFrank = 208
 modelPlanner = 183
 modelExplorer = 81
 modelImplementer = 78

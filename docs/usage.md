@@ -222,7 +222,7 @@ Two things fire one:
 - **A run of tool calls.** A rule with a `toolRun` table fires after `limit` calls to one of its
   `tools` with no call to its `without` tool among them, so a seat that makes eight `read`, `grep`,
   `find` and `bash` calls in a row with no `task` call is told to delegate the rest to an explorer
-  batch or a pot. The reminder comes after the batch's results, before the next request, and it
+  batch or a Frank unit. The reminder comes after the batch's results, before the next request, and it
   fires again each time a run reaches the limit.
 
 Either way the run appends one `rule-interrupt` message holding the rule's body, the next request

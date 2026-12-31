@@ -401,7 +401,7 @@ pub(super) fn handle_key(key: KeyCode) -> bool {
         KeyCode::Char('G') => move_tree(|| super::agents::jump_to_end(true)),
         // Enter opens a live lane's chat in the bottom half and does nothing on a settled lane, but in the split it opens any
         // lane, so the message box takes the keys; a standing chat row opens its chat too. A heading or a batch folds, as does
-        // a live pot in `frank --tab`, which installs no chat view.
+        // a live Frank unit in `frank --tab`, which installs no chat view.
         KeyCode::Enter => match super::agents::cursor_lane_live() {
             Some((lane, live)) if live || lane_detail::agents_chat_is_split() => {
                 lane_detail::enter(&lane);

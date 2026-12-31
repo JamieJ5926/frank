@@ -362,7 +362,7 @@ pub struct LandingRow<'a> {
     pub unit: &'a str,
     /// The landed head.
     pub head: &'a str,
-    /// The pot head a root landing names; `None` writes the landed head's eight characters.
+    /// The Frank unit head a root landing names; `None` writes the landed head's eight characters.
     pub gated: Option<&'a str>,
     /// Cell 18: a lane id, or `-` when no lane is known. `landed_lanes` gives it.
     pub lane: &'a str,
@@ -380,7 +380,7 @@ pub struct LandingRow<'a> {
 /// `KIND_LANDED` otherwise, as the script writes it for a landing with no `fixes #N` issue; issues, rss, hold and install
 /// stay empty or `-`. The review cell (field 7) is `tier <tier>; <review>`, the one format both writers of this file
 /// write: the tier is `LAND_REVIEW_TIER` as tools/land-branch.sh's `landing_tier` reads it, and the review is
-/// `LAND_REVIEW` as its `landing_review` maps it. The gated cell (field 11) is `row.gated` when given, the pot head a root
+/// `LAND_REVIEW` as its `landing_review` maps it. The gated cell (field 11) is `row.gated` when given, the Frank unit head a root
 /// landing names, and otherwise the landed head's eight characters.
 ///
 /// The append holds `landings.lock`, the mkdir lock `tools/land-branch.sh` takes for its own appends and rewrites, so
@@ -719,8 +719,8 @@ pub(crate) fn checked_out_at(git: &Git, repo: &Path, target: &str) -> anyhow::Re
 /// refuses `Failed` naming the lane, the exact head and the gate's own first line verbatim, and because
 /// the check precedes `land()` the trunk's CAS is untouched.
 ///
-/// A head `tools/root-land.sh` lands is a local squash, not the reviewed pot head: when
-/// `FRANK_LAND_GATED_SHA` names the pot head this checks that sha instead, after verifying it resolves
+/// A head `tools/root-land.sh` lands is a local squash, not the reviewed Frank unit head: when
+/// `FRANK_LAND_GATED_SHA` names the Frank unit head this checks that sha instead, after verifying it resolves
 /// to itself as one commit. The landed head in the landings row is unchanged either way.
 ///
 /// The same heads then pass the report check the trunk's `gate.reportCheck` names (`reports_checked`).
@@ -762,7 +762,7 @@ fn review_checked(repo: &Path, settings: &Settings, lane: &str, head: &str) -> R
 /// `playbook level none <n> head(s):<shas>`, review-exempt and re-gated for the verifier veto only (a list with no
 /// `PASS` clause also reviews the gated head, as below). Every listed sha must stand in the
 /// gated head's own history, so a forged or moved list cannot pass the check; any other clause is refused.
-/// `tools/root-land.sh` lands a local squash of the reviewed pot head and names that head in `FRANK_LAND_GATED_SHA`; when it resolves
+/// `tools/root-land.sh` lands a local squash of the reviewed Frank unit head and names that head in `FRANK_LAND_GATED_SHA`; when it resolves
 /// to itself as one commit (`tools/review-ready.py`'s `resolves_to`) that sha is checked instead of the squash.
 /// `LAND_REVIEW` naming neither batch clause (the daemons's land-branch row text) passes no heads here, so
 /// those landings gate the gated head itself. A listed sha that does not resolve, or is not an ancestor of the
@@ -871,7 +871,7 @@ fn review_enforced(repo: &Path, settings: &Settings, tools_dir: &Path, lane: &st
 /// lands, 4 is a head no lane reported (its review, checked before this, is the evidence), and any other exit refuses
 /// with the script's output. The branch is given only for the gated head itself: `lane` does not name the other heads.
 /// An empty setting checks nothing. `tools/root-land.sh --waive` names its reason in `FRANK_LAND_REPORT_WAIVED`, which
-/// counts only beside the pot head it squashed (`FRANK_LAND_GATED_SHA`).
+/// counts only beside the Frank unit head it squashed (`FRANK_LAND_GATED_SHA`).
 fn reports_checked(repo: &Path, settings: &Settings, tools_dir: &Path, lane: &str, head: &str) -> Result<(), Refusal> {
     let script = settings.with_trunk_gate(repo).map_err(failed)?.report_check;
     if script.is_empty() {

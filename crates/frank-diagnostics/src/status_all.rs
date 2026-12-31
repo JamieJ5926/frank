@@ -52,7 +52,7 @@ const PARTS: [(&str, &str); 4] = [
 ];
 
 /// Prints every section as text, in the order the brief names them. `pretty` (or `FRANK_PRETTY=1`)
-/// prints the pots as a table and adds the lanes sparkline.
+/// prints the Frank units as a table and adds the lanes sparkline.
 pub async fn run<T: Table>(trust_override: Option<bool>, pretty: bool) -> Result<()> {
     let setup = Setup::load(trust_override)?;
     let settings = &setup.global_only.settings;
@@ -107,7 +107,7 @@ pub async fn run<T: Table>(trust_override: Option<bool>, pretty: bool) -> Result
         Some(Err(_)) => "lane list failed",
         _ => "daemon not answering",
     };
-    pots_section::<T>(counted.as_ref(), note, now, pretty);
+    frank_section::<T>(counted.as_ref(), note, now, pretty);
     if let Some(pretty) = pretty {
         let samples = lanes_samples(
             &setup.agent_dir.join("data").join("capacity.tsv"),
@@ -302,10 +302,10 @@ fn totals<'a>(entries: impl Iterator<Item = &'a ProcEntry>) -> (f64, f32) {
 
 /// The running lanes under their counts, depth 0 first, each worker indented by its depth. A lane's stage is its
 /// activity word (`status::stage`), and what it waits for follows its label (`status::label`). A build-slot wait
-/// shows as its activity; a gate ticket names its branch, not a lane, so it cannot be tied to a pot:
+/// shows as its activity; a gate ticket names its branch, not a lane, so it cannot be tied to a Frank unit:
 /// `build-slot waiters` lists it instead. With `pretty`, the rows are a table of seat, stage and label, and
 /// the stage word takes its `stateColours` code on a terminal.
-fn pots_section<T: Table>(
+fn frank_section<T: Table>(
     counted: Option<&(&[LaneRow], Running)>,
     note: &str,
     now: SystemTime,

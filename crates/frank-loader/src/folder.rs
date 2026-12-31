@@ -27,7 +27,7 @@ use crate::role::{RoleDir, RoleSpec};
 use crate::seat::{AgentFile, SeatSource, SkippedSeat};
 
 /// The orchestrator seats renamed to `lead` on 2026-12-11 (decision 2026-12-11 orchestrator-seats).
-/// The compat seats `poteto-agent`, `pot` and `owner` retired on 2026-12-21; `frank` replaces them.
+/// The compat seats `poteto-agent`, `Frank unit` and `owner` retired on 2026-12-21; `frank` replaces them.
 /// Kept folders and flat files under these names never load as seats; `deep` is not one of them, so
 /// the sidebar's `modelRoles` alias keeps working.
 pub const RETIRED_SEATS: [&str; 6] = [

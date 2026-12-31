@@ -152,7 +152,7 @@ fn revive_width_cap(explicit: Option<WidthCap>, prior: Option<&WidthCap>) -> Opt
 /// Why a spawn that names no machine stays on this machine instead of `auto_place`.
 /// A spawn stays here only for a revive, a resume, a peer's pinned spawn, or a spawn that shares the
 /// parent's checkout (`shares_checkout` below). A `context` travels on the wire and a board is not
-/// sent, so neither keeps a spawn here. A width cap is not a reason either: every pool pot carries one.
+/// sent, so neither keeps a spawn here. A width cap is not a reason either: every pool Frank unit carries one.
 /// A child lane whose parent this daemon knows takes the parent's machine, unless its seat is `owner`,
 /// `reviewer` or `verifier`; those go through `auto_place`.
 /// The child and read-only reasons give way to the load ceiling: see `yields_to_load`.

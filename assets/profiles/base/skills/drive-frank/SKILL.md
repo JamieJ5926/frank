@@ -74,7 +74,7 @@ frank msg "$ID" "TEXT"
 frank msg "$ID" "TEXT" --json
 ```
 
-j. Status. `frank status --json` prints the status sections as one JSON object. Top-level keys on the installed binary include `potsRunning`, `lanesSettled`, `daemonError`, `readyBranches`, `openAsks`, `landings`, `mainSha`, `installedSha` and `behind`:
+j. Status. `frank status --json` prints the status sections as one JSON object. Top-level keys on the installed binary include `unitRows`, `lanesSettled`, `daemonError`, `readyBranches`, `openAsks`, `landings`, `mainSha`, `installedSha` and `behind`:
 ```
 frank status --json
 ```

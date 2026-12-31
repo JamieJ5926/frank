@@ -441,8 +441,8 @@ panelTabSelected = 45
 panelTabDim = 240
 # The `…N` marks the strip draws at each end that hides tabs.
 panelTabOverflowColour = 240
-# The Agents tab's row colours, one per role: pot, planner, explorer, implementer and reviewer.
-rolePot = 208
+# The Agents tab's row colours, one per role: Frank unit, planner, explorer, implementer and reviewer.
+roleFrank = 208
 rolePlanner = 183
 roleExplorer = 81
 roleImplementer = 78
@@ -476,7 +476,7 @@ panelProgressEmptyGlyph = "░"
 panelProgressBarWidth = 8
 # How many cells a progress rail is wide.
 panelProgressRailCells = 7
-# The HUD strip's text. `{pct}` is the mean percent over every agent row, collapsed or not; `{slowest}` is the slowest running pot's percent.
+# The HUD strip's text. `{pct}` is the mean percent over every agent row, collapsed or not; `{slowest}` is the slowest running Frank unit's percent.
 panelHudStripFormat = "{pct}% overall"
 # The popup card's bottom title. `{close}` is the interrupt key.
 panelPopupHint = "{close} close"
@@ -847,7 +847,7 @@ strikeStyle = ["strikethrough"]
 
 # Panel colours. Each is the panel design's colour as hex (`#rrggbb`); a palette index also reads.
 # Per-model fixed colours.
-modelPot = "#ff8700"
+modelFrank = "#ff8700"
 modelPlanner = "#d7afff"
 modelExplorer = "#5fd7ff"
 modelImplementer = "#5fd787"

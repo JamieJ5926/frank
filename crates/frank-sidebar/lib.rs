@@ -50,7 +50,7 @@ pub use ui::tabs::agent_subscribe::{
 pub use ui::tabs::agent_tree_view::sum_text;
 /// The lane id of the Agents row the column highlights, read by the chat for Enter.
 pub use ui::tabs::agents::strip_cd;
-pub use ui::tabs::agents::{selected_agent_lane, select_agent_lane, select_refused_hidden, toggle_agents_active_only, is_pot_seat, is_reviewer_seat, ProgressLook, PotStrip, PotStage, ProgressStyle, set_progress, set_pot_progress, set_host_model, set_key_hint, set_cancel_ask, progress_strip_text, progress_wanted, pot_pct, state_dot};
+pub use ui::tabs::agents::{selected_agent_lane, select_agent_lane, select_refused_hidden, toggle_agents_active_only, is_unit_seat, is_reviewer_seat, ProgressLook, FrankStrip, FrankStage, ProgressStyle, set_progress, set_frank_progress, set_host_model, set_key_hint, set_cancel_ask, progress_strip_text, progress_wanted, frank_pct, state_dot};
 /// The row type that entry point takes.
 pub use orchestration::OrchestratedAgentSnapshot;
 /// Old Frank's Providers tab, which v2's chat publishes its provider rows into before each paint.

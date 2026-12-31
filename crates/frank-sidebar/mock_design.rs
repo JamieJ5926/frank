@@ -57,7 +57,7 @@ pub(crate) enum Slot {
     StDone,
     StFail,
     StStall,
-    RolePot,
+    RoleFrank,
     RolePlanner,
     RoleImplementer,
     RoleExplorer,
@@ -108,7 +108,7 @@ const SLOTS: &[(Slot, &str, &str, &str)] = &[
     (Slot::StDone, "statusDone", "status", "done"),
     (Slot::StFail, "statusFail", "status", "failed, with the error word"),
     (Slot::StStall, "statusStall", "status", "stalled"),
-    (Slot::RolePot, "rolePot", "role", "unit / lead seat"),
+    (Slot::RoleFrank, "roleFrank", "role", "unit / lead seat"),
     (Slot::RolePlanner, "rolePlanner", "role", "planner seat"),
     (Slot::RoleImplementer, "roleImplementer", "role", "implementer seat"),
     (Slot::RoleExplorer, "roleExplorer", "role", "explorer seat"),
@@ -167,7 +167,7 @@ statusFail = "#ff6b6b"
 statusStall = "#ff8700"
 
 # seats (the first five are the chat theme's own keys and values; the last three are new)
-rolePot = 208
+roleFrank = 208
 rolePlanner = 183
 roleImplementer = 78
 roleExplorer = 81
@@ -225,7 +225,7 @@ statusDone = "#4e7d52"
 statusFail = "#c62828"
 statusStall = "#c25e00"
 
-rolePot = "#b85c00"
+roleFrank = "#b85c00"
 rolePlanner = "#7b4fa8"
 roleImplementer = "#2e7d32"
 roleExplorer = "#0f6f8f"
@@ -609,7 +609,7 @@ struct Seat {
 }
 
 const SEATS: [Seat; 8] = [
-    Seat { name: "pot", short: "unit", slot: Slot::RolePot },
+    Seat { name: "frank", short: "unit", slot: Slot::RoleFrank },
     Seat { name: "planner", short: "plan", slot: Slot::RolePlanner },
     Seat { name: "implementer", short: "impl", slot: Slot::RoleImplementer },
     Seat { name: "explorer", short: "expl", slot: Slot::RoleExplorer },

@@ -38,10 +38,10 @@ const TAG_PALETTE: [Color; 54] = [
 ];
 
 const SEAT_COLORS: &[(&str, usize)] = &[
-    ("pot", 0), ("deep", 1), ("lead", 2), ("bug-fixer", 3), ("feature-builder", 4), ("refactorer", 5),
+    ("frank", 0), ("deep", 1), ("lead", 2), ("bug-fixer", 3), ("feature-builder", 4), ("refactorer", 5),
     ("perf-engineer", 6), ("rebaser", 7), ("evaluator", 8), ("explorer", 9), ("researcher", 10),
     ("diagnose", 12), ("implementer", 13), ("mechanical", 14), ("planner", 15),
-    ("reviewer", 16), ("verifier", 17), ("lander", 18), ("babysitter", 19), ("capacity-keeper", 20),
+    ("reviewer", 16), ("verifier", 17), ("lander", 18), ("babysitter", 19),
     ("heartbeat", 21), ("janitor", 22), ("designer", 23), ("synthesizer", 24), ("watcher", 25),
     ("sonic", 26), ("task", 27), ("root", 28),
 ];

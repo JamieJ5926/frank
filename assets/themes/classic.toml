@@ -20,10 +20,10 @@ inputBorderVisualColour = 141
 approvalTitleColour = 220
 inputTitleColour = 15
 inputTitleBold = true
-# The Agents tab's row colours, old Frank's sidebar values where it had one: rolePot 215 (its
+# The Agents tab's row colours, old Frank's sidebar values where it had one: roleFrank 215 (its
 # highlight), rolePlanner 141 (its misc, 175,135,255), roleExplorer 75 (its info, 95,175,255); the
 # implementer and reviewer keep the default's 78 and 203. All five are distinct on the dark background.
-rolePot = 215
+roleFrank = 215
 rolePlanner = 141
 roleExplorer = 75
 roleImplementer = 78
@@ -31,7 +31,7 @@ roleReviewer = 203
 
 # Panel colours. Each is the panel design's colour as hex (`#rrggbb`); a palette index also reads.
 # Per-model fixed colours.
-modelPot = "#ffaf5f"
+modelFrank = "#ffaf5f"
 modelPlanner = "#af87ff"
 modelExplorer = "#5fafff"
 modelImplementer = "#5fd787"

@@ -271,7 +271,7 @@ fn parent_chain_reaches<'a>(
 }
 
 // Roster role names an old daemon sends as display_name.
-const ROLE_SEATS: [&str; 20] = [
+const ROLE_SEATS: [&str; 22] = [
     "frank-poteto-agent",
     "frank-poteto-agent-deep",
     "frank-lead",
@@ -290,7 +290,9 @@ const ROLE_SEATS: [&str; 20] = [
     "frank-verifier-pot",
     "frank-report-writer",
     "frank-flake-triager",
+    "frank",
     "poteto-agent",
+    "frank-deep",
     "poteto-agent-deep",
 ];
 fn effective_seat(row: &AgentTreeRow) -> Option<String> {
@@ -339,11 +341,11 @@ fn make_lane(row: &AgentTreeRow, children: &HashMap<&str, Vec<&AgentTreeRow>>) -
     node(row, Kind::Lane, kids)
 }
 
-/// True when `row` has children or is a pot (a pot is never folded into a
+/// True when `row` has children or is a Frank unit (a Frank unit is never folded into a
 /// seat batch, so its task name stays visible).
 fn is_nested_lane(row: &AgentTreeRow, children: &HashMap<&str, Vec<&AgentTreeRow>>) -> bool {
     children.get(row.lane.as_str()).is_some_and(|items| !items.is_empty())
-        || effective_seat(row).is_some_and(|seat| seat.contains("poteto-agent") || seat == "lead" || seat == "frank-lead")
+        || effective_seat(row).is_some_and(|seat| seat.contains("poteto-agent") || seat == "frank" || seat == "frank-deep" || seat == "lead" || seat == "frank-lead")
 }
 
 /// A leaf child with no seat renders as its own row: the mock shows empty-seat
@@ -353,7 +355,7 @@ fn worker_row(row: &AgentTreeRow) -> Node {
     node(row, Kind::Worker, Vec::new())
 }
 
-/// A batch (pot) node is synthetic: the daemon sends no row for it, so the
+/// A batch (Frank unit) node is synthetic: the daemon sends no row for it, so the
 /// fields the batch row shows come from the workers it groups. `lane` is the
 /// lane that owns the batch, so the id is unique per lane.
 fn batch_node(lane: &str, seat: &str, mut workers: Vec<&AgentTreeRow>) -> Node {

@@ -72,7 +72,7 @@ pub(super) fn flatten(
         }
         if !n.kids.is_empty() && (all || expanded(n, st)) {
             let batch = n.kind == Kind::Batch;
-            // A section adds no level: its pots start in the section's column. Nor does a batch: its workers take its column,
+            // A section adds no level: its Frank units start in the section's column. Nor does a batch: its workers take its column,
             // in its connector's colour, and only its last worker can end the column.
             let p = if batch || n.id.contains("/section/") { segments.clone() } else if depth == 0 { Vec::new() } else { let mut p = segments.clone(); p.push((if is_last { "   " } else { "│  " }.to_owned(), own)); p };
             flatten(&n.kids, st, out, depth + 1, !batch || is_last, p, all, if batch { row_colour } else { own }, grouped, listed);

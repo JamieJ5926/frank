@@ -295,7 +295,7 @@ cacheRead = 1.25
 
 # xAI direct API. The numbers are the xAI row recorded from the Vercel gateway listing on 2026-11-02: context 500000, max tokens 128000, input 2, output 6 per million. supportsStore is false because the xAI compat class sends no store field.
 # The account label is xai, which `frank login xai` writes.
-# loopGuard is semantic: the unset exact guard let Grok pots repeat until the turn died.
+# loopGuard is semantic: the unset exact guard let Grok Frank units repeat until the turn died.
 [[models]]
 id = "grok-4.7"
 name = "Grok 4.7 (xAI)"

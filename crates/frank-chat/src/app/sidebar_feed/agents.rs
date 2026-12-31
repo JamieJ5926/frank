@@ -14,7 +14,7 @@ use frank_panel_wire::{
     SessionRowView, SubagentState, WhereRuns,
 };
 use frank_sidebar::{
-    OrchestratedAgentSnapshot, PotStage, publish_host_snapshot, publish_machine_rows,
+    OrchestratedAgentSnapshot, FrankStage, publish_host_snapshot, publish_machine_rows,
     publish_root_snapshots,
 };
 use frank_tools_lanes::tools::task::tool_summary;
@@ -33,7 +33,7 @@ use inputs::Inputs;
 use roster::{lane_times, local_start, note_machine, roster_row};
 
 /// Old Frank's root lane id. `agent_roots::build_root_nodes` reads it for the host root's model
-/// and never lists it as a pot, so the session's own lane takes it rather than its session id.
+/// and never lists it as a Frank unit, so the session's own lane takes it rather than its session id.
 const ROOT_LANE: &str = "main";
 
 /// What the feed holds between paints.
@@ -48,9 +48,9 @@ struct Held {
     built_from: Option<Inputs>,
     /// Each lane's built row, so a rebuild formats only the rows whose own records moved.
     cache: RowCache,
-    /// The pot lanes this feed has published, so a pot row that first appears later can flash once.
+    /// The Frank unit lanes this feed has published, so a Frank unit row that first appears later can flash once.
     /// None until the first publish.
-    pot_seen: Option<HashSet<String>>,
+    frank_seen: Option<HashSet<String>>,
     /// This process's `machine.name`, empty when unset.
     machine_name: String,
 }
@@ -60,7 +60,7 @@ static HELD: LazyLock<Mutex<Held>> = LazyLock::new(|| {
         starts: BTreeMap::new(),
         built_from: None,
         cache: RowCache::default(),
-        pot_seen: None,
+        frank_seen: None,
         machine_name: String::new(),
     })
 });
@@ -70,7 +70,7 @@ pub(crate) fn record_machine(settings: &frank_settings::Settings) {
     note_machine(&HELD, settings);
 }
 
-/// Publishes the Agents rows. Returns true when a pot row first appeared (see `note_pot_rows`).
+/// Publishes the Agents rows. Returns true when a Frank unit row first appeared (see `note_frank_rows`).
 pub(super) fn publish(ui: &Ui<'_>, waiting_view: bool) -> bool {
     let Some(document) = ui.document.as_ref() else {
         return false;
@@ -107,7 +107,7 @@ pub(super) fn publish(ui: &Ui<'_>, waiting_view: bool) -> bool {
     appeared
 }
 
-/// Publishes only the pot stages the progress display reads (the Agents bars or rail, and the Strip-mode
+/// Publishes only the Frank unit stages the progress display reads (the Agents bars or rail, and the Strip-mode
 /// HUD line). The Agents tab rows are not touched. Runs when something shows progress (`progress_wanted`)
 /// even while the Agents tab is not drawn, so the strip never freezes at a value the column last painted.
 pub(super) fn publish_progress(ui: &Ui<'_>) {
@@ -204,7 +204,7 @@ pub(crate) fn listed(lanes: &[LaneInfo], roster: &[LaneInfo], agents: &[AgentInf
 }
 
 /// The Agents tab's rows from one feed: the session, its model and its `Sources`. The chat's paint and
-/// `frank --tab` both publish through here. Returns true when a pot row first appeared since the last publish.
+/// `frank --tab` both publish through here. Returns true when a Frank unit row first appeared since the last publish.
 pub(crate) fn publish_state(
     session: Option<&str>,
     model: Option<&str>,
@@ -298,7 +298,7 @@ pub(crate) fn publish_state(
         now,
         look,
     ));
-    let appeared = note_pot_rows(&mut held.pot_seen, &rows);
+    let appeared = note_frank_rows(&mut held.frank_seen, &rows);
     drop(guard);
     publish_machine_rows(machines);
     publish_host_snapshot(rows);
@@ -355,20 +355,20 @@ fn machine_rows(
         .collect()
 }
 
-/// Records the pot lanes in `rows` and reports whether one is new. A pot row is one whose seat is a
-/// pot seat. The first call stores the pot lanes it sees and reports nothing, so rows already there
-/// at the first publish do not flash; a later call reports true when it adds a pot lane the set
+/// Records the Frank unit lanes in `rows` and reports whether one is new. A Frank unit row is one whose seat is a
+/// Frank unit seat. The first call stores the Frank unit lanes it sees and reports nothing, so rows already there
+/// at the first publish do not flash; a later call reports true when it adds a Frank unit lane the set
 /// lacks.
-fn note_pot_rows(seen: &mut Option<HashSet<String>>, rows: &[OrchestratedAgentSnapshot]) -> bool {
-    let pots = rows
+fn note_frank_rows(seen: &mut Option<HashSet<String>>, rows: &[OrchestratedAgentSnapshot]) -> bool {
+    let frank_units = rows
         .iter()
-        .filter(|row| row.seat.as_deref().is_some_and(frank_sidebar::is_pot_seat));
+        .filter(|row| row.seat.as_deref().is_some_and(frank_sidebar::is_unit_seat));
     let Some(seen) = seen else {
-        *seen = Some(pots.map(|row| row.lane.clone()).collect());
+        *seen = Some(frank_units.map(|row| row.lane.clone()).collect());
         return false;
     };
     let mut appeared = false;
-    for row in pots {
+    for row in frank_units {
         appeared |= seen.insert(row.lane.clone());
     }
     appeared
@@ -1000,7 +1000,7 @@ fn last_tool(tool: Option<&LaneTool>, look: &ChatLook) -> Option<String> {
     })
 }
 
-/// A child's state in the vocabulary `agent_roots::pot_section` sections on.
+/// A child's state in the vocabulary `agent_roots::frank_section` sections on.
 fn agent_state(state: SubagentState) -> &'static str {
     match state {
         SubagentState::Running => "running",
@@ -1030,7 +1030,7 @@ fn started_ago(ms: u64) -> DateTime<Utc> {
     Utc::now() - Duration::milliseconds(ms as i64)
 }
 
-/// The one name rule for every Agents-tab row (pot, task child, reviewer, planner, explorer): a
+/// The one name rule for every Agents-tab row (Frank unit, task child, reviewer, planner, explorer): a
 /// lane label of unit-id shape reads as its issue number and title words (`#671 frank update fails`),
 /// else the task item's name, else the lane's label, else the lane id. Enter opens the row by its id.
 fn lane_name(id: &str, lane_label: Option<&str>, task_label: Option<&str>) -> String {
@@ -1060,20 +1060,20 @@ fn non_empty(text: &str) -> Option<String> {
     (!text.trim().is_empty()).then(|| text.to_owned())
 }
 
-/// The pot stage a feed row reads, on the fixed path. Only a pot seat has one (`frank_sidebar::is_pot_seat`);
+/// The Frank unit stage a feed row reads, on the fixed path. Only a Frank unit seat has one (`frank_sidebar::is_unit_seat`);
 /// any other lane has none and draws no bar. A settled lane reads `Landed` when it completed and no stage
 /// when it failed or was cancelled. A running lane reads its `activity`, which the caller takes from the lane
 /// first and the agent second, as `activity_row` does; a running lane with no activity reads `Working`.
-fn pot_stage(
+fn frank_stage(
     agent: &AgentInfo,
     agents: &[AgentInfo],
     activity: Option<&LaneActivity>,
-) -> Option<PotStage> {
-    if !frank_sidebar::is_pot_seat(&agent.role) {
+) -> Option<FrankStage> {
+    if !frank_sidebar::is_unit_seat(&agent.role) {
         return None;
     }
     match agent.state {
-        SubagentState::Completed => Some(PotStage::Landed),
+        SubagentState::Completed => Some(FrankStage::Landed),
         SubagentState::Failed | SubagentState::Cancelled => None,
         SubagentState::Running => Some(match activity {
             None
@@ -1081,10 +1081,10 @@ fn pot_stage(
                 LaneActivity::Working { .. }
                 | LaneActivity::WaitingProvider { .. }
                 | LaneActivity::WaitingUser,
-            ) => PotStage::Working,
+            ) => FrankStage::Working,
             Some(LaneActivity::WaitingChildren { .. }) => {
-                // A lane child's `parent` is its parent's daemon lane, so it is matched against this pot's lane.
-                // A task child carries its session id as `parent` and is not seen here, so a pot whose only reviewer is a task child reads Working.
+                // A lane child's `parent` is its parent's daemon lane, so it is matched against this Frank unit's lane.
+                // A task child carries its session id as `parent` and is not seen here, so a Frank unit whose only reviewer is a task child reads Working.
                 let reviewing = agent.lane.is_some()
                     && agents.iter().any(|child| {
                         child.parent == agent.lane
@@ -1092,30 +1092,30 @@ fn pot_stage(
                             && frank_sidebar::is_reviewer_seat(&child.role)
                     });
                 if reviewing {
-                    PotStage::Review
+                    FrankStage::Review
                 } else {
-                    PotStage::Working
+                    FrankStage::Working
                 }
             }
-            Some(LaneActivity::QueuedBuildSlot { .. }) => PotStage::Queued,
-            Some(LaneActivity::Building { .. }) => PotStage::Building,
+            Some(LaneActivity::QueuedBuildSlot { .. }) => FrankStage::Queued,
+            Some(LaneActivity::Building { .. }) => FrankStage::Building,
             Some(LaneActivity::Gating { step, .. }) => {
                 if matches!(step, BuildStep::Test) {
-                    PotStage::GateTest
+                    FrankStage::GateTest
                 } else {
-                    PotStage::GateCheck
+                    FrankStage::GateCheck
                 }
             }
-            Some(LaneActivity::Landing) => PotStage::Landed,
+            Some(LaneActivity::Landing) => FrankStage::Landed,
         }),
     }
 }
 
-/// Each pot's stage keyed by its lane, and the HUD strip line: the overall percent and the slowest running
-/// pot. A lane with no stage (not a pot, or failed) has no measure and draws no bar.
+/// Each Frank unit's stage keyed by its lane, and the HUD strip line: the overall percent and the slowest running
+/// Frank unit. A lane with no stage (not a Frank unit, or failed) has no measure and draws no bar.
 pub(crate) fn produce_progress(lanes: &[LaneInfo], agents: &[AgentInfo]) {
     if !frank_sidebar::progress_wanted() {
-        frank_sidebar::set_pot_progress(HashMap::new(), None);
+        frank_sidebar::set_frank_progress(HashMap::new(), None);
         return;
     }
     let mut stages = HashMap::new();
@@ -1129,24 +1129,24 @@ pub(crate) fn produce_progress(lanes: &[LaneInfo], agents: &[AgentInfo]) {
             .find(|info| info.id == lane)
             .and_then(|info| info.activity.as_ref())
             .or(agent.activity.as_ref());
-        let Some(stage) = pot_stage(agent, agents, activity) else {
+        let Some(stage) = frank_stage(agent, agents, activity) else {
             continue;
         };
         stages.insert(lane.to_owned(), stage);
-        // The HUD strip reads the running pots only, as the overall bar does.
+        // The HUD strip reads the running Frank units only, as the overall bar does.
         if agent.state == SubagentState::Running {
             rows.push((true, stage.pct()));
         }
     }
-    frank_sidebar::set_pot_progress(stages, pot_strip(&rows));
+    frank_sidebar::set_frank_progress(stages, frank_strip(&rows));
 }
 
-/// The mean percent over every pot, and the running pot with the lowest percent.
-fn pot_strip(rows: &[(bool, u32)]) -> Option<frank_sidebar::PotStrip> {
+/// The mean percent over every Frank unit, and the running Frank unit with the lowest percent.
+fn frank_strip(rows: &[(bool, u32)]) -> Option<frank_sidebar::FrankStrip> {
     if rows.is_empty() {
         return None;
     }
     let mean = rows.iter().map(|row| row.1).sum::<u32>() / rows.len() as u32;
     let slowest = rows.iter().filter(|row| row.0).map(|row| row.1).min();
-    Some(frank_sidebar::PotStrip { mean, slowest })
+    Some(frank_sidebar::FrankStrip { mean, slowest })
 }

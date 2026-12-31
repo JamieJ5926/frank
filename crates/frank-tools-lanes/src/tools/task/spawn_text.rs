@@ -248,7 +248,7 @@ pub(super) fn brief_text(
 }
 
 /// `text` under the lead of the playbook its `playbook:` line names: the playbook's text, or
-/// tools/v3-pot.sh's read-first line where `sent_body` gives none. A brief that names no playbook,
+/// tools/launch-unit.sh's read-first line where `sent_body` gives none. A brief that names no playbook,
 /// `none` or `n/a` comes back as it was. The task tool and `frank lane spawn` both send through this.
 /// `machine` names a peer whose copy this run cannot read. `run` is the lookup `run_playbooks` made for
 /// the child's `cwd` and `repo`.

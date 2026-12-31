@@ -24,7 +24,7 @@ use frank_tools_lanes::judge::{Verdict, cut_from_front, parse_acceptance};
 use frank_tools_web::semantic::RecordedJudge;
 use frank_types::{Message, UserContent, UserMessageContent};
 
-/// The first flag row `--agreement` counts: the window the pot was asked about.
+/// The first flag row `--agreement` counts: the window the Frank unit was asked about.
 const AGREEMENT_SINCE: &str = "2026-11-05T06:34:00Z";
 
 /// The printed verdicts, one `PASS  0.91  <line>` or `FAIL  0.12  <line>` per line, then `score: N/M`.

@@ -183,9 +183,9 @@ pub async fn run<T: Table>(
         println!("{}", summary_line(&facts, &lanes_segment(total, top_level, target, goal, refill, daemon_refill)));
         std::io::stdout().flush()?;
     }
-    let (pots, settled) = match (&lanes, &count) {
+    let (frank_units, settled) = match (&lanes, &count) {
         (Some(Ok(rows)), Some(count)) => (
-            pots_running::<T>(rows, count, now, json, pretty),
+            unit_rows::<T>(rows, count, now, json, pretty),
             lanes_settled(rows, now, window, gate.status_hours, json),
         ),
         (failed, _) => {
@@ -254,7 +254,7 @@ pub async fn run<T: Table>(
     };
     if json {
         let mut out = json!({
-            "potsRunning": pots,
+            "unitRows": frank_units,
             "lanesSettled": settled,
             "daemonError": daemon_error,
             "providersOff": providers_off,
@@ -521,7 +521,7 @@ pub(crate) fn label(row: &LaneRow, now: SystemTime) -> String {
 
 /// The running lanes among `rows`: text prints them under `count`, every project's running counts, and
 /// json returns them as the `LaneRow` array. `pretty` prints the same fields as aligned columns.
-fn pots_running<T: Table>(rows: &[LaneRow], count: &Running, now: SystemTime, json: bool, pretty: bool) -> Value {
+fn unit_rows<T: Table>(rows: &[LaneRow], count: &Running, now: SystemTime, json: bool, pretty: bool) -> Value {
     let running = running(rows);
     if json {
         return json!(running);

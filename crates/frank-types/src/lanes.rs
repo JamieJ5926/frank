@@ -612,7 +612,7 @@ pub enum Delegation {
     /// `Swarm` plus the writer and check seats: `implementer`, `mechanical`, `planner`,
     /// `reviewer`, `diagnose`, `verifier`.
     Delegate,
-    /// `Delegate` plus the pot seat `frank`.
+    /// `Delegate` plus the Frank unit seat `frank`.
     Orchestrate,
 }
 

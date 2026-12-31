@@ -4,11 +4,11 @@
 //! ```toml
 //! [playbook.bug-fix]
 //! role = "bug-fixer"
-//! shape = "pot"
+//! shape = "unit"
 //! loop = false
 //! ```
 //!
-//! `shape` is `pot` (one goal and one file set) or `lead` (two or more independent sub-units, a loop
+//! `shape` is `Frank unit` (one goal and one file set) or `lead` (two or more independent sub-units, a loop
 //! with a measured target, or a program of units). A brief states the shape it asks for on a
 //! `shape:` line; no such line asks for nothing.
 
@@ -25,7 +25,7 @@ use crate::brief::playbook_stem;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Shape {
-    Pot,
+    Unit,
     Lead,
 }
 
@@ -44,7 +44,7 @@ pub struct PlaybookRole {
 struct Table {
     #[serde(default)]
     playbook: BTreeMap<String, PlaybookRole>,
-    /// The role a playbook with no row runs as. `[defaults] role = "pot"`.
+    /// The role a playbook with no row runs as. `[defaults] role = "Frank unit"`.
     #[serde(default)]
     defaults: Option<Defaults>,
 }

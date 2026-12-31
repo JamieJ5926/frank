@@ -8,7 +8,7 @@ use std::path::Path;
 
 /// The idle-exit seconds a daemon at `agent_dir` runs with: the one definition the spawner's argv
 /// and the CLI's limits both read. A scratch or lane-scoped agent directory caps it at
-/// `scratchIdleExitSecs` even when `idleExitSecs` is 0 (never exit), so a test or a pot that leaves
+/// `scratchIdleExitSecs` even when `idleExitSecs` is 0 (never exit), so a test or a Frank unit that leaves
 /// the general key at 0 still gets the backstop, and a lane's own daemon cannot outlive its lane. A
 /// scratch limit of 0 turns the cap off.
 pub fn idle_exit_secs(settings: &DaemonSettings, agent_dir: &Path) -> u64 {

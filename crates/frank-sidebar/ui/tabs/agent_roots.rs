@@ -1,4 +1,4 @@
-//! One top-level Agents node per Frank root. The host root's own pots, the lanes
+//! One top-level Agents node per Frank root. The host root's own Frank units, the lanes
 //! whose row names a session, sit directly under the root row, ahead of its chat
 //! tree. A root's own chat tree sits directly under the root row, already batched
 //! by `make_lane`, except the root's quick sub-agents: they take the Workers section
@@ -23,7 +23,7 @@ pub(super) const REVIVE_HINT: &str = "send a message to revive";
 /// Panel role families.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum RoleFamily {
-    Pot,
+    Frank,
     Deep,
     Explorer,
     Implementer,
@@ -57,25 +57,25 @@ fn base_seat_name(seat: &str) -> &str {
 }
 
 /// True when `seat` is a quick sub-agent the root chat spawns with the `task`
-/// tool rather than a unit: every family but the pots, the deeps/leads and the root
+/// tool rather than a unit: every family but the Frank units, the deeps/leads and the root
 /// seats. The families are the panel's seat table (`role_family`), so a new
 /// seat needs no list here.
 fn is_quick_worker(seat: &str) -> bool {
     !matches!(
         role_family(seat),
-        RoleFamily::Pot | RoleFamily::Deep | RoleFamily::Root
+        RoleFamily::Frank | RoleFamily::Deep | RoleFamily::Root
     )
 }
 
-/// Maps a seat name (for example `frank-reviewer-native` or `⟨f·pot⟩`)
+/// Maps a seat name (for example `frank-reviewer-native` or `⟨f·Frank unit⟩`)
 /// to its role family.
 fn role_family(seat: &str) -> RoleFamily {
     let name = base_seat_name(seat);
     let lower = name.to_lowercase();
     if lower == "lead" || lower.contains("deep") {
         RoleFamily::Deep
-    } else if lower == "pot" || lower.contains("poteto") {
-        RoleFamily::Pot
+    } else if lower == "pot" || lower == "frank" || lower.contains("poteto") {
+        RoleFamily::Frank
     } else if lower.contains("scout") || lower.contains("explorer") {
         RoleFamily::Explorer
     } else if lower.contains("worker") || lower.contains("implementer") {
@@ -327,7 +327,7 @@ fn root_machine(rows: &[AgentTreeRow]) -> Option<String> {
         .and_then(|row| row.machine.clone())
 }
 
-/// One root's rows, the host root's own pots first. `main` stays in the fold, so the session's own children
+/// One root's rows, the host root's own Frank units first. `main` stays in the fold, so the session's own children
 /// link under it and `make_lane` batches same-seat leaves into one row; the
 /// root row hangs those kids directly under itself, except the root's quick
 /// sub-agents, which take the Workers section above them. Fold roots outside
@@ -361,14 +361,14 @@ fn root_kids(root: &str, rows: &[AgentTreeRow], chats: &mut [Node]) -> Vec<Node>
         }
     }
     let mut rest: Vec<Node> = Vec::new();
-    for pot in orphans {
+    for frank_unit in orphans {
         let owner = by_lane
-            .get(pot.id.as_str())
+            .get(frank_unit.id.as_str())
             .and_then(|row| row.session_id.as_deref().or(row.parent.as_deref()))
             .and_then(|owner| chats.iter().position(|chat| chat.id == owner));
         match owner {
-            Some(index) => chats[index].kids.push(pot),
-            None => rest.push(pot),
+            Some(index) => chats[index].kids.push(frank_unit),
+            None => rest.push(frank_unit),
         }
     }
     let (direct, sections) = section_orphans(root, rest, &by_lane);
@@ -407,7 +407,7 @@ fn worker_line(mut node: Node) -> Node {
 /// Buckets fold roots by their own row state, with the idle and failed hints
 /// `root_sections` applied. Empty sections are omitted; order is fixed. The
 /// Workers section is built from the root's own kids, so it has no bucket. On
-/// the host root, a pot whose row has a `session_id` is returned apart from the
+/// the host root, a Frank unit whose row has a `session_id` is returned apart from the
 /// sections, in arrival order: it sits directly under the root, with no section.
 fn section_orphans(
     root: &str,
@@ -416,48 +416,48 @@ fn section_orphans(
 ) -> (Vec<Node>, Vec<Node>) {
     let mut buckets: [Vec<Node>; 5] = Default::default();
     let mut direct: Vec<Node> = Vec::new();
-    for mut pot in orphans {
-        let shown = node_state(&pot);
+    for mut frank_unit in orphans {
+        let shown = node_state(&frank_unit);
         let Some((row, section)) = by_lane
-            .get(pot.id.as_str())
-            .and_then(|row| Some((*row, pot_section(row, shown)?)))
+            .get(frank_unit.id.as_str())
+            .and_then(|row| Some((*row, frank_section(row, shown)?)))
         else {
             continue;
         };
-        if matches!(section, Section::Idle) && pot.action.is_empty() {
-            pot.action = REVIVE_HINT.into();
+        if matches!(section, Section::Idle) && frank_unit.action.is_empty() {
+            frank_unit.action = REVIVE_HINT.into();
         }
-        if matches!(section, Section::Failed) && pot.action.is_empty() && !pot.error.is_empty() {
-            pot.action = pot.error.clone();
+        if matches!(section, Section::Failed) && frank_unit.action.is_empty() && !frank_unit.error.is_empty() {
+            frank_unit.action = frank_unit.error.clone();
         }
         if root == HOST_ROOT_ID && row.session_id.is_some() {
-            direct.push(pot);
+            direct.push(frank_unit);
         } else {
-            buckets[section as usize].push(pot);
+            buckets[section as usize].push(frank_unit);
         }
     }
     let waiting_on_queue = if config::waiting_view() {
-        buckets[Section::Waiting as usize].iter().filter(|pot| pot.state == "wait").count()
+        buckets[Section::Waiting as usize].iter().filter(|frank_unit| frank_unit.state == "wait").count()
     } else {
         0
     };
     let sections = SECTIONS
         .into_iter()
         .zip(buckets)
-        .filter(|(_, pots)| !pots.is_empty())
-        .map(|(section, pots)| section_node(root, section, pots, waiting_on_queue))
+        .filter(|(_, frank_units)| !frank_units.is_empty())
+        .map(|(section, frank_units)| section_node(root, section, frank_units, waiting_on_queue))
         .collect();
     (direct, sections)
 }
 
-/// A pot's section, from its derived state `shown`, its roster state string and `revivable` flag.
+/// A Frank unit's section, from its derived state `shown`, its roster state string and `revivable` flag.
 /// With `panel.waitingView` off the old mapping holds: `running`, `gate`, `children`, `build` and `land` are
 /// Running and `registered`, `wait`, `retry` and `ask` are Waiting. With it on, an actively working row
 /// (`shown == "run"`) and raw `running` are Running, and the waiting activity words and `stale` are Waiting.
-/// `failed` and `cancelled` are Failed (a cancelled pot is a terminal that did
+/// `failed` and `cancelled` are Failed (a cancelled Frank unit is a terminal that did
 /// not complete, so it stays visible in the same section as a failure). A
-/// `completed` pot is Idle when it can be revived (it has a recipe), else Completed.
-fn pot_section(row: &AgentTreeRow, shown: &str) -> Option<Section> {
+/// `completed` Frank unit is Idle when it can be revived (it has a recipe), else Completed.
+fn frank_section(row: &AgentTreeRow, shown: &str) -> Option<Section> {
     if shown == "run" {
         return Some(Section::Running);
     }
@@ -484,8 +484,8 @@ fn pot_section(row: &AgentTreeRow, shown: &str) -> Option<Section> {
     }
 }
 
-fn section_node(root: &str, section: Section, pots: Vec<Node>, waiting_on_queue: usize) -> Node {
-    let count = pots.len();
+fn section_node(root: &str, section: Section, frank_units: Vec<Node>, waiting_on_queue: usize) -> Node {
+    let count = frank_units.len();
     let title = if matches!(section, Section::Running) && waiting_on_queue > 0 {
         format!("{} ●{count} · {waiting_on_queue} waiting on a queue", section.title())
     } else {
@@ -496,7 +496,7 @@ fn section_node(root: &str, section: Section, pots: Vec<Node>, waiting_on_queue:
         title,
         section.glyph_state(),
         String::new(),
-        pots,
+        frank_units,
     )
 }
 

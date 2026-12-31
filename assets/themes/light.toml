@@ -63,7 +63,7 @@ panelTabDim = 242
 # The overflow marks keep the tab titles' dim shade on white, against 240 on the dark themes.
 panelTabOverflowColour = 242
 # The Agents tab's row colours on a light background, darker than the default's.
-rolePot = 166
+roleFrank = 166
 rolePlanner = 97
 roleExplorer = 25
 roleImplementer = 28
@@ -100,7 +100,7 @@ panelMeterOk = 28
 panelMeterWarm = 136
 
 # Panel colours for a light background, as hex (`#rrggbb`), so each reads on white.
-modelPot = "#d75f00"
+modelFrank = "#d75f00"
 modelPlanner = "#875faf"
 modelExplorer = "#005faf"
 modelImplementer = "#008700"

@@ -5,7 +5,7 @@
 //! `SessionFlags` directly. The daemon seam is the probe's `SlimDaemon`, which resolves the
 //! socket from the settings it needs. It starts a daemon by running the sibling `frank daemon ps`,
 //! so the spawn code stays out of this binary. Parity for scripted `-p` json and text turns is
-//! checked by the pot.
+//! checked by the Frank unit.
 
 #[path = "../../../frank-build-stamp/src/lib.rs"]
 mod stamp;

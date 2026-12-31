@@ -21,7 +21,7 @@ pub const ROWS: &[SettingMeta] = &[SettingMeta {
     category: Category::Lanes,
     ty: SettingTy::Str,
     default: "",
-    doc: "Path to the TOML table that maps each playbook to the seat a refill unit runs as. A `[playbook.<stem>]` entry gives `role`, `shape` (`pot` or `lead`) and `loop`; a unit whose brief names a playbook the table lacks runs on the `[defaults]` role when the table has one, else on `lanes.refillSeat`. Empty, the shipped value, keeps `lanes.refillSeat` for every unit. Global layer only: the daemon reads no project layer.",
+    doc: "Path to the TOML table that maps each playbook to the seat a refill unit runs as. A `[playbook.<stem>]` entry gives `role`, `shape` (`unit` or `lead`) and `loop`; a unit whose brief names a playbook the table lacks runs on the `[defaults]` role when the table has one, else on `lanes.refillSeat`. Empty, the shipped value, keeps `lanes.refillSeat` for every unit. Global layer only: the daemon reads no project layer.",
     project_settable: false,
     apply: Apply::NewProcess,
     scope: Scope::Machine,

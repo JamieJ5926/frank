@@ -62,7 +62,7 @@ pub struct Palette {
     pub upload: Gradient,
     pub process: Gradient,
     /// The Agents tab's row colours, one per role, from the `role*` theme keys.
-    pub role_pot: Color,
+    pub role_frank: Color,
     pub role_planner: Color,
     pub role_explorer: Color,
     pub role_implementer: Color,
@@ -105,7 +105,7 @@ impl Palette {
         download: COOL,
         upload: COOL,
         process: HEAT,
-        role_pot: Color::Indexed(208),
+        role_frank: Color::Indexed(208),
         role_planner: Color::Indexed(183),
         role_explorer: Color::Indexed(81),
         role_implementer: Color::Indexed(78),

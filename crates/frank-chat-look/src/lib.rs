@@ -17,7 +17,7 @@
 //!
 //! | key | default theme value | colours |
 //! | --- | --- | --- |
-//! | modelPot | #ff8700 | the pot role's model |
+//! | modelFrank | #ff8700 | the Frank unit role's model |
 //! | modelPlanner | #d7afff | the planner role's model |
 //! | modelExplorer | #5fd7ff | the explorer role's model |
 //! | modelImplementer | #5fd787 | the implementer role's model |
@@ -523,8 +523,8 @@ pub struct ChatLook {
     pub fx_footer_activity: FxColour = "fxFooterActivity",
     /// The top bar's usage segment, when a reading's percent changes.
     pub fx_topbar_usage: FxColour = "fxTopbarUsage",
-    /// The fixed colour of the pot role's model.
-    pub model_pot: ThemeColour = "modelPot",
+    /// The fixed colour of the Frank unit role's model.
+    pub model_frank: ThemeColour = "modelFrank",
     /// The fixed colour of the planner role's model.
     pub model_planner: ThemeColour = "modelPlanner",
     /// The fixed colour of the explorer role's model.
@@ -681,8 +681,8 @@ pub struct ChatLook {
     pub panel_tab_dim: u8 = "panelTabDim",
     /// The colour of the `…N` marks the strip draws at each end that hides tabs.
     pub panel_tab_overflow_colour: u8 = "panelTabOverflowColour",
-    /// The Agents tab's row colours, one per role: the pot, planner, explorer, implementer and reviewer rows.
-    pub role_pot: u8 = "rolePot",
+    /// The Agents tab's row colours, one per role: the Frank unit, planner, explorer, implementer and reviewer rows.
+    pub role_frank: u8 = "roleFrank",
     pub role_planner: u8 = "rolePlanner",
     pub role_explorer: u8 = "roleExplorer",
     pub role_implementer: u8 = "roleImplementer",
@@ -731,7 +731,7 @@ pub struct ChatLook {
     pub panel_progress_bar_width: u8 = "panelProgressBarWidth",
     /// How many cells a progress rail is wide.
     pub panel_progress_rail_cells: u8 = "panelProgressRailCells",
-    /// The HUD strip's text. `{pct}` is the mean percent over every agent row, collapsed or not; `{slowest}` is the slowest running pot's percent.
+    /// The HUD strip's text. `{pct}` is the mean percent over every agent row, collapsed or not; `{slowest}` is the slowest running Frank unit's percent.
     pub panel_hud_strip_format: String = "panelHudStripFormat",
     /// The popup card's bottom title. `{close}` is the interrupt key.
     pub panel_popup_hint: String = "panelPopupHint",

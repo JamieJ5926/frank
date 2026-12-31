@@ -128,7 +128,7 @@ impl Removal {
 /// Resolves the removal set from the settings in `agent_dir`, reading only. Nothing is removed here.
 ///
 /// Bin dir (`update.binDir`): when it is a folder this user owns outside a system root, each installer
-/// name, `NAME` and `NAME.prev` for every BINARIES entry, plus `assets`, `tools` and `v3-pot`, is
+/// name, `NAME` and `NAME.prev` for every BINARIES entry, plus `assets`, `tools` and `launch-unit`, is
 /// removed when it is a link into `.frank-install` or when the `.frank-installed` marker exists and it
 /// is not a real folder; a real folder under one of those names is always kept (the installer
 /// preserves a pre-existing folder and still writes the marker).
@@ -700,12 +700,12 @@ fn uid() -> u32 {
     unsafe { libc::getuid() }
 }
 
-/// The installer entry names under the bin dir: `NAME`, `NAME.prev`, `assets`, `tools` and `v3-pot`.
+/// The installer entry names under the bin dir: `NAME`, `NAME.prev`, `assets`, `tools` and `launch-unit`.
 fn install_names() -> Vec<String> {
     BINARIES
         .iter()
         .flat_map(|name| [(*name).to_owned(), format!("{name}.prev")])
-        .chain(["assets", "tools", "v3-pot"].map(str::to_owned))
+        .chain(["assets", "tools", "launch-unit"].map(str::to_owned))
         .collect()
 }
 

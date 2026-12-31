@@ -557,7 +557,7 @@ pub(super) fn parameters(lane: Option<&[String]>) -> Value {
 
 /// The directory a task item's child runs in: its `cwd` resolved against `chat_cwd` when it is
 /// relative. With no `cwd`, the `repo` it names when that is an absolute path and a different git
-/// repository from `chat_cwd`, shared or not; else `chat_cwd`, so a pot's worktree of its own
+/// repository from `chat_cwd`, shared or not; else `chat_cwd`, so a Frank unit's worktree of its own
 /// repository stays its own, and a shared item whose `repo` is its own repository edits the parent's
 /// checkout. An item that names both `cwd` and `machine` is refused: a machine lane starts from its
 /// checkout's HEAD. An item with no `machine` whose absolute `repo` is not a directory is refused.

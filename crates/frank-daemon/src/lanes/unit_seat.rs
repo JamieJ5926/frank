@@ -30,7 +30,7 @@ fn read_brief(store_dir: &Path, brief: &str) -> Result<String, String> {
 /// The seat a pending unit runs as. With `lanes.playbookRoles` set, the role its brief's playbook
 /// maps to in that table. A playbook the table has no entry for logs `NO-ROLE` and runs as the
 /// table's `[defaults] role`, or as `lanes.refillSeat` when the table names none. A brief asking
-/// for the lead shape of a playbook the table gives the pot shape logs `SHAPE-FALLBACK` and runs
+/// for the lead shape of a playbook the table gives the Frank unit shape logs `SHAPE-FALLBACK` and runs
 /// on the table's `[defaults] role`, or `lanes.refillSeat` when the table names none.
 pub(super) fn unit_seat(lanes: &LanesSettings, brief: &str, log: bool) -> Result<String, String> {
     if lanes.playbook_roles.is_empty() {
@@ -51,12 +51,12 @@ pub(super) fn unit_seat(lanes: &LanesSettings, brief: &str, log: bool) -> Result
                     eprintln!("frank-daemon: refill: NO-ROLE {named}");
                 }
                 match playbook_roles::default_role(table).map_err(|error| format!("{error:#}"))? {
-                    Some(role) => (role, Shape::Pot),
+                    Some(role) => (role, Shape::Unit),
                     None => return Ok(lanes.refill_seat.clone()),
                 }
             }
         };
-    if shape == Shape::Pot && playbook_roles::requested_shape(brief) == Some(Shape::Lead) {
+    if shape == Shape::Unit && playbook_roles::requested_shape(brief) == Some(Shape::Lead) {
         let fallback = playbook_roles::default_role(table)
             .map_err(|error| format!("{error:#}"))?
             .unwrap_or_else(|| lanes.refill_seat.clone());
