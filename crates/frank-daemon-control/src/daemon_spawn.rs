@@ -12,10 +12,10 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use frank_fs::durable_write::durable_write;
@@ -1382,9 +1382,65 @@ pub fn wanted_build() -> Option<String> {
     binary_build(&installed_daemon_path()?).ok()
 }
 
+/// The identity of a binary file: the device and inode, the length, and the modification and
+/// status-change times. A rebuild, reinstall or rollback changes at least one of them; the ctime
+/// also moves when a copy restores an old mtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BinaryIdentity {
+    dev: u64,
+    ino: u64,
+    len: u64,
+    mtime: (i64, i64),
+    ctime: (i64, i64),
+}
+
+/// The version line each binary printed, keyed by its canonical path and the identity it had when
+/// it was probed. A binary whose identity changed is probed again; a failed probe is not kept.
+static VERSION_LINES: Mutex<BTreeMap<PathBuf, (BinaryIdentity, String)>> =
+    Mutex::new(BTreeMap::new());
+
 /// The version line `binary` prints on `--version`, `frank-daemon VERSION (SHA)`, trimmed. A
-/// rollback compares it with the `reload_build` the record names.
+/// rollback compares it with the `reload_build` the record names. Each binary is run once per file
+/// identity, not once per call: `spawn_daemon`, `wanted_build` and the rollback checks all ask.
 fn binary_version_line(binary: &Path) -> Result<String, String> {
+    let Some((path, identity)) = binary_identity(binary) else {
+        return probe_version_line(binary);
+    };
+    let cached = VERSION_LINES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&path)
+        .filter(|(seen, _)| *seen == identity)
+        .map(|(_, line)| line.clone());
+    if let Some(line) = cached {
+        return Ok(line);
+    }
+    let line = probe_version_line(binary)?;
+    VERSION_LINES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(path, (identity, line.clone()));
+    Ok(line)
+}
+
+/// The canonical path of `binary` and its identity. `None` when either cannot be read: such a
+/// binary is probed without the cache, so the probe reports the error it always did.
+fn binary_identity(binary: &Path) -> Option<(PathBuf, BinaryIdentity)> {
+    let path = std::fs::canonicalize(binary).ok()?;
+    let meta = std::fs::metadata(&path).ok()?;
+    let identity = BinaryIdentity {
+        dev: meta.dev(),
+        ino: meta.ino(),
+        len: meta.len(),
+        mtime: (meta.mtime(), meta.mtime_nsec()),
+        ctime: (meta.ctime(), meta.ctime_nsec()),
+    };
+    Some((path, identity))
+}
+
+/// Runs `binary --version` and returns its stdout, trimmed. Callers go through
+/// `binary_version_line`, which keeps the result.
+fn probe_version_line(binary: &Path) -> Result<String, String> {
     let output = Command::new(binary)
         .arg("--version")
         .stdin(Stdio::null())
