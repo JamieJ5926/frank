@@ -740,7 +740,7 @@ impl PanelState {
         self.request_failures.iter().flatten().filter(move |failure| failure.provider == provider)
     }
 
-    /// Takes the daemon feed's `agents`, `irc`, `units`, `inbox`, `mail`, `plan_limits`, `request_failures`, `build_queue` and `lanes` into this chat's own document. The chat's session
+    /// Takes the daemon feed's `agents`, `irc`, `units`, `inbox`, `mail`, `plan_limits`, `request_failures`, `build_queue`, `running_jobs` and `lanes` into this chat's own document. The chat's session
     /// lane stays first, then the daemon's roster follows without the lane the session already shows.
     /// The daemon's own row for that lane still hands over what only it meters — the tokens, the price,
     /// the failure, the report and the last tool call — because the chat's copy of its own lane is built from the turn in
@@ -755,6 +755,7 @@ impl PanelState {
         self.mail.clone_from(&feed.mail); self.gate_receipts.clone_from(&feed.gate_receipts);
         self.proxy.clone_from(&feed.proxy);
         self.fleet.clone_from(&feed.fleet);
+        self.running_jobs.clone_from(&feed.running_jobs);
         self.request_failures.clone_from(&feed.request_failures);
         self.plan_limits.clone_from(&feed.plan_limits); self.build_queue.clone_from(&feed.build_queue);
         self.land_heads.clone_from(&feed.land_heads); self.gates_queued.clone_from(&feed.gates_queued);
