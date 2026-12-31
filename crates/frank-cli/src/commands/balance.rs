@@ -1228,7 +1228,7 @@ fn admit(args: &AdmitArgs, trust_override: Option<bool>) -> ExitCode {
     let outcome = if args.wait {
         admit_or_wait(args, trust_override, &policy, cap_gib, priority, &answer)
     } else {
-        admit_once(args, &policy, cap_gib, &answer)
+        admit_once(args, trust_override, &policy, cap_gib, &answer)
     };
     // Read the build caps after a blocking --wait so a queued build launches with the caps in
     // effect at admission, not at enqueue.
@@ -1274,10 +1274,29 @@ fn admit(args: &AdmitArgs, trust_override: Option<bool>) -> ExitCode {
     }
 }
 
+/// The effective build slot count of the machine `args.host` resolves to, or `None` when the
+/// settings or the balance state cannot be read or the host names no `[machines.<name>]` row.
+/// An active inference reservation is applied, as `admit_build_caps` prints it.
+fn admit_host_slots(args: &AdmitArgs, trust_override: Option<bool>) -> Option<u32> {
+    let cwd = std::env::current_dir().ok()?;
+    let setup = Setup::load_quiet_in(cwd, trust_override).ok()?;
+    let settings = &setup.global_only.settings;
+    let machines = settings.get::<MachinesSettings>();
+    let id = machines.host_id(&args.host)?;
+    let state = frank_loadbalance::state::load(&balance_state_dir(&setup.agent_dir), &id).ok()?;
+    Some(frank_loadbalance::state::effective_build_slots(
+        configured_build_slots(settings, machines, &id),
+        &state,
+        now_secs(),
+    ))
+}
+
 /// The CPU admission limit, from the environment build-slot runs under rather than a flag, so an
 /// older `frank` ignores it. A non-empty `BUILD_REMOTE_ADMIT_LOAD_PER_CORE` is the limit, else
-/// `BUILD_REMOTE_OVERFLOW_LOAD_PER_CORE`. The chosen value unparsable or not above 0 is off.
-fn cpu_limit() -> Option<memory::CpuLimit> {
+/// `BUILD_REMOTE_OVERFLOW_LOAD_PER_CORE`. The chosen value unparsable or not above 0 is off. The
+/// host's effective build slot count travels in the same value (`CpuLimit::slots`): with a free
+/// slot the admission does not refuse for CPU.
+fn cpu_limit(args: &AdmitArgs, trust_override: Option<bool>) -> Option<memory::CpuLimit> {
     let (value, key) = match std::env::var("BUILD_REMOTE_ADMIT_LOAD_PER_CORE") {
         Ok(value) if !value.is_empty() => (value, "build.remote.admitLoadPerCore"),
         _ => (
@@ -1296,6 +1315,7 @@ fn cpu_limit() -> Option<memory::CpuLimit> {
         load_per_core,
         key,
         claim_jobs,
+        slots: admit_host_slots(args, trust_override),
     })
 }
 
@@ -1314,6 +1334,7 @@ fn admit_since_ns() -> Option<u64> {
 /// free slot before one books it.
 fn admit_booked(
     args: &AdmitArgs,
+    trust_override: Option<bool>,
     policy: &memory::PeakPolicy,
     cap_gib: f64,
     answer: &str,
@@ -1333,7 +1354,7 @@ fn admit_booked(
             args.reserve_gb,
             policy,
             slot,
-            cpu_limit(),
+            cpu_limit(args, trust_override),
         )
     };
     // A check alone (book = false) takes no lock and writes nothing: a waiting claim's queue view.
@@ -1390,11 +1411,12 @@ fn admit_booked(
 /// One `memory::admit` read against `answer`: admitted, or refused with its message.
 fn admit_once(
     args: &AdmitArgs,
+    trust_override: Option<bool>,
     policy: &memory::PeakPolicy,
     cap_gib: f64,
     answer: &str,
 ) -> AdmitOutcome {
-    match admit_booked(args, policy, cap_gib, answer, true) {
+    match admit_booked(args, trust_override, policy, cap_gib, answer, true) {
         Ok(admission) => AdmitOutcome::Admitted(admission),
         Err(refusal) => AdmitOutcome::Refused {
             why: refusal.why,
@@ -1437,7 +1459,8 @@ fn admit_or_wait(
     }
     let cond;
     let mut initial_why: &'static str = "";
-    let admit_now = |answer: &str| admit_booked(args, policy, cap_gib, answer, false);
+    let admit_now =
+        |answer: &str| admit_booked(args, trust_override, policy, cap_gib, answer, false);
     let carried_since = admit_since_ns();
     let mut first = admit_now(answer);
     let mut blocker: Option<PathBuf> = None;
@@ -1464,7 +1487,7 @@ fn admit_or_wait(
     }
     // Booked under admit.lock only when no earlier waiter is ahead; the queued path books below.
     if blocker.is_none() && first.is_ok() {
-        first = admit_booked(args, policy, cap_gib, answer, true);
+        first = admit_booked(args, trust_override, policy, cap_gib, answer, true);
     }
     let initial = match first {
         Ok(admission) => {
@@ -1647,7 +1670,7 @@ fn admit_or_wait(
         }
         if matches!(result, Ok(_)) {
             // The queue view above only checked: book now, under admit.lock, against the same answer.
-            result = admit_booked(args, policy, cap_gib, &answer, true);
+            result = admit_booked(args, trust_override, policy, cap_gib, &answer, true);
             if let Err(refusal) = &result {
                 last_why = refusal.why;
             }

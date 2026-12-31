@@ -83,13 +83,16 @@ pub struct Claim {
 }
 
 /// The CPU admission limit: the load per core, the setting it came from
-/// (`build.remote.admitLoadPerCore`, else `build.remote.overflowLoadPerCore`) and the jobs one remote build
-/// runs (`build.remote.jobs`; 0 is cargo's default of one per core, `None` is unknown).
+/// (`build.remote.admitLoadPerCore`, else `build.remote.overflowLoadPerCore`), the jobs one remote build
+/// runs (`build.remote.jobs`; 0 is cargo's default of one per core, `None` is unknown), and the host's
+/// effective build slot count (`None` when unknown, which keeps the CPU refusal at every load above
+/// the limit; with a count the refusal applies only once the host's live claims reach it).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CpuLimit {
     pub load_per_core: f64,
     pub key: &'static str,
     pub claim_jobs: Option<u32>,
+    pub slots: Option<u32>,
 }
 
 /// The parsed answer of `balance_probe`: `pause`, no usable figures, or the machine's
@@ -447,7 +450,8 @@ fn live_pid(slot: &Path) -> Option<String> {
 /// `remote_admit`: admits the claim against `answer` when `cap_gib` plus `reserve_gb` fits the
 /// machine's total memory and `avail` covers the booked need, the live claims' needs still to
 /// grow and the reserve (3463-3473); the claim's own `memneed` (own_slot) is not live (3434).
-/// With `cpu`, a claim that fits is still refused when the machine's load per core, plus what
+/// With `cpu`, a claim that fits is refused only when the host has no free build slot: its
+/// `slots` count is known and the live claims already reach it, and the load per core, plus what
 /// the claims made in the last [`LOAD_WINDOW`] are about to add, is above the limit.
 #[allow(clippy::too_many_arguments)]
 pub fn admit(
@@ -549,27 +553,34 @@ pub fn admit(
         ));
     }
     if let (Some(cpu), Some(load)) = (cpu, load) {
-        let recent = claims
-            .iter()
-            .filter(|claim| claimed_recently(&slot_dir.join(&claim.slot)))
-            .count();
-        let per_claim = match (cpu.claim_jobs, cores) {
-            (Some(0), _) => 1.0,
-            (Some(jobs), Some(cores)) => f64::from(jobs) / f64::from(cores),
-            _ => 0.0,
-        };
-        let expected = load + recent as f64 * per_claim;
-        if expected > cpu.load_per_core {
-            return Err(refusal(
-                "remote-cpu-busy",
-                format!(
-                    "build-slot: {holder} runs locally: {host} has a load of {expected:.2} per core ({load:.2} measured, {recent} claims made in the last {} s), over the limit of {} ({})",
-                    LOAD_WINDOW.as_secs(),
-                    cpu.load_per_core,
-                    cpu.key,
-                ),
-                Some(admission),
-            ));
+        // A claim is refused for CPU only while the host has no free build slot: the one-minute
+        // load average includes the builds this host already holds and its own background work,
+        // and with a slot free the machine's slot count is its limit on concurrent builds. A
+        // host whose slot count is unknown keeps the refusal at every load above the limit.
+        let free_slot = cpu.slots.is_some_and(|slots| claims.len() < slots as usize);
+        if !free_slot {
+            let recent = claims
+                .iter()
+                .filter(|claim| claimed_recently(&slot_dir.join(&claim.slot)))
+                .count();
+            let per_claim = match (cpu.claim_jobs, cores) {
+                (Some(0), _) => 1.0,
+                (Some(jobs), Some(cores)) => f64::from(jobs) / f64::from(cores),
+                _ => 0.0,
+            };
+            let expected = load + recent as f64 * per_claim;
+            if expected > cpu.load_per_core {
+                return Err(refusal(
+                    "remote-cpu-busy",
+                    format!(
+                        "build-slot: {holder} runs locally: {host} has a load of {expected:.2} per core ({load:.2} measured, {recent} claims made in the last {} s), over the limit of {} ({})",
+                        LOAD_WINDOW.as_secs(),
+                        cpu.load_per_core,
+                        cpu.key,
+                    ),
+                    Some(admission),
+                ));
+            }
         }
     }
     Ok(admission)
