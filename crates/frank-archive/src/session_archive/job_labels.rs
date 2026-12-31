@@ -336,7 +336,7 @@ const HISTORY_SEEDS: [&str; 7] = [
 /// `history/<source>/<lane>`, with `@<started_ms>` added when its lane has more than one older run, and its parent and
 /// session are read under the same ids. A run the live table already holds is skipped by identity, never by date: the
 /// live table may have a fixture row older than every real run. A child of such a run keeps the live run as parent.
-fn history_tables() -> [String; 16] {
+fn history_tables() -> [String; 17] {
     [
         "INSERT OR IGNORE INTO temp.history_seed SELECT s.rid, 0 FROM temp.history_seed t \
            JOIN temp.history_ids k ON k.rid = t.rid JOIN temp.history_ids s ON s.source = k.source AND s.lane = k.lane"
@@ -392,6 +392,7 @@ fn history_tables() -> [String; 16] {
         "CREATE INDEX temp.history_lane_runs_lane ON lane_runs(lane)".to_owned(),
         "CREATE INDEX temp.history_lane_runs_session ON lane_runs(session_id)".to_owned(),
         "CREATE INDEX temp.history_lane_runs_parent ON lane_runs(parent)".to_owned(),
+        "CREATE INDEX temp.history_lane_runs_transcript ON lane_runs(transcript)".to_owned(),
         "CREATE TEMP TABLE review_runs AS SELECT -h.rowid AS id, \
            COALESCE((SELECT k.key FROM temp.history_key k WHERE k.source = h.source AND k.lane = h.run_key \
              ORDER BY k.started_ms > h.started_ms, k.started_ms DESC LIMIT 1), 'history/' || h.source || '/' || h.run_key) AS run_key, \
@@ -1041,16 +1042,22 @@ fn tree_of(conn: &Connection, lane: &str) -> rusqlite::Result<Vec<TreeLane>> {
     } else {
         String::new()
     };
+    // `prefix` ends in '/', so every transcript under that folder sorts from `prefix` up to the next byte
+    // ('0'), which lets the query seek `lane_runs_transcript` instead of scanning every transcript per job.
+    let prefix_end = match prefix.strip_suffix('/') {
+        Some(folder) => format!("{folder}0"),
+        None => String::new(),
+    };
     conn.prepare_cached(
         "WITH RECURSIVE tree(lane, session_id) AS ( \
            SELECT l.lane, l.session_id FROM lane_runs l CROSS JOIN lane_runs o \
-             WHERE o.lane = ?1 AND (l.lane = ?1 OR (?2 <> '' AND instr(l.transcript, ?2) = 1)) \
+             WHERE o.lane = ?1 AND (l.lane = ?1 OR (?2 <> '' AND l.transcript >= ?2 AND l.transcript < ?3)) \
            UNION SELECT c.lane, c.session_id FROM tree t JOIN lane_runs c ON c.parent IN (t.lane, t.session_id)) \
          SELECT l.lane, l.session_id, COALESCE(l.transcript, ''), l.seat, l.models, l.model, l.thinking, l.model_calls, \
            l.total_tokens, l.cost_nano \
          FROM tree CROSS JOIN lane_runs l ON l.lane = tree.lane ORDER BY l.lane <> ?1, l.started_ms, l.lane",
     )?
-    .query_map(params![lane, prefix], |row| {
+    .query_map(params![lane, prefix, prefix_end], |row| {
         let (models, model): (Option<String>, Option<String>) = (row.get(4)?, row.get(5)?);
         let thinking: Option<String> = row.get(6)?;
         Ok(TreeLane {
