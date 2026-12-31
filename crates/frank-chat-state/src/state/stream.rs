@@ -6,6 +6,7 @@ mod image_read;
 use image_read::success_body;
 use frank_session::session::store::{read_header, transcript_paths};
 use frank_session::session::store_caps::{COMPRESSED_SUFFIX, PLAIN_SUFFIX};
+use frank_tui_chat::chat::note::note_card;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -299,7 +300,7 @@ pub(super) fn result_entries(
     let delivery = Delivery::parse(text)?;
     let mut rows = Vec::with_capacity(delivery.cards.len() + 1);
     if let Some(lead) = delivery.notice.as_deref().and_then(result_lead) {
-        rows.push(Entry::Notice(lead.to_owned()));
+        rows.push(Entry::Note(note_card("Results", lead)));
     }
     rows.extend(delivery.cards.into_iter().map(|card| {
         let failed = (!card.succeeded()).then(|| Badge {

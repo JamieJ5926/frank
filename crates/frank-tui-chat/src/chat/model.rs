@@ -69,14 +69,9 @@ pub enum Entry {
     },
     /// Command output or status, drawn dim with no label. May hold several lines, such as the dequeue result.
     Notice(String),
-    /// A rule interrupt the model's reply was cut for: one head line, the rule body folded behind the expand key.
-    Interrupt {
-        head: String,
-        body: String,
-        /// For a rule interrupt and a round Frank starts on its own: what the one row, cut to the
-        /// width, says while folded. The open entry draws `head` and `body`.
-        closed: Option<String>,
-    },
+    /// A harness message drawn as a tool card: a title and its items, framed like a tool call. It is
+    /// not a tool call, so turn folding never counts it and a reply's grouping never takes it.
+    Note(ToolCard),
     /// A round's hand-over block. Folded it is one row, `head` and how many `more` next steps there
     /// are; the expand key draws `full` in its place, in the reply's own text style. A block still
     /// being written has an empty `full` and keeps its row.
@@ -249,6 +244,8 @@ pub enum CardBody {
     Todo(Vec<TodoRow>),
     /// The open rows of a list a run stopped on, drawn as the warning-colour reminder card.
     TodoReminder(Vec<TodoRow>),
+    /// A harness message's items: closed to the first item's first line, expanded item by item.
+    Note(Vec<NoteItem>),
     /// The Rules card's rows: one per rule that fired, in the order each first fired.
     Rules(Vec<RuleCardRow>),
     /// The Decisions card's rows: one per decision, in the order each was made. A decision-model
@@ -258,6 +255,15 @@ pub enum CardBody {
     Failure { output: String, error: String },
     /// The live rows of a `task` card, one per child, in spawn order.
     Lanes(Vec<LaneRow>),
+}
+
+/// One item of a harness message card. `label` is the `Rule n` a numbered rule carries; `action` is the
+/// text after a `DO NOW:` line; `text` is every other word of the item, one line per line of the item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoteItem {
+    pub label: Option<String>,
+    pub action: Option<String>,
+    pub text: String,
 }
 
 /// One child's row on a live `task` card. The painter draws the glyph of `status`, then `lead`,
@@ -304,6 +310,9 @@ pub struct RuleCardRow {
     pub body: String,
     pub first_ms: i64,
     pub last_ms: i64,
+    /// How many of the fires stopped a reply. Each of those draws its own card where it happened, so
+    /// the chat's Rules card leaves out a row with no other fire. The side panel lists it all the same.
+    pub stops: u32,
 }
 
 /// Which side of a decision made it: the decision model, or a regex or code check.
@@ -487,7 +496,7 @@ pub struct ChatScreen<'a> {
     pub hint: Option<&'a str>,
     /// Whether thinking blocks show their full text rather than the folded head.
     pub expanded_thinking: bool,
-    /// Whether tool, error, message and interrupt bodies show every row rather than the folded ones.
+    /// Whether tool, error, message and note bodies show every row rather than the folded ones.
     /// True when tool bodies show in full, not cut to the collapsed limit.
     pub expanded_bodies: bool,
     /// The footer row: spinner, timing, model, context and cost.

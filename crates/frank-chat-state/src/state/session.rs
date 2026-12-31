@@ -1,5 +1,5 @@
 use super::stream::{card_key, streamed_card, streamed_draw};
-use super::transcript::{DecisionFloor, time_label};
+use super::transcript::{DecisionFloor, compaction_note, fixed_context_note, time_label};
 use super::*;
 use crate::tree_rows::earlier_notice;
 use frank_rpc::window::round_at_ms;
@@ -973,6 +973,7 @@ impl ChatState {
             self.page_results.clear();
         }
         self.entries.splice_front_rows(rows);
+        transcript::rules_card::number_stops(&mut self.entries);
         self.drawn_start = earlier;
         if earlier > 0 {
             self.insert_row(0, Entry::Notice(earlier_notice(earlier)));
@@ -1061,13 +1062,10 @@ impl ChatState {
     /// sits when that summary is in the window, so a row already drawn is not drawn again.
     pub fn push_last_compaction(&mut self) {
         if let Some(fact) = self.compactions.last().cloned() {
-            let row = self.compaction_row(&fact);
-            let drawn = self
-                .entries
-                .iter()
-                .any(|entry| matches!(entry, Entry::Notice(text) if *text == row));
+            let entry = compaction_note(&self.compaction_row(&fact));
+            let drawn = self.entries.iter().any(|existing| *existing == entry);
             if !drawn {
-                self.push_notice(row);
+                self.push_notice_as(entry, false);
             }
         }
     }
@@ -1076,7 +1074,7 @@ impl ChatState {
     /// cleared the rows, so the note is never drawn twice.
     fn push_fixed_note(&mut self) {
         if let Some(note) = self.fixed_note.clone() {
-            self.push_notice(note);
+            self.push_notice_as(fixed_context_note(&note), false);
         }
     }
 }

@@ -13,8 +13,8 @@ use super::footer::elapsed_text;
 use super::look::Look;
 use super::media;
 use super::model::{
-    CardBody, DecisionRow, LaneRow, LaneStatus, RuleCardRow, TodoRow, TodoStatus, ToolCard,
-    ToolStatus,
+    CardBody, DecisionRow, LaneRow, LaneStatus, NoteItem, RuleCardRow, TodoRow, TodoStatus,
+    ToolCard, ToolStatus,
 };
 use super::selection::{Join, Row, soft_joins};
 use super::tool_card_status::{is_skill_read, status_look};
@@ -106,6 +106,7 @@ fn draw_card(
         ToolStatus::Cancelled => (&look.theme.cancelled_glyph, look.theme.tool_cancelled),
     };
     let (glyph, colour) = match card.body {
+        CardBody::Note(_) => (&look.theme.agent_glyph, look.theme.panel_rules_card_border),
         CardBody::Rules(_) | CardBody::Decisions(_) => (glyph, look.theme.panel_rules_card_border),
         CardBody::TodoReminder(_) => (
             &look.theme.todo_reminder_glyph,
@@ -196,6 +197,8 @@ fn header(card: &ToolCard, frame: &Frame, glyph: &str, width: usize, count: &str
         look.theme.panel_rules_card_title.clone()
     } else if matches!(card.body, CardBody::TodoReminder(_)) {
         look.theme.todo_reminder_title.clone()
+    } else if matches!(card.body, CardBody::Note(_)) {
+        card.name.clone()
     } else {
         kind_label(&card.name)
     };
@@ -542,6 +545,12 @@ fn wrapped_body(card: &ToolCard, look: &Look, inner: usize, expanded: bool) -> V
 /// The number of body rows `folded_body` keeps, counted without building the pieces. It is the
 /// counting twin of `folded_body`; keep the two arms in step.
 fn folded_len(card: &ToolCard, look: &Look, inner: usize, expanded: bool) -> usize {
+    // A closed note is one cut row, counted without building its words.
+    if let CardBody::Note(items) = &card.body
+        && !expanded
+    {
+        return usize::from(!items.is_empty());
+    }
     if look.redesign {
         if let Some(pieces) = redesign_rows(card, look, inner, expanded) {
             return pieces.len() + media::media_pieces(card, look).len();
@@ -689,6 +698,7 @@ pub(super) fn body_rows(card: &ToolCard, look: &Look, inner: usize, expanded: bo
         }
         CardBody::Diff(text) => diff_rows(&clean_with(text, diff_gutter), look),
         CardBody::Todo(rows) | CardBody::TodoReminder(rows) => todo_rows(rows, look, inner, expanded),
+        CardBody::Note(items) => note_rows(items, look, inner, expanded),
         CardBody::Rules(rows) => rules_rows(rows, look, expanded),
         CardBody::Decisions(rows) => decision_rows(rows, look),
         CardBody::Lanes(rows) => lane_rows(rows, look, expanded, inner),
@@ -870,11 +880,78 @@ fn todo_rows(rows: &[TodoRow], look: &Look, inner: usize, expanded: bool) -> Vec
         .collect()
 }
 
+/// The rows of a harness message card. Closed, it is one row: the first item's `DO NOW` action, or its
+/// text's first line, cut to `inner`, with the expand hint after it whenever anything is hidden.
+/// Expanded, each item draws its `DO NOW` row, then its text under its label, line by line.
+fn note_rows(items: &[NoteItem], look: &Look, inner: usize, expanded: bool) -> Vec<BodyRow> {
+    if !expanded {
+        let Some(first) = items.first() else {
+            return Vec::new();
+        };
+        let shown = one_line(
+            first
+                .action
+                .as_deref()
+                .or_else(|| first.text.lines().next())
+                .or(first.label.as_deref())
+                .unwrap_or_default(),
+        );
+        let more = items.len() > 1
+            || first.label.is_some()
+            || match &first.action {
+                Some(_) => !first.text.is_empty(),
+                None => first.text.lines().count() > 1,
+            };
+        let key = &look.expand_key_label;
+        let hint = if key.is_empty() {
+            String::new()
+        } else {
+            format!(" ({key}: Expand)")
+        };
+        let text = if more || visible_width(&shown) > inner {
+            let room = inner.saturating_sub(visible_width(&hint));
+            let cut = truncate_plain(&shown, room, CUT);
+            truncate_plain(&format!("{cut}{hint}"), inner, CUT)
+        } else {
+            shown
+        };
+        return vec![BodyRow::plain(text, look.theme.body)];
+    }
+    let mut out = Vec::new();
+    for item in items {
+        let mut text_lead = "• ";
+        if let Some(action) = &item.action {
+            out.push(BodyRow {
+                lead: "• ".to_owned(),
+                lead_colour: look.theme.tool_more,
+                ..BodyRow::plain(format!("Do now: {}", clean(action)), look.theme.body)
+            });
+            text_lead = "  ";
+        }
+        let mut lines: Vec<String> = clean(&item.text).lines().map(str::to_owned).collect();
+        if let Some(label) = &item.label {
+            match lines.first_mut() {
+                Some(first) => *first = format!("{label}: {first}"),
+                None => lines.push(label.clone()),
+            }
+        }
+        for (index, line) in lines.into_iter().enumerate() {
+            let lead = if index == 0 { text_lead } else { "  " };
+            out.push(BodyRow {
+                lead: lead.to_owned(),
+                lead_colour: look.theme.tool_more,
+                ..BodyRow::plain(line, look.theme.tool_body)
+            });
+        }
+    }
+    out
+}
+
 /// The rows of the Rules card: each rule's name, its count and its last matched text. Expanded, the
 /// rule's body follows its row, indented.
 fn rules_rows(rows: &[RuleCardRow], look: &Look, expanded: bool) -> Vec<BodyRow> {
     let mut out = Vec::new();
-    for row in rows {
+    for row in rows.iter().filter(|row| row.count > row.stops) {
         out.push(BodyRow::plain(
             format!("{} ×{} {}", one_line(&row.rule), row.count, one_line(&row.last_matched)),
             look.theme.tool_body,

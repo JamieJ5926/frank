@@ -5,12 +5,13 @@ use std::borrow::Cow;
 
 use frank_chat_remote::remote::Rejoin;
 use frank_tui_chat::chat::model::script_notice_body;
+use frank_tui_chat::chat::note::{advisor_card, note_card};
 
 use super::input::take_first;
 use super::stream::{NOTE_SEPARATOR, Outcome, painter_body, result_entries, tool_outcome};
 use super::turn_usage::{TurnSums, record_reply};
 use super::*;
-mod rules_card;
+pub(super) mod rules_card;
 /// Settles the pending card of call `id` in `rows`, for a live result and a replay alike. A card a
 /// reply already settled as aborted or failed keeps its status when a late result arrives. Returns
 /// the settled row, `None` when no pending card matched.
@@ -150,55 +151,49 @@ fn user_images(content: &UserMessageContent) -> Vec<frank_types::ImageContent> {
     }
 }
 
-/// The entry a rule interrupt draws as, from its text: the one-line head and the folded body.
+/// The entry a rule interrupt draws as, from its text: a note titled with the rule, whose body is
+/// the text the rule matched and then the rule body.
 fn rule_entry(text: &str) -> Option<Entry> {
-    frank_tools_lanes::tools::task::card::rule_interrupt(text).map(|interrupt| Entry::Interrupt {
-        head: interrupt.head,
-        body: interrupt.body.to_owned(),
-        closed: Some(interrupt.short),
-    })
+    let interrupt = frank_tools_lanes::tools::task::card::rule_interrupt(text)?;
+    let matched = interrupt
+        .head
+        .strip_prefix(interrupt.short.as_str())
+        .and_then(|rest| rest.strip_prefix(" · "));
+    let body = match matched {
+        Some(matched) => format!("{matched}\n{}", interrupt.body),
+        None => interrupt.body.to_owned(),
+    };
+    Some(Entry::Note(note_card(
+        &capitalised(&interrupt.short),
+        &body,
+    )))
 }
 
 /// The entry a custom message of the rule-interrupt type draws as; any other custom message is `None`.
+/// This card is the one card of the stop: the Rules card folds it for the side panel and leaves it out
+/// of the chat. `rules_card::number_stops` counts a repeated rule into the title.
 fn custom_rule_entry(custom: &CustomMessage) -> Option<Entry> {
     if custom.custom_type != frank_types::RULE_INTERRUPT_TYPE {
         return None;
     }
-    rule_entry(&user_text(&custom.content))
+    let mut entry = rule_entry(&user_text(&custom.content))?;
+    if let Some(rule) = rules_card::rule_of(custom)
+        && let Entry::Note(card) = &mut entry
+    {
+        card.id = format!("{}{rule}", rules_card::STOP_ID);
+    }
+    Some(entry)
 }
 
-/// The entry an advisor note draws as: a head that names the advisor and holds the note's first
-/// non-empty line, with each later line as a bullet of the folded body, so a one-line note has no fold.
+/// The entry an advisor note draws as: a card of the note's items, titled by how many there are.
 /// `None` unless the custom message is an advisor note with a non-empty body. A note with `RULE:` lines
 /// never gets here: `rules_card::fold_advisor` takes it first.
 fn advisor_entry(custom: &CustomMessage) -> Option<Entry> {
     if custom.custom_type != frank_types::ADVISOR_TYPE {
         return None;
     }
-    let mut lines = custom
-        .advisor_body()?
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty());
-    let first = lines.next()?;
-    let first = first
-        .strip_prefix("- ")
-        .or_else(|| first.strip_prefix("• "))
-        .unwrap_or(first);
-    let bullets: Vec<String> = lines
-        .map(|line| {
-            if line.starts_with("- ") || line.starts_with("• ") {
-                line.to_owned()
-            } else {
-                format!("- {line}")
-            }
-        })
-        .collect();
-    Some(Entry::Interrupt {
-        head: format!("advisor: {first}"),
-        body: bullets.join("\n"),
-        closed: None,
-    })
+    let body = custom.advisor_body()?;
+    (!body.trim().is_empty()).then(|| Entry::Note(advisor_card(body)))
 }
 
 /// What a row of a reply's content shows.
@@ -292,27 +287,30 @@ fn reloaded_harness(text: &str) -> bool {
         || text.contains("<system-notice>")
 }
 
-/// The entry a harness message written for the model draws as: a plain name, or an ask round's line,
-/// with the message folded under it. `None` for any other custom message.
+/// The note a harness message written for the model draws as: a title that names the message, and
+/// the message's text as its body. An ask round is titled `Round`, with its round line first. `None`
+/// for any other custom message.
 fn harness_entry(custom: &CustomMessage) -> Option<Entry> {
-    let ask_round = custom.custom_type == frank_types::ASK_ROUND_TYPE;
-    let head = match custom.custom_type.as_str() {
-        frank_types::ASK_ROUND_TYPE => frank_tools_lanes::tools::task::card::round_line(custom)?,
-        "playbook-reminder" => "playbook reminder",
-        "finish-check" => "finish check",
-        "verify-check" => "verify check",
-        "lsp-errors" => "language server errors",
-        "compact" => "compaction skipped",
-        "pause-limit" => "stopped at the pause limit",
-        frank_tools_lanes::tools::task::RESULT_CHECK_TYPE => "sent back by the second look",
-        TODO_REMINDER_TYPE => "todo reminder",
+    let text = user_text(&custom.content);
+    let notice = frank_tools_lanes::tools::task::card::notice_body(&text);
+    let (title, body) = match custom.custom_type.as_str() {
+        frank_types::ASK_ROUND_TYPE => {
+            let line = frank_tools_lanes::tools::task::card::round_line(custom)?;
+            ("Round", format!("{line}\n{notice}"))
+        }
+        "playbook-reminder" => ("Playbook reminder", notice.to_owned()),
+        "finish-check" => ("Finish check", notice.to_owned()),
+        "verify-check" => ("Verify check", notice.to_owned()),
+        "lsp-errors" => ("Language server errors", notice.to_owned()),
+        "compact" => ("Compaction skipped", notice.to_owned()),
+        "pause-limit" => ("Stopped at the pause limit", notice.to_owned()),
+        frank_tools_lanes::tools::task::RESULT_CHECK_TYPE => {
+            ("Sent back by the second look", notice.to_owned())
+        }
+        TODO_REMINDER_TYPE => ("Todo reminder", notice.to_owned()),
         _ => return None,
     };
-    Some(Entry::Interrupt {
-        head: head.to_owned(),
-        body: frank_tools_lanes::tools::task::card::notice_body(&user_text(&custom.content)).to_owned(),
-        closed: ask_round.then(|| head.to_owned()),
-    })
+    Some(Entry::Note(note_card(title, &body)))
 }
 
 /// The custom type of a stop-time todo reminder, as `frank-runtime` writes it.
@@ -342,17 +340,60 @@ fn todo_reminder_card(custom: &CustomMessage) -> Option<ToolCard> {
     })
 }
 
-/// The notice row a display custom message draws: its type, then its text. The context-size line is
-/// its text alone.
-fn custom_notice_text(custom: &CustomMessage) -> String {
+/// The note a display custom message draws: titled by its type, with the ask, context-size, verdict
+/// and settings messages named for what they say. Its body is the notice's text.
+fn custom_notice_card(custom: &CustomMessage) -> ToolCard {
     let text = user_text(&custom.content);
-    let body = frank_tools_lanes::tools::task::card::notice_body(custom.advisor_body().unwrap_or(&text));
-    if custom.custom_type == CONTEXT_FIGURE_TYPE
-        || custom.custom_type == frank_tools_lanes::tools::task::RESULT_CHECK_VERDICT_TYPE
-    {
-        return body.to_owned();
-    }
-    format!("[{}] {body}", custom.custom_type)
+    let body =
+        frank_tools_lanes::tools::task::card::notice_body(custom.advisor_body().unwrap_or(&text));
+    let title = match custom.custom_type.as_str() {
+        "ask" => "Ask".to_owned(),
+        CONTEXT_FIGURE_TYPE => "Context size".to_owned(),
+        frank_tools_lanes::tools::task::RESULT_CHECK_VERDICT_TYPE => "Second look".to_owned(),
+        "settings" => "Settings changed".to_owned(),
+        other => capitalised(&other.replace('-', " ")),
+    };
+    note_card(&title, body)
+}
+
+/// `text` with its first letter capitalised.
+fn capitalised(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
+/// A notice without the `[tag] ` it starts with: a card's title already says what it is.
+fn untagged(row: &str) -> &str {
+    row.strip_prefix('[')
+        .and_then(|rest| rest.split_once("] "))
+        .map_or(row, |(_, rest)| rest)
+}
+
+/// The entry a compaction's notice draws as, titled `Compaction`. The row's time moves after its
+/// words, so the closed card starts with what happened.
+pub(super) fn compaction_note(row: &str) -> Entry {
+    let row = untagged(row);
+    let words = row
+        .split_once(": ")
+        .map_or_else(|| row.to_owned(), |(when, rest)| format!("{rest} ({when})"));
+    Entry::Note(note_card("Compaction", &words))
+}
+
+/// The entry the fixed-context note draws as, titled `Fixed context`.
+pub(super) fn fixed_context_note(note: &str) -> Entry {
+    Entry::Note(note_card("Fixed context", note))
+}
+
+/// The entry a refused reply draws as, titled `Model refusal`.
+pub(super) fn refusal_note(text: &str) -> Entry {
+    Entry::Note(note_card("Model refusal", text))
+}
+
+/// The entry a reply cut at the length limit draws as, titled `Length limit`.
+pub(super) fn length_note(text: &str) -> Entry {
+    Entry::Note(note_card("Length limit", text))
 }
 
 /// One job of a `background-job` notice's `details.jobs`, as `tools::jobs::notice_details` writes it.
@@ -635,7 +676,7 @@ impl ChatState {
                                 }
                             }
                             None => rows.push_fold(
-                                Entry::Notice(custom_notice_text(custom)),
+                                Entry::Note(custom_notice_card(custom)),
                                 turn.next_fold(),
                             ),
                         }
@@ -672,6 +713,7 @@ impl ChatState {
         if let DecisionFloor::Full(branch_from_ms) = decisions {
             self.fold_session_decisions(&mut rows, messages, branch_from_ms);
         }
+        rules_card::number_stops(&mut rows);
         rows.open_turn = turn;
         rows.open_round = run;
         rows
@@ -783,12 +825,12 @@ impl ChatState {
     /// are message cards, not notices. A line that
     /// should replace its own earlier copy goes through `push_status`.
     pub fn push_notice(&mut self, text: String) {
-        self.push_notice_as(text, false);
+        self.push_notice_as(Entry::Notice(text), false);
     }
 
-    /// `push_notice` for a notice that is a harness message when `harness` is set: it opens or joins
-    /// the harness turn. Any other notice is plain, so command output never folds.
-    pub(super) fn push_notice_as(&mut self, text: String, harness: bool) {
+    /// `push_notice` for an entry, a notice or a note card. It is a harness message when `harness` is
+    /// set, and opens or joins the harness turn. Any other entry is plain, so command output never folds.
+    pub(super) fn push_notice_as(&mut self, entry: Entry, harness: bool) {
         self.flush_stream();
         if harness {
             self.turn_owner.harness();
@@ -808,15 +850,14 @@ impl ChatState {
             })
         ) {
             let at = self.entries.len() - 1;
-            let repeated =
-                at > 0 && matches!(&self.entries[at - 1], Entry::Notice(last) if *last == text);
+            let repeated = at > 0 && self.entries[at - 1] == entry;
             if !repeated {
                 let fold = fold(&mut self.turn_owner);
-                self.entries.insert_fold(at, Entry::Notice(text), fold);
+                self.entries.insert_fold(at, entry, fold);
             }
         } else {
             let fold = fold(&mut self.turn_owner);
-            self.push_row_as(Entry::Notice(text), fold);
+            self.push_row_as(entry, fold);
         }
     }
 
@@ -841,15 +882,18 @@ impl ChatState {
 
     /// Draws the notice a rejoin left, then settles the cards the mirror it fetched answers.
     pub fn draw_rejoin(&mut self, rejoin: &Rejoin, messages: &[Message]) {
-        let notice = match &rejoin.note {
-            Some(note) => note.clone(),
-            None if rejoin.restarted => self.texts.daemon_restarted_notice.clone(),
-            None => self.texts.daemon_rejoined_notice.clone(),
+        let (title, notice) = match &rejoin.note {
+            Some(note) => ("Daemon", note.clone()),
+            None if rejoin.restarted => (
+                "Daemon restarted",
+                self.texts.daemon_restarted_notice.clone(),
+            ),
+            None => ("Daemon rejoined", self.texts.daemon_rejoined_notice.clone()),
         };
-        self.push_warning(notice);
+        self.push_row_entry(Entry::Note(note_card(title, &notice)));
         if rejoin.stopped {
             let stopped = self.texts.daemon_stopped_notice.clone();
-            self.push_warning(stopped);
+            self.push_row_entry(Entry::Note(note_card("Daemon stopped", &stopped)));
         }
         self.reconcile_rejoin(messages, rejoin.running);
     }
@@ -898,6 +942,13 @@ impl ChatState {
     pub fn push_row_notice(&mut self, text: String) {
         self.flush_stream();
         self.push_row_as(Entry::Notice(text), TurnFold::Plain);
+    }
+
+    /// Adds an entry after the row before it, even a streaming reply, as `push_row_notice` adds a
+    /// notice.
+    pub fn push_row_entry(&mut self, entry: Entry) {
+        self.flush_stream();
+        self.push_row_as(entry, TurnFold::Plain);
     }
 
     /// Starts the effect for `surface` on the transcript's newest row, where a message, an error or
@@ -1084,11 +1135,11 @@ impl ChatState {
                     self.mark_interrupted();
                 }
                 if reply.stop_reason == StopReason::Refusal {
-                    self.push_notice(refusal_text(&reply));
+                    self.push_notice_as(refusal_note(&refusal_text(&reply)), false);
                 }
                 if let Some(text) = failure_text(&reply) {
                     match reply.stop_reason {
-                        StopReason::Length => self.push_notice(text),
+                        StopReason::Length => self.push_notice_as(length_note(&text), false),
                         StopReason::Aborted => {}
                         _ => self.push_error_row(text),
                     }
@@ -1273,6 +1324,7 @@ impl ChatState {
                             } else if let Some(entry) = custom_rule_entry(&custom) {
                                 self.push_row(entry);
                                 self.fold_live(&custom);
+                                rules_card::number_stops(&mut self.entries);
                             } else if let Some(card) = todo_reminder_card(&custom) {
                                 self.flush_stream();
                                 self.push_row(Entry::Tool(card));
@@ -1282,7 +1334,10 @@ impl ChatState {
                             } else {
                                 let text = user_text(&custom.content);
                                 if !self.push_result_cards(&text) {
-                                    self.push_notice_as(custom_notice_text(&custom), true);
+                                    self.push_notice_as(
+                                        Entry::Note(custom_notice_card(&custom)),
+                                        true,
+                                    );
                                 }
                             }
                         }
@@ -1328,12 +1383,12 @@ impl ChatState {
                 let fact = CompactionFact::new(&timestamp, tokens_before, tokens_after);
                 let row = self.compaction_row(&fact);
                 self.compactions.push(fact);
-                self.push_notice(row);
+                self.push_notice_as(compaction_note(&row), false);
                 self.fx_on_newest(FxSurface::Compaction);
             }
             AgentEvent::FixedContextNote { note } => {
                 self.fixed_note = Some(note.clone());
-                self.push_notice(note);
+                self.push_notice_as(fixed_context_note(&note), false);
             }
             AgentEvent::MessageStart {
                 message: Message::Assistant(reply),
@@ -1561,7 +1616,10 @@ impl ChatState {
             turn.user();
         }
         if text.starts_with(HANDOFF_SUMMARY_PREFIX) {
-            rows.push(Entry::Notice(self.texts.handoff_notice.clone()));
+            rows.push(Entry::Note(note_card(
+                "Handoff",
+                untagged(&self.texts.handoff_notice),
+            )));
         } else if text.starts_with(COMPACTION_SUMMARY_PREFIX) {
             let row = self
                 .compactions
@@ -1571,9 +1629,12 @@ impl ChatState {
                     || self.texts.compaction_notice.clone(),
                     |fact| self.compaction_row(fact),
                 );
-            rows.push(Entry::Notice(row));
+            rows.push(compaction_note(&row));
         } else if text.starts_with(BRANCH_SUMMARY_PREFIX) {
-            rows.push(Entry::Notice(self.texts.branch_summary_notice.clone()));
+            rows.push(Entry::Note(note_card(
+                "Branch summary",
+                untagged(&self.texts.branch_summary_notice),
+            )));
         } else if let Some((name, rest)) = skill_block(&text) {
             rows.push(Entry::Notice(
                 self.texts.skill_notice.replace("{name}", name),

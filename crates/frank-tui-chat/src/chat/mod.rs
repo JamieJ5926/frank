@@ -11,6 +11,7 @@ pub mod look;
 mod markdown;
 mod media;
 pub mod model;
+pub mod note;
 pub mod palette;
 pub mod panel;
 pub mod pending;

@@ -7,6 +7,7 @@ use frank_archive::session_archive::decision_calls::{self, DecisionCallRow};
 use frank_tui_chat::chat::model::{DecisionKind, DecisionRow, RuleCardRow};
 
 use super::*;
+use std::collections::HashMap;
 
 /// The id of the Rules card, the one transcript row every rule fire folds into.
 pub(super) const RULES_CARD_ID: &str = "rules-card";
@@ -20,7 +21,7 @@ const DECISIONS_CARD_ID: &str = "decisions-card";
 const RULE_EFFECT: &str = "the reply was cut and the rule's reminder sent";
 
 /// The rule a rule-interrupt message names, from its `rule="…"` attribute.
-fn rule_of(custom: &CustomMessage) -> Option<String> {
+pub(super) fn rule_of(custom: &CustomMessage) -> Option<String> {
     let text = user_text(&custom.content);
     let head = text.trim_start().lines().next().unwrap_or_default();
     head.split_once(" rule=\"")
@@ -49,7 +50,42 @@ fn rule_fire(custom: &CustomMessage) -> Option<RuleCardRow> {
         body: interrupt.body.to_owned(),
         first_ms: at,
         last_ms: at,
+        stops: 1,
     })
+}
+
+/// The id of the note card a stop by `rule` draws as, after this prefix.
+pub(super) const STOP_ID: &str = "rule-stop:";
+
+/// Numbers the rule stop cards of `rows` in the order they stand: from a rule's second stop the title
+/// leads with `×<count>`. The count is over the loaded rows, so it runs again when rows are added,
+/// whether live at the end or as an older page in front.
+pub(in crate::state) fn number_stops(rows: &mut Rows) {
+    let mut counts: HashMap<String, u32> = HashMap::new();
+    for at in 0..rows.len() {
+        let Entry::Note(card) = &rows[at] else {
+            continue;
+        };
+        if !card.id.starts_with(STOP_ID) {
+            continue;
+        }
+        let count = counts.entry(card.id.clone()).or_default();
+        *count += 1;
+        let bare = match card.name.split_once(' ') {
+            Some((head, rest)) if head.starts_with('×') => rest,
+            _ => card.name.as_str(),
+        };
+        let name = match *count {
+            1 => bare.to_owned(),
+            count => format!("×{count} {bare}"),
+        };
+        if name != card.name
+            && let Entry::Note(card) = &mut rows[at]
+        {
+            card.name = name;
+            rows.touch(at);
+        }
+    }
 }
 
 /// The newest card in `rows` with `id`, made after the rows before it when there is none.
@@ -86,6 +122,7 @@ fn fold_rule_fire(rows: &mut Rows, fire: RuleCardRow) -> usize {
                 row.last_matched = fire.last_matched;
                 row.body = fire.body;
                 row.last_ms = fire.last_ms;
+                row.stops += fire.stops;
             }
             None => list.push(fire),
         }
@@ -173,6 +210,7 @@ fn advisor_fire(rest: &str, at: i64) -> RuleCardRow {
         body: body.to_owned(),
         first_ms: at,
         last_ms: at,
+        stops: 0,
     }
 }
 

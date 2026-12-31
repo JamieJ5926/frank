@@ -226,8 +226,8 @@ Two things fire one:
   fires again each time a run reaches the limit.
 
 Either way the run appends one `rule-interrupt` message holding the rule's body, the next request
-sends it as a user turn, and the model answers again. The chat folds every fire into one Rules card
-([tui.md](tui.md)); the frontmatter keys and their errors are in
+sends it as a user turn, and the model answers again. The chat draws each fire as its own card, with
+the count from the second one ([tui.md](tui.md#rules-card)); the frontmatter keys and their errors are in
 [configuration.md](configuration.md#rule-files).
 
 A rule reads the reply's own prose, not what the reply quotes. A match whose first byte sits inside a
@@ -308,7 +308,7 @@ The advisor is a second model that reviews each completed turn of the root chat 
 - **Tools.** None: the review request carries `tools: None`. Source: `crates/frank-runtime/src/runtime/chat.rs#advisor_review`.
 - **Instructions.** The system prompt asks for concrete, material mistakes, and asks for a short actionable note or exactly `NONE`. Source: `crates/frank-runtime/src/runtime/chat.rs#advisor_review`.
 - **WATCHDOG.md.** The names `WATCHDOG.md` and `<project_config_dir>/WATCHDOG.md` go to `context::discover` with the working directory and the agent directory. Its content is appended to the review's system prompt. Source: `crates/frank-runtime/src/runtime/chat.rs#advisor_review`.
-- **Feedback.** A note other than `NONE` (an empty note counts as none) is sent to the agent as a user message wrapped in `<advisory>` tags, exactly as before, and the agent runs one more turn. The chat draws that note as one folded row, not as one of the user's messages: its head reads `advisor: N findings` when the note has `RULE:` lines, and otherwise shows the note's first line. Each line of the note is a bullet behind the same expand key the rule interrupt card uses. The tags are not shown. Source: `crates/frank-chat-state/src/state/transcript.rs` (`advisor_entry`). The stored message keeps the `<advisory>` envelope, which is what keeps the note out of the archived ask list. That turn is not reviewed again: the review is one `if` in the turn loop. Source: `crates/frank-runtime/src/runtime/chat.rs#run_messages`.
+- **Feedback.** A note other than `NONE` (an empty note counts as none) is sent to the agent as a user message wrapped in `<advisory>` tags, and the agent runs one more turn. In the terminal chat, it draws as a card titled `Advisor: N notes`, with one item per note; `DO NOW:` and `RULE <n>:` lines receive their respective labels when expanded. A note with `RULE:` lines goes into the Rules card instead. The tags are not shown. Source: `crates/frank-chat-state/src/state/transcript.rs` (`advisor_entry`) and [tui.md](tui.md#advisor-notes-and-harness-messages). The stored message keeps the `<advisory>` envelope, which keeps the note out of the archived ask list. That turn is not reviewed again: the review is one `if` in the turn loop. Source: `crates/frank-runtime/src/runtime/chat.rs#run_messages`.
 - **Failures.** A missing `modelRoles.advisor`, a failed or aborted review request, or a refused spend gate ends the review with a warning, `advisor: ...`, and the run is not failed. Source: `crates/frank-runtime/src/runtime/chat.rs#advisor_review`, `crates/frank-runtime/src/runtime/chat.rs#run_messages`.
 - **Model.** `modelRoles.advisor`. Source: `crates/frank-runtime/src/runtime/chat.rs#advisor_review`.
 - **Thinking level.** The review uses `thinkingLevelsByRole.advisor`, or `medium` when unset. It does not inherit the main chat's thinking level or `/fast` setting. Source: `crates/frank-runtime/src/runtime/chat.rs#advisor_review`.

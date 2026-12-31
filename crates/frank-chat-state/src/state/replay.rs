@@ -2,7 +2,7 @@
 //! and closes its turns with the same footer lines.
 
 use super::stream::{ABORTED_TEXT, tool_card};
-use super::transcript::{error_row, is_blank, text_rows};
+use super::transcript::{error_row, is_blank, length_note, refusal_note, text_rows};
 use super::*;
 
 impl ChatState {
@@ -91,10 +91,10 @@ impl ChatState {
                 }
             }
         } else if reply.stop_reason == StopReason::Refusal {
-            rows.push(Entry::Notice(refusal_text(reply)));
+            rows.push(refusal_note(&refusal_text(reply)));
         } else if let Some(text) = failure_text(reply) {
             match reply.stop_reason {
-                StopReason::Length => rows.push(Entry::Notice(text)),
+                StopReason::Length => rows.push(length_note(&text)),
                 _ => error_row(rows, text),
             }
         }

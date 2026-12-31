@@ -15,9 +15,10 @@ use crate::approval_row::drop_unbound;
 use super::markdown::markdown_rows;
 use super::media::image_rows;
 use super::model::{
-    AgentMessage, AgentNote, CardBody, Entry, MailPointer, PastedImage, StartupBlock, ToolCard,
-    ToolStatus, TurnFold, script_notice_body,
+    AgentMessage, AgentNote, CardBody, Entry, MailPointer, NoteItem, PastedImage, StartupBlock,
+    ToolCard, ToolStatus, TurnFold, script_notice_body,
 };
+use super::note::{items_card, note_card};
 use super::select_list::cut;
 use super::tool_card::{harness_card, live_note, one_line};
 use super::selection::{
@@ -108,7 +109,7 @@ pub(super) enum GapKind {
 fn gap_kind(entry: &Entry, height: usize) -> GapKind {
     match entry {
         Entry::User { .. } => GapKind::User,
-        Entry::Tool(_) if height <= 1 => GapKind::Compact,
+        Entry::Tool(_) | Entry::Note(_) if height <= 1 => GapKind::Compact,
         Entry::Thinking { .. } if height <= 2 => GapKind::Compact,
         _ => GapKind::Other,
     }
@@ -374,7 +375,7 @@ impl Plan {
             Entry::Tool(_)
             | Entry::Error { .. }
             | Entry::Notice(_)
-            | Entry::Interrupt { .. }
+            | Entry::Note(_)
             | Entry::Message(_)
             | Entry::Pointers(_)
             | Entry::AgentNotes(_) => None,
@@ -1615,17 +1616,15 @@ fn fold_row_text(entry: &Entry, look: &Look, width: u16, count: &str) -> String 
                 Cow::Owned(format!("{} {args}", card.name))
             }
         }
-        Entry::Interrupt { head, closed, .. } => Cow::Borrowed(closed.as_deref().unwrap_or(head)),
         Entry::Handover { head, .. } => Cow::Borrowed(head.as_str()),
-        Entry::Message(_) | Entry::Pointers(_) => unreachable!("drawn as cards"),
+        Entry::Message(_) | Entry::Note(_) | Entry::Pointers(_) | Entry::AgentNotes(_) => {
+            unreachable!("drawn as cards")
+        }
         Entry::User { text, .. }
         | Entry::Assistant { text, .. }
         | Entry::Thinking { text, .. }
         | Entry::Error { text, .. }
         | Entry::Notice(text) => Cow::Borrowed(text.as_str()),
-        Entry::AgentNotes(notes) => notes.first().map_or(Cow::Borrowed(""), |note| {
-            Cow::Owned(format!("{} to {}: {}", note.from, note.to, note.text))
-        }),
     };
     let headline = headline.trim().lines().next().unwrap_or("");
     let left = if hint.is_empty() {
@@ -1777,6 +1776,13 @@ fn harness_block(entry: &Entry, fold: TurnFold, look: &Look, width: u16) -> Vec<
         }
         _ => String::new(),
     };
+    if let Some(card) = note_of(entry) {
+        return if count.is_empty() {
+            card_rows(&card, look, false, width)
+        } else {
+            harness_card(&card, look, width, &count)
+        };
+    }
     let suffix = if count.is_empty() {
         String::new()
     } else {
@@ -1784,29 +1790,6 @@ fn harness_block(entry: &Entry, fold: TurnFold, look: &Look, width: u16) -> Vec<
     };
     match entry {
         Entry::Message(message) => message_block(message, look, false, width, Some(&suffix)),
-        Entry::Pointers(rows) if !suffix.is_empty() && !rows.is_empty() => {
-            let width_usize = usize::from(width);
-            let suffix = truncate_painted(&suffix, width_usize, &look.theme.ellipsis);
-            let suffix_w = painted_width(&suffix);
-            let room = width_usize.saturating_sub(suffix_w) as u16;
-            // A zero-column room would make pointer_block draw a one-column cut beside the suffix.
-            let mut first = if room == 0 {
-                vec![Row::text(Line::default(), 0, Join::Line)]
-            } else {
-                pointer_block(&rows[..1], look, room)
-            };
-            if let Some(row) = first.first_mut() {
-                if painted_line_width(&row.line) + suffix_w > width_usize {
-                    *row = Row::text(Line::default(), 0, Join::Line);
-                }
-                row.line
-                    .spans
-                    .push(Span::styled(suffix, fg(look.theme.tool_more)));
-            }
-            first.extend(pointer_block(&rows[1..], look, width));
-            first
-        }
-        Entry::Pointers(rows) => pointer_block(rows, look, width),
         Entry::Tool(card) if matches!(card.body, CardBody::TodoReminder(_)) => {
             notice_block(&fold_row_text(entry, look, width, &count), look, width)
         }
@@ -1839,13 +1822,11 @@ fn entry_block(
     fold: TurnFold,
     width: u16,
 ) -> Vec<Row> {
-    if let Entry::User { text, .. } = entry
-        && let Some(body) = script_notice_body(text)
-    {
-        return notice_block(body, look, width);
-    }
     if matches!(fold, TurnFold::Member | TurnFold::Opener { .. }) {
         return harness_block(entry, fold, look, width);
+    }
+    if let Some(card) = note_of(entry) {
+        return card_rows(&card, look, expanded_bodies, width);
     }
     match (entry, plan) {
         (Entry::User { time, images, .. }, Some(Plan::Text(paragraphs))) => {
@@ -2006,15 +1987,7 @@ fn entry_block(
             error_block(text, *count, look, expanded_bodies, width)
         }
         (Entry::Message(message), None) => message_block(message, look, expanded_bodies, width, None),
-        (Entry::Pointers(rows), None) => pointer_block(rows, look, width),
-        (Entry::AgentNotes(notes), None) => agent_notes_block(notes, look, expanded_bodies, width),
         (Entry::Notice(text), None) => notice_block(text, look, width),
-        (Entry::Interrupt { closed: Some(_), .. }, None) if !expanded_bodies => {
-            notice_block(&fold_row_text(entry, look, width, ""), look, width)
-        }
-        (Entry::Interrupt { head, body, .. }, None) => {
-            notice_block(&interrupt_text(head, body, look, expanded_bodies), look, width)
-        }
         (Entry::Handover { more, waits, full, .. }, _) if !expanded_bodies || full.is_empty() => {
             let count = if *more == 0 {
                 String::new()
@@ -2124,31 +2097,6 @@ fn notice_height(text: &str, look: &Look, width: u16) -> usize {
     wrap_text_with_ansi(text, room).len()
 }
 
-/// The text a rule interrupt draws: its head, then either the expand hint (collapsed, with a body)
-/// or the body lines below the head (expanded). The hint is the one `error_block` draws for its fold.
-pub(super) fn interrupt_text(head: &str, body: &str, look: &Look, expanded: bool) -> String {
-    if body.is_empty() {
-        head.to_owned()
-    } else if expanded {
-        format!("{head}\n{body}")
-    } else {
-        let hidden = body.lines().count();
-        let template = if hidden == 1 {
-            &look.theme.more_line_one
-        } else {
-            &look.theme.more_lines
-        };
-        let hint = drop_unbound(template, &[("key", &look.expand_key_label)])
-            .replace("{count}", &hidden.to_string())
-            .replace("{key}", &look.expand_key_label);
-        if hint.is_empty() {
-            head.to_owned()
-        } else {
-            format!("{head} · {hint}")
-        }
-    }
-}
-
 /// Measure compact results with their painter. Ordinary tools keep their counting fast path.
 fn entry_height(
     entry: &Entry,
@@ -2166,14 +2114,11 @@ fn entry_height(
             Entry::Tool(card) if card.name != "background-job" => {
                 card_height(card, look, false, width)
             }
-            Entry::Pointers(rows) => rows.len(),
             _ => harness_block(entry, fold, look, width).len(),
         };
     }
-    if let Entry::User { text, .. } = entry
-        && let Some(body) = script_notice_body(text)
-    {
-        return notice_height(body, look, width);
+    if let Some(card) = note_of(entry) {
+        return card_height(&card, look, expanded_bodies, width);
     }
     match (entry, plan) {
         (Entry::User { images, .. }, Some(Plan::Text(paragraphs))) => {
@@ -2247,13 +2192,7 @@ fn entry_height(
             error_height(text, *count, look, expanded_bodies, width)
         }
         (Entry::Message(message), None) => message_height(message, look, expanded_bodies, width),
-        (Entry::Pointers(rows), None) => rows.len(),
-        (Entry::AgentNotes(notes), None) => agent_notes_height(notes, look, expanded_bodies, width),
         (Entry::Notice(text), None) => notice_height(text, look, width),
-        (Entry::Interrupt { closed: Some(_), .. }, None) if !expanded_bodies => 1,
-        (Entry::Interrupt { head, body, .. }, None) => {
-            notice_height(&interrupt_text(head, body, look, expanded_bodies), look, width)
-        }
         (Entry::Handover { full, .. }, _) if !expanded_bodies || full.is_empty() => 1,
         (Entry::Handover { .. }, Some(Plan::Markdown(blocks))) => {
             markdown_height(blocks, look, width, true)
@@ -3539,77 +3478,45 @@ pub(super) fn fg(colour: u8) -> Style {
     Style::default().fg(Color::Indexed(colour))
 }
 
-/// The most messages between agents an entry draws one line each for. A longer run folds into one
-/// line with a count.
-const AGENT_NOTES_SHOWN: usize = 3;
-
-/// The texts an `AgentNotes` entry draws: every message whole when expanded, else the first line of
-/// each, or one line that counts a run longer than `AGENT_NOTES_SHOWN` and names its newest message.
-pub(super) fn agent_note_texts(notes: &[AgentNote], look: &Look, expanded: bool) -> Vec<String> {
-    let line = |note: &AgentNote, text: &str| format!("{} to {}: {text}", note.from, note.to);
-    if expanded {
-        return notes.iter().map(|note| line(note, &note.text)).collect();
-    }
-    let first = |note: &AgentNote| line(note, note.text.lines().next().unwrap_or_default());
-    match notes.last() {
-        Some(last) if notes.len() > AGENT_NOTES_SHOWN => {
-            let key = match look.expand_key_label.as_str() {
-                "" => String::new(),
-                key => format!(" ({key})"),
-            };
-            vec![format!("{} agent messages{key}, last {}", notes.len(), first(last))]
+/// The card an entry draws as, when it draws as one: a harness note, a script notice's body, a
+/// `<mail-pointers>` record or a run of messages between agents. `None` for every other entry.
+pub(super) fn note_of(entry: &Entry) -> Option<Cow<'_, ToolCard>> {
+    match entry {
+        Entry::Note(card) => Some(Cow::Borrowed(card)),
+        Entry::User { text, .. } => {
+            script_notice_body(text).map(|body| Cow::Owned(note_card("Alert", body)))
         }
-        _ => notes.iter().map(first).collect(),
+        Entry::Pointers(rows) => Some(Cow::Owned(pointers_card(rows))),
+        Entry::AgentNotes(notes) => Some(Cow::Owned(agent_notes_card(notes))),
+        _ => None,
     }
 }
 
-/// The rows of an `AgentNotes` entry, in the notice style: folded, each text is one row cut to the
-/// width; expanded, each wraps under the notice lead. Keep `agent_notes_height` in step with it.
-fn agent_notes_block(notes: &[AgentNote], look: &Look, expanded: bool, width: u16) -> Vec<Row> {
-    let texts = agent_note_texts(notes, look, expanded);
-    if expanded {
-        return texts
-            .iter()
-            .flat_map(|text| notice_block(text, look, width))
-            .collect();
-    }
-    let lead = &look.theme.notice_lead;
-    let start = visible_width(lead);
-    let room = usize::from(width).saturating_sub(start).max(1);
-    texts
+/// A `<mail-pointers>` record as a card: one item per pointer, titled with the count of the pointers
+/// that name a card.
+fn pointers_card(rows: &[MailPointer]) -> ToolCard {
+    let count = rows.iter().filter(|row| row.id.is_some()).count();
+    let items = rows
         .iter()
-        .map(|text| {
-            let text = cut(text, room, &look.theme.ellipsis);
-            let line = Line::from(Span::styled(format!("{lead}{text}"), fg(look.theme.notice)));
-            Row::text(line, start, Join::Line)
+        .map(|row| NoteItem {
+            label: None,
+            action: None,
+            text: row.text.strip_prefix("› ").unwrap_or(&row.text).to_owned(),
         })
-        .collect()
+        .collect();
+    let noun = if count == 1 { "message" } else { "messages" };
+    items_card(format!("Mail: {count} {noun}"), items)
 }
 
-/// The rows `agent_notes_block` gives, counted without building them.
-fn agent_notes_height(notes: &[AgentNote], look: &Look, expanded: bool, width: u16) -> usize {
-    if expanded {
-        agent_note_texts(notes, look, true)
-            .iter()
-            .map(|text| notice_height(text, look, width))
-            .sum()
-    } else if notes.len() > AGENT_NOTES_SHOWN {
-        1
-    } else {
-        notes.len()
-    }
-}
-
-/// The rows of a `<mail-pointers>` record: one line per pointer, in the queued-message colour, cut
-/// to the width.
-fn pointer_block(rows: &[MailPointer], look: &Look, width: u16) -> Vec<Row> {
-    let style = fg(look.theme.pending_steering_colour).add_modifier(look.pending_style);
-    let room = usize::from(width).max(1);
-    rows.iter()
-        .map(|row| {
-            let line = Line::styled(cut(&row.text, room, &look.theme.ellipsis), style);
-            Row::text(line, 0, Join::Line)
+/// The messages between agents as a card: one item per message, `from to to: text`.
+fn agent_notes_card(notes: &[AgentNote]) -> ToolCard {
+    let items = notes
+        .iter()
+        .map(|note| NoteItem {
+            label: None,
+            action: None,
+            text: format!("{} to {}: {}", note.from, note.to, note.text),
         })
-        .collect()
+        .collect();
+    items_card(format!("Agent messages: {}", notes.len()), items)
 }
-

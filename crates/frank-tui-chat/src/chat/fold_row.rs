@@ -232,6 +232,7 @@ pub(super) fn redesign_rows(
     if matches!(
         card.body,
         CardBody::Lanes(_)
+            | CardBody::Note(_)
             | CardBody::Rules(_)
             | CardBody::Decisions(_)
             | CardBody::Todo(_)

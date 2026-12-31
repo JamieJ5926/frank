@@ -20,6 +20,7 @@ use frank_tui::tsp_flow;
 use frank_tui::{TreeAction, clean, clean_line};
 use frank_tui_chat::chat::vim::VimKey;
 use frank_tui_chat::chat::Entry;
+use frank_tui_chat::chat::note::note_card;
 use frank_tui_chat::plan_review::PlanOutcome;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use tokio::task::{JoinError, JoinHandle};
@@ -69,8 +70,9 @@ impl super::Ui<'_> {
     /// Pushes the refusal row unless the last row already says so, so repeated Enter presses do
     /// not stack. Also used after a compaction clears the rows above the refusal.
     pub(super) fn push_refusal_row(&mut self, notice: String) {
-        if !matches!(self.state.entries.last(), Some(Entry::Notice(last)) if *last == notice) {
-            self.state.push_row_notice(notice);
+        let entry = Entry::Note(note_card("Command not run", &notice));
+        if self.state.entries.last() != Some(&entry) {
+            self.state.push_row_entry(entry);
         }
     }
 

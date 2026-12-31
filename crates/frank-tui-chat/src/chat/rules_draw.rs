@@ -1,5 +1,5 @@
 //! The card rows and height the transcript painter takes for a tool card. A Rules card the look hides
-//! (`panel.rulesCard` off) draws no rows and no height, and a Decisions card the look hides
+//! (`panel.rulesCard` off, or every rule on it has its own card) draws no rows and no height, and a Decisions card the look hides
 //! (`chat.showDecisions` off) draws none either; every other card is the tool card's own.
 
 use super::look::Look;
@@ -9,7 +9,7 @@ use super::tool_card;
 
 pub(super) fn hidden(card: &ToolCard, look: &Look) -> bool {
     match card.body {
-        CardBody::Rules(_) => !look.rules_card,
+        CardBody::Rules(ref rows) => !look.rules_card || rows.iter().all(|row| row.count == row.stops),
         CardBody::Decisions(_) => !look.show_decisions,
         _ => false,
     }

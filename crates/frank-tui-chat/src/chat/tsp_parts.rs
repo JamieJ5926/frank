@@ -692,21 +692,7 @@ fn entry_build(
                 card(key, props, &text, width)
             }
         }
-        Entry::Interrupt { head, body, closed } => {
-            let (head, props) = match closed {
-                Some(short) => (
-                    if screen.expanded_bodies { head } else { short },
-                    r#""tone":"muted","chatPart":"notice""#,
-                ),
-                None => (head, r#""tone":"muted""#),
-            };
-            card(
-                key,
-                props,
-                &super::transcript::interrupt_text(head, body, look, screen.expanded_bodies),
-                width,
-            )
-        }
+        Entry::Note(note) => tool_node(key, note, screen, look, width),
         Entry::Message(message) => {
             let (head, tone) = match &message.badge {
                 Some(badge) => (
@@ -718,19 +704,9 @@ fn entry_build(
             let text = format!("{head}\n\n{}", message.body);
             card(key, &format!(r#""tone":"{tone}""#), &text, width)
         }
-        Entry::AgentNotes(notes) => card(
-            key,
-            r#""tone":"muted""#,
-            &super::transcript::agent_note_texts(notes, look, screen.expanded_bodies).join("\n\n"),
-            width,
-        ),
-        Entry::Pointers(pointers) => {
-            let text = pointers
-                .iter()
-                .map(|pointer| pointer.text.as_str())
-                .collect::<Vec<_>>()
-                .join("\n\n");
-            card(key, r#""tone":"muted""#, &text, width)
+        Entry::AgentNotes(_) | Entry::Pointers(_) => {
+            let card = super::transcript::note_of(entry)?;
+            tool_node(key, &card, screen, look, width)
         }
     })
 }

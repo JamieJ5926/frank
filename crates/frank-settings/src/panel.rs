@@ -107,7 +107,7 @@ pub struct PanelSettings {
     /// Most items a todo phase shows in the side panel before the rest collapse into a count row.
     /// `0` draws every item.
     pub todo_preview_rows: usize,
-    /// Draws the Rules card in the chat: one row per rule that fired, with its count and last matched text.
+    /// Draws the Rules card in the chat: one row per rule an advisor note named, with its count and last matched text.
     pub rules_card: bool,
     /// Draws the per-model token total in the Models tab.
     pub models_show_usage: bool,
@@ -273,7 +273,7 @@ fleetRows = 40
 providersProbeSecs = 10
 # Items a todo phase shows in the side panel before the rest collapse into a count row; 0 draws every item.
 todoPreviewRows = 3
-# Draws the Rules card in the chat: one row per rule that fired, with its count and last matched text.
+# Draws the Rules card in the chat: one row per rule an advisor note named, with its count and last matched text.
 rulesCard = true
 # The terminal Models tab draws each model's token total when modelsShowUsage is true.
 modelsShowUsage = true
@@ -1562,7 +1562,7 @@ pub const ROWS: &[SettingMeta] = &[
         category: Category::Panel,
         ty: SettingTy::Bool,
         default: "true",
-        doc: "Draws the Rules card in the chat: one row per rule that fired, with its count and last matched text.",
+        doc: "Draws the Rules card in the chat: one row per rule an advisor note named, with its count and last matched text.",
         project_settable: true,
         apply: Apply::NewProcess,
         scope: Scope::Machine,

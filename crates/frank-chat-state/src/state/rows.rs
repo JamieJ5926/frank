@@ -50,7 +50,7 @@ impl Rows {
 
     /// Adds `entry` at the end, with a fresh rev and its turn fold.
     pub(super) fn push_fold(&mut self, entry: Entry, fold: TurnFold) {
-        self.real |= !matches!(entry, Entry::Notice(_));
+        self.real |= !matches!(entry, Entry::Notice(_) | Entry::Note(_));
         let at = self.entries.len();
         let is_tool = matches!(entry, Entry::Tool(_));
         let rev = Self::alloc_rev();
@@ -71,7 +71,7 @@ impl Rows {
 
     /// Adds `entry` at `at`, with a fresh rev and its turn fold, shifting the turn lines below it.
     pub(super) fn insert_fold(&mut self, at: usize, entry: Entry, fold: TurnFold) {
-        self.real |= !matches!(entry, Entry::Notice(_));
+        self.real |= !matches!(entry, Entry::Notice(_) | Entry::Note(_));
         let is_tool = matches!(entry, Entry::Tool(_));
         let rev = Self::alloc_rev();
         self.entries.insert(at, entry);
