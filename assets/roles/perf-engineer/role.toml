@@ -4,7 +4,7 @@ context = ["AGENTS.md"]
 # Per-playbook principles only (perf-issue.md / hillclimb).
 rules = ["principle-explain-the-number", "principle-sequence-verifiable-units", "principle-prove-it-works", "principle-evidence-before-claims", "principle-build-the-lever"]
 always_rules = false
-# An unattended pot runs these tools without an approval ticket; deny rules and ask patterns still apply.
+# An unattended Frank unit runs these tools without an approval ticket; deny rules and ask patterns still apply.
 approval = { bash = "allow", jobs = "allow", task = "allow" }
 
 # Workflow profile: reasoning and budget for this role.

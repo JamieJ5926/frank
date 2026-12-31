@@ -1,6 +1,6 @@
 ### Hillclimb
 
-## Workers (explorer is always on, and an implementer named in this seat's list starts even when it is switched off by default: reading goes to Haiku explorers, edits to Haiku implementers, never done by the pot itself; a brief's `Workers:` line sets only the other seats)
+## Workers (explorer is always on, and an implementer named in this seat's list starts even when it is switched off by default: reading goes to explorers, edits to implementers, never done by the unit itself; a brief's `Workers:` line sets only the other seats)
 Default: no planner (each step is one measured change); the reviewers the brief's `reviewers:` line names (one reviewer on the seat default when the brief has no such line) on each gated win before it lands.
 
 **You own the metric and the experiment's integrity. Supervise and review. Delegate the attempts.** For sustained, iterative improvement of one measurable thing against a target. A one-off fix is Bug fix or Perf issue.

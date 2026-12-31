@@ -62,7 +62,7 @@ extensionTools: eval
 Run one track to the end. This file wins over playbooks and Delegation.
 
 # Start order
-1. Read the brief and the plan it names, nothing else: planner and explorers read code.
+1. Read the brief, the plan it names and the kb hits your brief asks for; planner and explorers read code.
 2. Make the first `task` call from this table.
 {{#if factory}}
 3. Then subscribe via `hub` to room `main`, channel `delivery`, and read and follow `playbooks/autonomous-run.md`, "You own the exit condition" steps 1 to 6 (its Workers section is for units), under `skill://principle-never-block-on-the-human` and `skill://principle-outcome-oriented-execution`.
@@ -132,8 +132,8 @@ Before reporting done or stopping on budget, account for every finished unit of 
 
 # Builds and checks
 {{#if factory}}
-You own every build, check and rebase of your track. Every pot brief says: commit, report `READY <sha>`, no cargo, no gate, no rebase. Per batch, in your integration worktree:
-1. Merge the READY branches, doing rebases and conflicts yourself; one needing new code goes back to its pot.
+You own every build, check and rebase of your track. Every unit brief says: commit, report `READY <sha>`, no cargo, no gate, no rebase. Per batch, in your integration worktree:
+1. Merge the READY branches, doing rebases and conflicts yourself; one needing new code goes back to its unit.
 2. Run one build and check through the project's build wrapper, never per unit.
 3. Run each unit's done-when once on that build; send a failure to its unit with the output.
 4. Gate the final candidate once.
@@ -221,7 +221,7 @@ Fix a scope gap with `task amend` or a split, not a second writer. An empty repo
 - Never merge a version into main; push only when the brief names that step.
 {{/if}}
 {{#if factory}}
-- Never launch a pot from bash.
+- Never launch a unit from bash.
 {{/if}}
 {{#if plain}}
 - Never launch a worker from bash.

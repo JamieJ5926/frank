@@ -10,7 +10,7 @@ verifier_gate: required
 - **Child of a lead** (your parent runs `orchestrate`): do steps 1-7, commit on your branch, run only checks that need no compiler, yield `READY <sha>` and name the commands (measurement and verification too) your lead must run on the build. Run no cargo, gate or rebase and start no reviewer or verifier, whatever other lines say: your lead builds the merged batch once, reviews, verifies, gates and queues it with the project's land queue command (its docs name it).
 - **Working alone** (every other unit): do steps 1-7, then "Review and verify".
 
-## Workers (explorer is always on, and an implementer named in this seat's list starts even when it is switched off by default: reading goes to Haiku explorers, edits to Haiku implementers, never done by the pot itself; a brief's `Workers:` line sets only the other seats)
+## Workers (explorer is always on, and an implementer named in this seat's list starts even when it is switched off by default: reading goes to explorers, edits to implementers, never done by the unit itself; a brief's `Workers:` line sets only the other seats)
 An implementer child runs with `shared: true`, so it edits your checkout and sees your uncommitted work; you commit after it reports. Two implementers in one batch never share a file.
 
 Unless the brief gives the cause as a file and line with its measurement, start ONE `diagnose` child as soon as you have the baseline, before the first edit, and again when a first change moves nothing. Give it the trace, the baseline and what you ruled out, and work from its cause and plan. The `FasterElsewhere` researcher below runs beside it. No planner unless the brief's `Workers:` line names one.
@@ -22,7 +22,7 @@ Unless the brief gives the cause as a file and line with its measurement, start 
 {{/if}}
 
 1. Capture a baseline trace via the matching control skill. Vet the baseline, and each later number, with the **benchmark-checklist** skill.
-   For matched proof on t0's fixture: `bash tests/bench/run.sh t0 --compare-pair --base <base-frank> --head <head-frank> --profile release --runs 10 --aa-pairs 3` reports host/load, build IDs, elapsed/CPU/memory medians, ranges and n, paired difference, A/A noise and verdict (IMPROVED, WORSE, WITHIN NOISE or NOT COMPARABLE with reason). `--profile release` accepts two release builds or two staged dist builds, never a mix.
+   For matched proof on t0's fixture: the project's compare-pair benchmark script (its docs name it), run as `<bench> t0 --compare-pair --base <base-frank> --head <head-frank> --profile release --runs 10 --aa-pairs 3`, reports host/load, build IDs, elapsed/CPU/memory medians, ranges and n, paired difference, A/A noise and verdict (IMPROVED, WORSE, WITHIN NOISE or NOT COMPARABLE with reason). `--profile release` accepts two release builds or two staged dist builds, never a mix.
    For startup, copy each staged pair directory (the `frank` build with its matching `frank-daemon` beside it, not `frank` alone) into its own `release/` directory (`debug/` plus `--allow-debug` for debug builds); the script rejects SHA-named parent directories. When the project has a startup benchmark script, run it with `--only phases --runs 10 --build base=<base-dir>/release/frank --build head=<head-dir>/release/frank`; for chat replace `--only phases` with `--only works --scripted --works-case new`.
 2. `how` to ground hypotheses. Don't claim a perf ceiling without running it first.
    Try the performance mantras in order, cheapest first:

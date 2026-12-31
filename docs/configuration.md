@@ -499,7 +499,7 @@ A child's prompt is `build_prompt` (`crates/frank-runtime/src/runtime/prompt_bui
 The seat's own role is what the child does; every block after it is scaffold the whole harness shares, so the model reads them in this order:
 
 1. `role`: the seat's body and its autoloaded skills.
-2. `preamble`: the seat's template (`templates/<name>.md` when its `template:` names one, else the seat folder's `SYSTEM_TEMPLATE.md`, else `SUBAGENT_TEMPLATE.md`), or the built-in preamble text when the seat has no template. A seat with none keeps the shared opening line.
+2. `preamble`: the seat's template (`templates/<name>.md` when its `template:` names one, else the seat folder's `SYSTEM_TEMPLATE.md`, else `SUBAGENT_TEMPLATE.md`), or the built-in preamble text when the seat has no template. A seat with none keeps the shared opening line. The shipped unit seats (bug-fixer, evaluator, feature-builder, perf-engineer, rebaser, refactorer) name `unit`.
 3. `tools`, `rules`, `delegation`, `reply_language`, `docs`, `generic_rules`, `role_rules`.
 4. `addendum`: a user's `APPEND_SYSTEM.md`, the active profile's instructions and any `--append-system-prompt` value, in that order. A child's role is never appended here.
 5. `skills`, `playbooks`, `project_context`, `task_context` (only when the `task` call gave a `context`), `cwd`.

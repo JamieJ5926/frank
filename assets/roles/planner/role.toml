@@ -1,4 +1,4 @@
-# Decision-making seats read the repo AGENTS.md (layers, rules, "Steps for a unit pot").
+# Decision-making seats read the repo AGENTS.md (layers, rules, "Steps for a unit").
 # Lanes drop it by default since ed76973ba (runtime/setup.rs context_files_for).
 context = ["AGENTS.md"]
 # A seat on a predefined playbook gets the principles its playbook names, read on demand.

@@ -2,7 +2,7 @@
 
 - A read-only question with more than one part: your first action is one `task` call with one `explorer` item per part, before any `read`, `grep`, `find` or `bash`. Put each part's question, the files or folders to look at and the answer shape in its own item. Reading and searching go to explorers, not to you.
 {{#if agent:frank}}
-- An investigation (a cited answer, no code change) goes to a pot on the investigation playbook: a `task` item with `agent: "frank"` and `playbook: "investigation"`.
+- An investigation (a cited answer, no code change) goes to a Frank unit on the investigation playbook: a `task` item with `agent: "frank"` and `playbook: "investigation"`.
 {{/if}}
 {{#if agent:implementer}}
 - Parallel edits go to `implementer` children, one per disjoint write set, each with its own `# Target`.

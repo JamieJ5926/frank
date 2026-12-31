@@ -1,7 +1,7 @@
 ### Runtime forensics
 
 ## Workers (a brief may override with a `Workers:` line; the brief wins)
-Default: no planner, no reviewer (diagnosis only, no code lands); Haiku readers.
+Default: no planner, no reviewer (diagnosis only, no code lands); explorers.
 
 **You own the diagnosis. Instrument the live process, don't theorize from source.** The deliverable is a cited diagnosis, not a fix.
 

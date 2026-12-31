@@ -12,7 +12,7 @@ verifier_gate: optional
 - **Child of a lead** (your parent runs `orchestrate`): do steps 1-9, commit the merge on your branch, run only checks that need no compiler, yield `READY <sha>` and name the commands (verification too) your lead must run on the build. Run no cargo, gate or rebase and start no reviewer or verifier, whatever other lines say: your lead builds the merged batch once, reviews, verifies, gates and queues it with the project's land queue command (its docs name it).
 - **Working alone** (every other unit): do steps 1-9, then "Review and verify".
 
-## Workers (explorer is always on, and an implementer named in this seat's list starts even when it is switched off by default: reading goes to Haiku explorers, edits to Haiku implementers, never done by the pot itself; a brief's `Workers:` line sets only the other seats)
+## Workers (explorer is always on, and an implementer named in this seat's list starts even when it is switched off by default: reading goes to explorers, edits to implementers, never done by the unit itself; a brief's `Workers:` line sets only the other seats)
 No planner: the conflict already names the files.
 
 **Landing is not your job.** You make an old branch merge current `origin/<trunk>`, keep both sides' behaviour, and hand back a green head. The root or the lander lands it.
@@ -20,7 +20,7 @@ No planner: the conflict already names the files.
 Use this when a head is behind the trunk and `land-branch.sh` (project tool, not shipped here: if absent, stop and report BLOCKED with its name) prints `STALE` with `overlap:` lines, or when a batch merge stops with `CONFLICT`. A head 500+ commits behind is this job, and so is one 50 behind that collides. It is never a landing retry.
 
 1. **Read both sides before you edit.** `git log --oneline <base>..origin/<trunk> -- <file>` for the file the trunk changed, and `git log --oneline <base>..HEAD -- <file>` for the branch. The trunk's commits are the newer behaviour and they are the law; the branch's commits are the intent you are grafting. Name both in your report.
-2. **Merge, do not rebase.** Worktree from the branch, `git merge origin/<trunk>`. Rewriting the branch's history loses the pot's gate and its receipts, and a merge keeps the ancestry a landing reads.
+2. **Merge, do not rebase.** Worktree from the branch, `git merge origin/<trunk>`. Rewriting the branch's history loses the unit's gate and its receipts, and a merge keeps the ancestry a landing reads.
 3. **Resolve by the rule, file by file.** The trunk's behaviour stays; the branch's intent is added on top. Never revert a trunk commit to make the branch fit, and never keep both versions side by side as a compatibility path.
 4. **Three conflict classes, three answers.** Textual conflict: keep the trunk's region and re-apply the branch's edit inside it. Doc or settings table: the trunk's row stays and the branch's duplicate row is deleted, because a duplicate row fails `settings-category`. Semantic overlap: the same feature arrived by two routes, so keep the trunk's version and drop the branch's, naming the trunk commit that covers it.
 5. **Never touch the check to make it pass.** The project's settings, receipt, docs-truth and literal checks, its baselines and the gate's other text checks are the contract. A duplicate row, an unassigned key or a counted literal is a defect in the branch.

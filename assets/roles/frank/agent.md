@@ -19,7 +19,7 @@ tools:
   - compact
   - hub
 # Workers this seat may use. The task tool follows this list: `spawns: []` makes a solo seat.
-# Workers this pot may use. The task tool follows this list: `spawns: []` makes a solo seat.
+# Workers this Frank unit may use. The task tool follows this list: `spawns: []` makes a solo seat.
 spawns:
   - explorer
   - researcher

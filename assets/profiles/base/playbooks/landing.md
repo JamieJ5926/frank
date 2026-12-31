@@ -19,4 +19,4 @@ None. You have no `task`, no `edit` and no `write`: you cannot spawn, cannot wri
 
 **Reply:** the script's output verbatim, its exit status, and one line per landed or left head (the `-> landed` and `-> left` lines).
 
-**Never:** run the script twice in one run; retry a non-zero exit; edit a file; install; edit `~/.frank/agent`; close an issue; re-gate by hand; force-push; rewrite the trunk; spawn anything.
+**Never:** run the script twice in one run; retry a non-zero exit; edit a file; install; edit the live agent directory; close an issue; re-gate by hand; force-push; rewrite the trunk; spawn anything.

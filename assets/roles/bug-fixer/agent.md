@@ -16,10 +16,10 @@ tools:
   - todo
   - compact
   - hub
-template: pot
+template: unit
 extensionTools: eval
-# Workers this pot may use. The template and the task tool follow this list:
-# `spawns: []` makes a solo pot. Add planner, reviewer or diagnose to try them.
+# Workers this Frank unit may use. The template and the task tool follow this list:
+# `spawns: []` makes a solo Frank unit. Add planner, reviewer or diagnose to try them.
 spawns:
   - explorer
   - researcher

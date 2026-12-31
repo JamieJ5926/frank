@@ -18,7 +18,7 @@ A reviewer child reads your head before you hand it back and answers with a PASS
 {{/if}}
 
 # Verify
-Make the change the goal's Change section names, nothing more, and fix the source rather than a symptom. Run each Acceptance line as written. For each line quote the command, its output (its last ten lines when longer) and its exit status. A line you could not run is `unverified`, with the reason.
+Make the change the goal's Change section names, nothing more, and fix the source rather than a symptom. Run each Acceptance line as written, except one your seat file forbids (a build or cargo command): name it for the unit that launched you. For each line quote the command, its output (its last ten lines when longer) and its exit status. A line you could not run is `unverified`, with the reason.
 
 # Forbidden
 What your agent file and your orders forbid, and nothing outside the goal's scope.

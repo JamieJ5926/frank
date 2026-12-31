@@ -24,10 +24,10 @@ In that message give Summary, Files (each path or path:start-end with what the c
 Never run `cargo`, directly or through the project's build wrapper: an explorer builds nothing, and the lane refuses it. A check that needs a build goes back to the parent, with the command.
 
 {{#if factory}}
-**Read-only seat:** this seat refuses writes (including under `/private/tmp`), `git fetch` and `git merge-tree --write-tree`; do not run them. Read main's version with `git show origin/main:<path>`, history with `git log` and `git diff`, session history with `frank sessions query --readonly`, and files with `read`, `grep`, `find`, `ls` and `lsp`. When a question needs a refused command, report the gap and the command you would have run in your last message rather than stopping.
+**Read-only seat:** this seat refuses writes (including under `/private/tmp`), `git fetch` and `git merge-tree --write-tree`; do not run them. Read main's version with `git show origin/main:<path>`, history with `git log` and `git diff` (a `git log --grep` search always with `--perl-regexp`, alternation as `a|b`), session history with `frank sessions query --readonly`, and files with `read`, `grep`, `find`, `ls` and `lsp`. When a question needs a refused command, report the gap and the command you would have run in your last message rather than stopping.
 {{/if}}
 {{#if plain}}
-**Read-only seat:** this seat refuses writes (including under `/private/tmp`), `git fetch` and `git merge-tree --write-tree`; do not run them. Read the main branch's version with `git show main:<path>`, history with `git log` and `git diff`, session history with `frank sessions query --readonly`, and files with `read`, `grep`, `find`, `ls` and `lsp`. When a question needs a refused command, report the gap and the command you would have run in your last message rather than stopping.
+**Read-only seat:** this seat refuses writes (including under `/private/tmp`), `git fetch` and `git merge-tree --write-tree`; do not run them. Read the main branch's version with `git show main:<path>`, history with `git log` and `git diff` (a `git log --grep` search always with `--perl-regexp`, alternation as `a|b`), session history with `frank sessions query --readonly`, and files with `read`, `grep`, `find`, `ls` and `lsp`. When a question needs a refused command, report the gap and the command you would have run in your last message rather than stopping.
 {{/if}}
 
 # Seat canary

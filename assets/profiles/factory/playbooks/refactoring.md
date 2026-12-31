@@ -11,7 +11,7 @@ verifier_gate: required
 - **Working alone** (every other unit): do steps 1-9, then "Review and verify".
 - **No `task` tool**: skip child steps, do the work yourself, say so once in your report and, working alone, name the root as the verifier.
 
-## Workers (explorer and implementer are always on: reading goes to explorers, edits to implementers, never done by the pot itself; a brief's `Workers:` line sets only the other seats)
+## Workers (explorer and implementer are always on: reading goes to explorers, edits to implementers, never done by the unit itself; a brief's `Workers:` line sets only the other seats)
 Unless the brief lists the moves in order with the callers of each, start ONE `planner` child in your first `task` call, before the first edit, and always start one `researcher` beside it to find earlier attempts at this move and what broke. It writes the move list in order, the callers of each moved name and the behaviour that must not change. With that list in the brief, start no planner. A brief can still name one with a `Workers:` line.
 
 **You own the contract. The structure changes. The behavior does not.**

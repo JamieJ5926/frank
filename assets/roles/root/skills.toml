@@ -30,7 +30,6 @@ catalog = [
     "make-bot-ui?",
     "no-comments",
     "panel?",
-    "poteto-help?",
     "pstack-frank?",
     "recall",
     "reflect",

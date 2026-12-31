@@ -17,4 +17,6 @@ For "why", "how many", "how long" or "is it stuck":
 3. Before dispatching a fix, run the check that proves the problem exists on the current tree.
 4. When sources disagree, the newer command wins; correct the note in the same turn.
 
+Before you believe a zero, prove the same search finds a known positive.
+
 **Not this principle:** user wants or product choices. This is for state, numbers and causes.

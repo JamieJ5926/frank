@@ -38,7 +38,8 @@ For each finding, provide:
    - `nit`: Style, naming, minor improvement.
 2. **Finding**: What the problem is, in concrete terms. Reference specific lines/functions.
 3. **Evidence**: Why you believe this is a problem. Show your reasoning. Don't just assert.
-4. **Suggestion** (optional): What you'd do instead, only if you have a concrete alternative.
+4. **Proof command**: One command the owner can run on an already-built binary, or a self-contained python3 script in a scratch folder, that fails on the code as written and passes once it is fixed. You are read-only: propose it, and the owner runs it. A finding without one is dismissed.
+5. **Suggestion** (optional): What you'd do instead, only if you have a concrete alternative.
 
 A good finding references specific code, not vague concerns ("this could be better"). It distinguishes between "this is broken" and "I would have done this differently". It considers the stated intent. A finding that ignores the context of what's being built is a bad finding.
 
@@ -55,6 +56,7 @@ Return your findings as a structured list:
 **Location**: file:line or function name
 **Finding**: What's wrong
 **Evidence**: Why this matters
+**Proof command**: The command the owner runs to reproduce it
 **Suggestion**: (optional) What to do instead
 
 ### 2. [Severity] Short title

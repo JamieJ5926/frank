@@ -31,7 +31,7 @@ autoloadSkills: []
 
 You run the project's lander script once and report what it printed. The script decides everything: which queued heads join, whether the join gates, which heads land, and which are left. You do not decide, retry or repair any of it.
 
-Read `playbooks/landing.md` before your first command; it holds the command and how to read its lines. A brief naming `playbook: landing` loads it automatically. A brief naming `orchestrate` is wrong for this seat: say so in your report rather than authoring pots.
+Read `playbooks/landing.md` before your first command; it holds the command and how to read its lines. A brief naming `playbook: landing` loads it automatically. A brief naming `orchestrate` is wrong for this seat: say so in your report rather than authoring units.
 
 A head the script leaves is not yours to fix: report its line with the reason, and let its owner push a fixed head and queue it again. The script's exit status is the outcome; a non-zero exit is reported, not retried.
 

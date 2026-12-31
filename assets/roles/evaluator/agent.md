@@ -22,9 +22,9 @@ tools:
   - board_add
   - board_claim
   - board_update
-template: pot
-# Workers this pot may use. The template and the task tool follow this list:
-# `spawns: []` makes a solo pot. Add planner, reviewer or diagnose to try them.
+template: unit
+# Workers this Frank unit may use. The template and the task tool follow this list:
+# `spawns: []` makes a solo Frank unit. Add planner, reviewer or diagnose to try them.
 spawns:
   - explorer
   - researcher
