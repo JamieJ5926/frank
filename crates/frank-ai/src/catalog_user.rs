@@ -18,6 +18,14 @@ struct ProviderFile {
     provider_kinds: BTreeMap<String, ProviderKind>,
 }
 
+/// The user `models.toml`'s `[[providers]]` rows, each kept raw so that one bad row is left out
+/// alone, as `load_lenient` leaves out one bad `[[models]]` row.
+#[derive(Deserialize)]
+struct UserProviderFile {
+    #[serde(default)]
+    providers: Vec<toml::Value>,
+}
+
 /// The billing kind of every provider the shipped `models.toml` names: the `kind` of each shipped
 /// `[[providers]]` row, then the `[provider_kinds]` table, with `unknown` left out. Parsed once from
 /// the compiled-in `models.toml`, so a provider the shipped file does not name has no entry.
@@ -59,9 +67,19 @@ pub fn providers(agent_dir: &Path) -> Result<Vec<ProviderRow>> {
     let Some((path, src)) = read_user_models(agent_dir)? else {
         return Ok(rows);
     };
-    let user: ProviderFile =
+    let user: UserProviderFile =
         toml::from_str(&src).with_context(|| format!("loading {}", path.display()))?;
-    for row in user.providers {
+    for (index, raw) in user.providers.into_iter().enumerate() {
+        let row: ProviderRow = match raw.try_into() {
+            Ok(row) => row,
+            Err(error) => {
+                eprintln!(
+                    "warning: {}: skipped [[providers]] row {index}: {error}",
+                    path.display()
+                );
+                continue;
+            }
+        };
         if rows[..shipped_count].iter().any(|known| known.id == row.id) {
             eprintln!(
                 "warning: {}: unread table `providers` row `{}` ignored: the shipped catalog has that id",
