@@ -1,6 +1,23 @@
-# Release notes: first public release, version 0.1.x
+# Release notes: version 0.1.515
 
-The first public release of Frank. The version is 0.1.<landing count>; `frank --version` prints it. The list of changes is in CHANGELOG.md.
+Frank 0.1.515, the first release after 0.1.407. The version is 0.1.<landing count>; `frank --version` prints it. Each line below is one change in the chat, the command line or the daemon. The list of every change is in CHANGELOG.md.
+
+## New
+
+- `/undo` puts back the files that the last turn's edits and writes changed. A second `/undo` brings them back. Shell commands are not covered.
+- The terminal sends a notice when a question waits for you while the chat window is in the background. It is on by default (`chat.notice`).
+- `frank accounts` shows how many hours each plan has left at the current pace.
+
+## Fixed and faster
+
+- Reopening a chat keeps its plan mode and fast mode.
+- When a network cut or a failed retry ends a reply, the text already shown is kept and not shown twice.
+- `--mode json` and `--mode rpc` runs exit nonzero when a provider error ends the reply.
+- A message sent to a running agent is no longer lost when the daemon restarts before the agent's next request.
+- If the configured compaction summary model fails, the chat's own model writes the summary.
+- Space ticks a row on a multi-select question.
+- The side panel keeps showing a running agent's messages after Frank restarts.
+- `/clear` starts a new chat again, as `/new` does.
 
 ## Get it
 
@@ -20,7 +37,6 @@ Print mode with a scripted reply needs no network and no sign-in. The steps are 
 
 - The licence is MIT. Code and assets copied from other projects keep their notices in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
 - Each pull request on GitHub runs a build of the six packages on a hosted Linux runner (`.github/workflows/build-check.yml`). A green check means it builds there.
-- A new-person run in an empty Ubuntu 24.04 container covered the install, the version line, print mode with no account, and the scripted reply. The interactive chat and agents that need a model account were not run.
 
 ## Known limits
 
