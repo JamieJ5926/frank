@@ -62,6 +62,8 @@ pub(crate) fn agents_lines(scope: Option<String>, settled: Vec<Part>, width: usi
         };
         let count = if words { view.count.words() } else { view.count.short() };
         if view.count.total() == 0 {
+            // The Agents header names its own rows, unlike the shared `nothing running` footer words.
+            let count = if words { "no agents running".to_owned() } else { count };
             return vec![(Tone::Count, count)];
         }
         let count = if words { format!("{count} running") } else { count };

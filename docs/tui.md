@@ -101,6 +101,8 @@ One press still closes an open popup, list or lane view, denies a waiting approv
 |---|---|---|
 | `alt+q` | `app.chat.recentChats` | opens a small popup of this project's recent chats, over the chat |
 
+When `app.chat.agentCancel` is bound to the same key as an opener above, the Agents cancel key wins while the Agents column is focused with an empty input and the cursor on an agent row; under the default bindings `alt+q` and `x` are different keys, so the popup always opens.
+
 The popup lists up to nine chats, newest first, from the same list as `/resume`. Each row shows the age of its last message, what the chat is doing (`idle`, `running`, `queued` and so on) and then a number and the title. The open chat's row says `current` before its state; a new chat with no message yet is not listed, and neither is an open chat older than the nine listed. The highlight starts on the newest other chat, so `alt+q` then Enter goes back to the chat you used before.
 
 - `1` to `9` jump to the chat with that number at once, so these digits are never filter text.

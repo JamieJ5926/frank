@@ -438,13 +438,15 @@ impl super::Ui<'_> {
         if let Some(flow) = self.tree_prompt_key(id) {
             return flow;
         }
+        // The Agents cancel key runs before the chat's view openers: with the column focused it is the
+        // column's own key, and a chord it shares with a chat action (alt+q for recent chats) is its.
+        if let Some(flow) = self.cancel_or_undo_key(chat, key, id, asked, &mut just_answered).await {
+            return flow;
+        }
         if let Some(flow) = self.open_view_key(chat, id).await {
             return flow;
         }
         if let Some(flow) = self.draft_key(key, id) {
-            return flow;
-        }
-        if let Some(flow) = self.cancel_or_undo_key(chat, key, id, asked, &mut just_answered).await {
             return flow;
         }
         if let Some(flow) = self.panel_tab_key(chat, key, id) {
@@ -532,6 +534,14 @@ impl super::Ui<'_> {
         None
     }
 
+    /// Whether the side panel's column is drawn: the layout leaves it a non-empty rect. A popup card
+    /// the layout hid (an approval row left it no body rows) is not drawn.
+    pub(super) fn column_painted(&self) -> bool {
+        self.panel_rect
+            .and_then(|drawn| drawn.1)
+            .is_some_and(|rect| !rect.is_empty())
+    }
+
     /// The keys of the chat's column: the split control, the lane view, the inbox reply, the focused
     /// column's keys and the panel arrows. `None` leaves the key to the chat.
     async fn column_key(
@@ -544,10 +554,7 @@ impl super::Ui<'_> {
     ) -> Option<Flow> {
         // A popup card the layout hid (an approval row left it no body rows) is not drawn, so
         // its focus must not swallow the chat's keys, the approval's y and n among them.
-        let column_painted = self
-            .panel_rect
-            .and_then(|drawn| drawn.1)
-            .is_some_and(|rect| !rect.is_empty());
+        let column_painted = self.column_painted();
         let column_hidden = self.column_hidden_by_ask() || !column_painted;
         if !column_hidden && self.agents_chat_split_control(chat, key, pressed) {
             return Some(Flow::Continue);

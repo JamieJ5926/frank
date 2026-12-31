@@ -39,6 +39,12 @@ impl super::Ui<'_> {
             || !self.state.input.lines().iter().all(String::is_empty)
             || !frank_sidebar::focused()
             || !paints_rows(self.state.sidebar.mode)
+            || !self.column_painted()
+            || self.column_hidden_by_ask()
+            // A lane chat in the split view leaves the keys to its composer unless the
+            // Agents tree (the roster) holds them; the tree path is the plain list path.
+            || (frank_sidebar::lane_detail::is_open()
+                && !frank_sidebar::lane_detail::agents_tree_focused())
             || self.state.sidebar.selected_id() != PanelTab::Agents.id()
             || !self.state.sidebar.agents_native()
         {
