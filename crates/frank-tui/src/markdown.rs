@@ -1049,6 +1049,7 @@ fn bold_closes_later(chars: &[char], from: usize, mut code: bool) -> bool {
             '*' if !code
                 && !escaped(chars, k)
                 && chars.get(k + 1) == Some(&'*')
+                && chars.get(k + 2) != Some(&'*')
                 && !(matches!(chars[k - 1], '"' | '\'')
                     && chars.get(k + 2) == Some(&chars[k - 1])) =>
             {
