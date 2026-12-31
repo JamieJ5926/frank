@@ -270,39 +270,40 @@ pub fn root_context(agent_dir: &std::path::Path) -> Option<String> {
     (!text.trim().is_empty()).then_some(text)
 }
 
-/// Gives a prompt rebuilt inside a running chat the `project_context` block the chat already sends,
-/// or none when it sends none, so the instruction files stay as the chat read them. `max_bytes` is
-/// `contextMaxBytes` now: a block that no longer matches that budget gives way to the rebuilt one.
-pub(super) fn keep_instructions(
-    sections: &mut prompt::PromptSections,
-    previous: &prompt::PromptSections,
-    max_bytes: usize,
-) {
-    const NAME: &str = "project_context";
-    let kept = previous
+/// The `project_context` section's name, the instruction file block a running chat keeps as it read it.
+pub(super) const PROJECT_CONTEXT: &str = "project_context";
+
+/// The `project_context` text a prompt carries: its own section, or, in a resumed chat's stored prompt (one
+/// `frozen` section), the block between its tags. `None` when it carries none.
+pub(super) fn project_text(sections: &prompt::PromptSections) -> Option<String> {
+    sections
         .0
         .iter()
-        .find(|section| section.name == NAME)
+        .find(|section| section.name == PROJECT_CONTEXT)
         .map(|section| section.text.clone())
         .or_else(|| {
             // A resumed chat holds its stored prompt as one section; the block keeps its tags there.
-            let text = &previous.0.iter().find(|section| section.name == "frozen")?.text;
+            let text = &sections.0.iter().find(|section| section.name == "frozen")?.text;
             let start = text.find("<project_context>\n")?;
             let end = text.rfind("\n</project_context>")? + "\n</project_context>".len();
             text.get(start..end).map(str::to_owned)
-        });
+        })
+}
+
+/// Gives a prompt rebuilt inside a running chat the `project_context` text the chat last read (`read`), or
+/// none when it read none, so the instruction files stay as the chat read them. `max_bytes` is
+/// `contextMaxBytes` now: a text that no longer matches that budget gives way to the rebuilt one.
+pub(super) fn keep_instructions(sections: &mut prompt::PromptSections, read: Option<&str>, max_bytes: usize) {
     // A block cut to a budget names it (`plan_context`'s marker).
-    let fits = kept.as_ref().is_none_or(|text| {
-        match text.rsplit_once("Workspace instruction budget ") {
-            Some((_, rest)) => rest.split(' ').next() == Some(max_bytes.to_string().as_str()),
-            None => max_bytes == 0 || text.len() <= max_bytes,
-        }
+    let fits = read.is_none_or(|text| match text.rsplit_once("Workspace instruction budget ") {
+        Some((_, rest)) => rest.split(' ').next() == Some(max_bytes.to_string().as_str()),
+        None => max_bytes == 0 || text.len() <= max_bytes,
     });
     if !fits {
         return;
     }
-    sections.0.retain(|section| section.name != NAME);
-    if let Some(text) = kept {
+    sections.0.retain(|section| section.name != PROJECT_CONTEXT);
+    if let Some(text) = read {
         let at = sections
             .0
             .iter()
@@ -310,7 +311,7 @@ pub(super) fn keep_instructions(
                 matches!(section.name, "root_context" | "handoff_note" | "memory" | "task_context" | "cwd")
             })
             .unwrap_or(sections.0.len());
-        sections.0.insert(at, frank_loader::prompt::Section { name: NAME, text });
+        sections.0.insert(at, frank_loader::prompt::Section { name: PROJECT_CONTEXT, text: text.to_owned() });
     }
 }
 
@@ -339,10 +340,13 @@ impl Chat {
         devices: &frank_tools::device::Devices,
         definitions: &[frank_tool_api::api::ToolDefinition],
     ) {
-        let rebuilt: Vec<&str> = definitions
+        let mut rebuilt: Vec<&str> = definitions
             .iter()
             .map(|definition| definition.tool.definition().name.as_str())
             .collect();
+        // Every built-in is governed by the rebuild, mounted or not: a denied or revoked built-in is
+        // not carried over from the old map, so it stays unreachable on the next turn.
+        rebuilt.extend(crate::tool_table::names().map(|name| name.as_str()));
         devices.carry_from(&self.devices.borrow(), &rebuilt);
     }
 

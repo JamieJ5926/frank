@@ -83,9 +83,9 @@ whose row follows `tools.lazy` alone. An entry is a tool name, or an MCP prefix 
 with `mcp__` and ends with `__`: `mcp__` defers every MCP tool, and `mcp__<server>__` defers one
 server's MCP tools. The prefixes apply in lanes only.
 
-A lane's tools list never changes mid-session, because a changed list rewrites the prompt cache
-and can make Anthropic refuse thinking blocks signed under the old list. A new lane therefore has
-no `load_tools`, and reaches a deferred tool with `read fr://<name>`, then `write` to
+A running chat keeps its sent system prompt and tool list while its context key is unchanged. A changed instruction
+block is delivered once as a trailing update; a changed tool list rebuilds the prompt and tools at the next settle. A
+new lane has no `load_tools`, and reaches a deferred tool with `read fr://<name>`, then `write` to
 `fr://<name>`, or a direct call. A lane resumed from a session whose stored tools list already
 sent a schema keeps sending it. If that list carried `load_tools`, it stays and answers with the
 tool's docs instead of adding a schema. A run without `write` sends every schema.
