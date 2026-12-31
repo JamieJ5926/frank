@@ -172,6 +172,7 @@ pub enum RpcCommand {
     SetLabel(super::stdio::set_label::SetLabel),
     SetSessionTitle(super::stdio::set_session_title::SetSessionTitle),
     Rewind(super::stdio::rewind::Rewind),
+    Undo(super::stdio::undo::Undo),
     BranchAt(super::stdio::branch_at::BranchAt),
     DeleteSession(super::stdio::delete_session::DeleteSession),
     GetMessages(super::stdio::get_messages::GetMessages),

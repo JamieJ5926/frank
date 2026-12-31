@@ -67,3 +67,4 @@ pub mod share;
 pub mod steer;
 pub mod subagents;
 pub mod switch_session;
+pub mod undo;

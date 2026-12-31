@@ -205,6 +205,9 @@ pub trait RpcChat {
     fn tombstones(&self) -> Vec<Value>;
     fn fork_at(&self, seq: usize) -> Result<Value>;
     fn rewind(&self, turns: usize) -> Result<Value>;
+    /// Puts back the files the last turn's edit and write calls changed, or, with `redo` or after an undo, the
+    /// turn's versions. Answers `redone` and `lines`, one line per file.
+    fn undo(&self, redo: bool) -> impl Future<Output = Result<Value>>;
     fn navigate(&self, id: &str) -> impl Future<Output = Result<Navigated>>;
     fn navigate_summarized(
         &self,

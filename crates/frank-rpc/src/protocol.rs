@@ -207,7 +207,8 @@ pub const PROTOCOL_VERSION: u32 = 5;
 /// Minor 86 adds `warnings` to the `attached` reply: the chat's build warnings, such as a broken rule file, so an attached
 /// client shows them instead of the daemon's stderr keeping them. Serde-defaulted, so a minor-85 daemon omits it and it reads empty.
 /// No capability.
-pub const PROTOCOL_MINOR: u32 = 86;
+/// Minor 87 adds the stdio command `undo`, which [`UNDO`] names: the last turn's file changes, put back. A client sends it only to a daemon that names the capability.
+pub const PROTOCOL_MINOR: u32 = 87;
 
 /// The protocol minor that added `detail` and `picture` to [`Question`]. A daemon strips both from every
 /// question it sends a peer whose hello names a lower minor, whose `Question` refuses unknown fields.
@@ -429,6 +430,9 @@ pub const FREEZE: &str = "freeze";
 /// `turns: 0`. A client sends `turns: 0` only to a daemon that names it.
 pub const REWIND_UNDO: &str = "rewind_undo";
 
+/// The capability a daemon names when it takes the stdio command `undo`. A client sends it only to a daemon that names it.
+pub const UNDO: &str = "undo";
+
 /// The capability a daemon names when it gives a session out with the stdio command `session_lines` and
 /// takes one in with [`Target::Carry`]. `/attach` needs it on the machine it leaves and on the one it goes to.
 pub const SESSION_CARRY: &str = "session_carry";
@@ -545,6 +549,7 @@ pub fn served() -> Capabilities {
         SESSION_CARRY,
         PLAYBOOKS,
         APPROVALS,
+        UNDO,
     ])
 }
 

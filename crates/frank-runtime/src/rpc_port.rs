@@ -227,6 +227,11 @@ impl RpcChat for Chat {
         Ok(json!({"keptSeqs": outcome.kept_seqs, "removedSeqs": outcome.removed_seqs}))
     }
 
+    async fn undo(&self, redo: bool) -> Result<Value> {
+        let undone = Chat::undo(self, redo).await?;
+        Ok(json!({"redone": undone.redone, "lines": undone.lines}))
+    }
+
     async fn navigate(&self, id: &str) -> Result<Navigated> {
         let moved = Chat::navigate(self, id).await?;
         Ok(Navigated {

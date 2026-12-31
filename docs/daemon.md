@@ -1002,7 +1002,7 @@ With `outside`:
   the first daemon-backed call after the daemon starts again dials it, posts one notice that the
   daemon is back, and succeeds.
 - Some session commands do not work in an outside chat, whether the daemon is up or not, and do
-  not recover when it returns: `/rewind`, `/branch`, `/clone`, `/name`, `/reload`,
+  not recover when it returns: `/rewind`, `/undo`, `/branch`, `/clone`, `/name`, `/reload`,
   `/goal`, `/share`, `/handoff`, `/profile`, `/export`, `/tree`, `/thinking`, renaming or
   deleting a session in the `/resume` picker, and the model and thinking cycle keys. They answer
   `this does not work in a chat whose turns run outside the daemon (chat.placement = "outside")`.

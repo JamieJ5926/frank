@@ -22,7 +22,7 @@ use super::{
     fork, freeze, goal, handoff, help, home, hotkeys, import, issue, login, logout, loop_cmd, mcp, memory,
     model, msg, name, new, panel, plan, plan_review, plugin, profile, quit, receipt, reload, reply,
     restart, resume, review, rewind, scoped_models, seats, session, settings, share, studio,
-    subagents, tab, theme, thinking, tree, trust, usage, vibe,
+    subagents, tab, theme, thinking, tree, trust, undo, usage, vibe,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +58,7 @@ pub enum Command {
     Hotkeys,
     Name,
     Rewind,
+    Undo,
     Branch,
     Session,
     Mcp,
@@ -170,6 +171,7 @@ const FILES: &[&[CommandDef]] = &[
     hotkeys::DEFS,
     name::DEFS,
     rewind::DEFS,
+    undo::DEFS,
     branch::DEFS,
     session::DEFS,
     mcp::DEFS,
@@ -553,14 +555,15 @@ pub(in crate) async fn run_immediate(
             subagents::run(ui, chat, rest).await?;
             true
         }
-        // `/new`, `/compact`, `/handoff`, `/rewind`, `/branch`, `/attach` and `/quit` end the reply, rewrite the
-        // transcript it appends to or leave the chat, so only an idle chat runs them (`run_deferred`). No timing row
+        // `/new`, `/compact`, `/handoff`, `/rewind`, `/undo`, `/branch`, `/attach` and `/quit` end the reply, rewrite
+        // the transcript or files it changes or leave the chat, so only an idle chat runs them (`run_deferred`). No timing row
         // sends one here; if a line gets here it goes back to the input with the reason, rather than the dispatch
         // and the table disagreeing.
         Command::New
         | Command::Compact
         | Command::Handoff
         | Command::Rewind
+        | Command::Undo
         | Command::Branch
         | Command::Attach
         | Command::Quit => {
@@ -600,6 +603,7 @@ pub(in crate) async fn run_deferred(
         Command::Commit => commit::run(ui, chat, rest, keys).await,
         Command::Fork => fork::run(ui, chat).await,
         Command::Rewind => rewind::run(ui, chat, rest).await,
+        Command::Undo => undo::run(ui, chat, rest).await,
         Command::Branch => branch::run(ui, chat, rest).await,
         Command::Session if rest == "delete" => session::delete(ui, chat).await,
         Command::PlanReview => plan_review::run(ui, chat).await,

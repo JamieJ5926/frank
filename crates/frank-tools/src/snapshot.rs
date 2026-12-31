@@ -40,6 +40,11 @@
 //! The store is bounded by a sweep on a thread of its own, started by the first version a process
 //! records and again every [`SWEEP_EVERY`] records. It shares the spill files' three caps
 //! ([`Caps`]) and removes a directory, one path's or one session's, only whole.
+//!
+//! `<session id>/turn/` holds what `/undo` needs ([`ChangeLog`]): for each file the session's last
+//! file-changing turn edited or wrote, its bytes before the turn and after the turn's last change.
+//! They are kept apart from the versions because those are evicted after four and hold nothing of a
+//! `write`.
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -49,7 +54,7 @@ use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -60,13 +65,14 @@ use frank_types::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
 use crate::edit_diff::{generate_diff_string, generate_unified_patch, normalize_to_lf};
 use crate::env::Env;
 use frank_fmt::truncate::ToolLimits;
 use frank_fmt::truncate::{format_size, truncate_head};
-use frank_fs::durable_write::{atomic_replace, durable_write};
+use frank_fs::durable_write::{atomic_replace, atomic_replace_private, durable_write};
 use frank_fs::path_utils::resolve_to_cwd;
 use frank_machine::host::bash_config::BashConfig;
 use frank_sandbox::Sandbox;
@@ -119,6 +125,9 @@ fn build(env: &Env<'_>) -> anyhow::Result<Option<ToolDefinition>> {
 const STORE_DIR: &str = "snapshots";
 const PATH_FILE: &str = "path";
 const SEEN_FILE: &str = "seen.log";
+/// The directory of a session's [`ChangeLog`], inside its record directory, and the list in it.
+const TURN_DIR: &str = "turn";
+const TURN_FILE: &str = "changes.json";
 
 /// What this process knows of every path directory it has touched, and the lock that serializes
 /// every store operation. A record changes version files and the seen log as one unit, so concurrent
@@ -1093,6 +1102,442 @@ fn remove_trailing_runs(text: &str) -> String {
 
 mod xxh32;
 pub use xxh32::xxh32;
+
+/// What one path held at one moment. `File` names its bytes by their SHA-256, which is also the name
+/// of the file in the [`ChangeLog`] directory that keeps them.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+enum Held {
+    Absent,
+    File {
+        id: String,
+        /// The permission bits, for a file that has to be made again. `None` off Unix.
+        mode: Option<u32>,
+    },
+    /// No version could be recorded.
+    Unknown { reason: String },
+}
+
+impl Held {
+    /// Whether both are known to be the same content. An unknown one is the same as nothing.
+    fn same(&self, other: &Held) -> bool {
+        match (self, other) {
+            (Held::Absent, Held::Absent) => true,
+            (Held::File { id, .. }, Held::File { id: other, .. }) => id == other,
+            _ => false,
+        }
+    }
+
+    /// Like [`Held::same`], but a permission-only change is a difference too.
+    fn matches(&self, other: &Held) -> bool {
+        match (self, other) {
+            (
+                Held::File { id, mode },
+                Held::File {
+                    id: other,
+                    mode: other_mode,
+                },
+            ) => id == other && mode == other_mode,
+            _ => self.same(other),
+        }
+    }
+
+    fn is_unknown(&self) -> bool {
+        matches!(self, Held::Unknown { .. })
+    }
+
+    fn names(&self, version: &str) -> bool {
+        matches!(self, Held::File { id, .. } if id == version)
+    }
+}
+
+/// What `path` holds now, with its bytes when it is a file of at most `max_bytes`.
+fn hold(path: &Path, max_bytes: usize) -> (Held, Vec<u8>) {
+    let unknown = |reason: String| (Held::Unknown { reason }, Vec::new());
+    let meta = match fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            return (Held::Absent, Vec::new());
+        }
+        Err(error) => return unknown(format!("it cannot be read: {error}")),
+    };
+    if !meta.is_file() {
+        return unknown("it is not a regular file".to_owned());
+    }
+    let len = usize::try_from(meta.len()).unwrap_or(usize::MAX);
+    if len > max_bytes {
+        return unknown(format!(
+            "it is {} long and the snapshot limit is {}",
+            format_size(len),
+            format_size(max_bytes)
+        ));
+    }
+    match fs::read(path) {
+        Ok(bytes) => {
+            let id = version_id(&bytes);
+            let mode = mode_of(&meta);
+            (Held::File { id, mode }, bytes)
+        }
+        Err(error) => unknown(format!("it cannot be read: {error}")),
+    }
+}
+
+fn version_id(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+#[cfg(unix)]
+fn mode_of(meta: &fs::Metadata) -> Option<u32> {
+    use std::os::unix::fs::PermissionsExt;
+    Some(meta.permissions().mode() & 0o7777)
+}
+
+#[cfg(not(unix))]
+fn mode_of(_meta: &fs::Metadata) -> Option<u32> {
+    None
+}
+
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: Option<u32>) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(mode) = mode else {
+        return Ok(());
+    };
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))
+        .with_context(|| format!("setting permissions on {}", path.display()))
+}
+
+#[cfg(not(unix))]
+fn set_mode(_path: &Path, _mode: Option<u32>) -> Result<()> {
+    Ok(())
+}
+
+/// One file the turn changed: what it held before the turn's first change to it and after the last.
+#[derive(Clone, Serialize, Deserialize)]
+struct Change {
+    path: PathBuf,
+    before: Held,
+    after: Held,
+    /// Something other than the turn's own calls changed the file between two of them, so going back
+    /// to `before` would lose that change too.
+    foreign: bool,
+    /// `/undo` put `before` back; the next one puts `after` back.
+    undone: bool,
+}
+
+/// The file changes of one session's last file-changing turn, on disk, so `/undo` works after a
+/// daemon restart.
+#[derive(Clone)]
+pub struct ChangeLog {
+    dir: PathBuf,
+    max_bytes: usize,
+}
+
+/// What an undo or a redo did: one line per file, and none when nothing is recorded.
+pub struct Undone {
+    pub redone: bool,
+    pub lines: Vec<String>,
+}
+
+/// What an undo or a redo did to one file.
+enum Step {
+    Restored,
+    Recreated,
+    Removed,
+    /// The file already held the version to put back.
+    Already,
+    /// The file was left as it is, for this reason.
+    Left(&'static str),
+    /// No version of the file was recorded, for this reason.
+    Unrecorded(String),
+}
+
+impl ChangeLog {
+    pub fn new(scratch_dir: &Path, read: &ReadToolSettings, session_id: &str) -> Self {
+        Self {
+            dir: scratch_dir.join(STORE_DIR).join(session_id).join(TURN_DIR),
+            max_bytes: read.snapshot_max_bytes,
+        }
+    }
+
+    fn load(&self) -> Result<Vec<Change>> {
+        let file = self.dir.join(TURN_FILE);
+        let bytes = match fs::read(&file) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error).with_context(|| format!("reading {}", file.display())),
+        };
+        serde_json::from_slice(&bytes).with_context(|| format!("reading {}", file.display()))
+    }
+
+    fn save(&self, changes: &[Change]) -> Result<()> {
+        atomic_replace_private(&self.dir.join(TURN_FILE), &serde_json::to_vec(changes)?)
+    }
+
+    fn clear(&self) -> Result<()> {
+        match fs::remove_dir_all(&self.dir) {
+            Err(error) if error.kind() != ErrorKind::NotFound => {
+                Err(error).with_context(|| format!("removing {}", self.dir.display()))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Records `bytes` as the content `held` names.
+    fn keep(&self, held: &Held, bytes: &[u8]) -> Result<()> {
+        match held {
+            Held::File { id, .. } => atomic_replace_private(&self.dir.join(id), bytes),
+            Held::Absent | Held::Unknown { .. } => Ok(()),
+        }
+    }
+
+    /// The recorded bytes `id` names, refused when they are not whole.
+    fn version(&self, id: &str) -> Result<Vec<u8>> {
+        let bytes = fs::read(self.dir.join(id)).context("its recorded version cannot be read")?;
+        if version_id(&bytes) != id {
+            bail!("its recorded version is damaged");
+        }
+        Ok(bytes)
+    }
+
+    /// Puts each file of the turn back to what it held before the turn. When an earlier call did
+    /// that, or with `redo`, puts the turn's own versions back instead. A file that no longer holds
+    /// what the turn (or the undo) left there is not touched. `cwd` shortens the paths in the lines.
+    pub async fn undo(&self, redo: bool, cwd: &Path) -> Result<Undone> {
+        let log = self.clone();
+        let mut changes = store_task(move || log.load()).await?;
+        let redone = redo || changes.iter().any(|change| change.undone);
+        let mut order: Vec<usize> = (0..changes.len())
+            .filter(|&index| changes[index].undone == redone)
+            .collect();
+        if !redone {
+            order.reverse();
+        }
+        let base = PathBuf::from(canonical_key(cwd));
+        let mut lines = Vec::with_capacity(order.len());
+        for index in order {
+            let change = changes[index].clone();
+            let path = change.path.clone();
+            let shown = path.strip_prefix(&base).unwrap_or(&path).display();
+            let log = self.clone();
+            let step = with_file_mutation_queue(
+                &path,
+                store_task(move || log.apply(&change, redone)),
+            )
+            .await;
+            let (moved, line) = match step {
+                Ok(Step::Restored) => (true, format!("restored {shown}")),
+                Ok(Step::Recreated) => (true, format!("recreated {shown}")),
+                Ok(Step::Removed) => (true, format!("removed {shown}")),
+                Ok(Step::Already) => (false, format!("{shown} already held that version")),
+                Ok(Step::Left(reason)) => (false, format!("skipped {shown}: {reason}")),
+                Ok(Step::Unrecorded(reason)) => (
+                    false,
+                    format!("skipped {shown}: no version of it is recorded, {reason}"),
+                ),
+                Err(error) => (false, format!("skipped {shown}: {error:#}")),
+            };
+            lines.push(line);
+            if moved {
+                changes[index].undone = !redone;
+                let (log, saved) = (self.clone(), changes.clone());
+                store_task(move || log.save(&saved)).await?;
+            }
+        }
+        Ok(Undone { redone, lines })
+    }
+
+    /// Moves one file from the version it should hold now to the other one.
+    fn apply(&self, change: &Change, redo: bool) -> Result<Step> {
+        let (from, to) = if redo {
+            (&change.before, &change.after)
+        } else {
+            (&change.after, &change.before)
+        };
+        if let Held::Unknown { reason } = from {
+            return Ok(Step::Unrecorded(reason.clone()));
+        }
+        if change.foreign {
+            return Ok(Step::Left(
+                "something else changed it between two of the turn's edits",
+            ));
+        }
+        if fs::symlink_metadata(&change.path)
+            .map(|meta| meta.file_type().is_symlink())
+            .unwrap_or(false)
+        {
+            return Ok(Step::Left("it is now a symlink"));
+        }
+        let (current, bytes) = hold(&change.path, self.max_bytes);
+        if current.matches(to) {
+            return Ok(Step::Already);
+        }
+        if !current.matches(from) {
+            return Ok(Step::Left(if redo {
+                "it changed after the undo"
+            } else {
+                "it changed after the turn's last edit"
+            }));
+        }
+        match to {
+            Held::Unknown { reason } => Ok(Step::Unrecorded(reason.clone())),
+            Held::Absent => {
+                // The version about to go is recorded first, so the other direction can bring it back.
+                self.keep(&current, &bytes)?;
+                fs::remove_file(&change.path)
+                    .with_context(|| format!("cannot remove {}", change.path.display()))?;
+                Ok(Step::Removed)
+            }
+            Held::File { id, mode } => {
+                let version = self.version(id)?;
+                self.keep(&current, &bytes)?;
+                durable_write(&change.path, &version)?;
+                set_mode(&change.path, *mode)?;
+                if matches!(current, Held::Absent) {
+                    return Ok(Step::Recreated);
+                }
+                Ok(Step::Restored)
+            }
+        }
+    }
+}
+
+/// A path a running call names, with what it held just before the call.
+struct Pending {
+    path: PathBuf,
+    before: Held,
+    bytes: Vec<u8>,
+}
+
+#[derive(Default)]
+struct Recording {
+    /// The calls that started and have not ended, by call id.
+    pending: BTreeMap<String, Vec<Pending>>,
+    /// The turn's changes. `None` until its first one, which replaces the last turn's log: a turn
+    /// that changes no file leaves that log for `/undo`.
+    changes: Option<Vec<Change>>,
+}
+
+/// Records one turn's file changes in the session's [`ChangeLog`]: `before` runs right before a call
+/// and `after` right after it, so a change between two calls is told apart from the turn's own.
+pub struct TurnRecorder {
+    log: ChangeLog,
+    state: Mutex<Recording>,
+}
+
+impl TurnRecorder {
+    pub fn new(log: ChangeLog) -> Self {
+        Self {
+            log,
+            state: Mutex::default(),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Recording> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Holds what `paths` contain now, before the call `call_id` runs.
+    pub async fn before(self: &Arc<Self>, call_id: &str, paths: Vec<PathBuf>) -> Result<()> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let (this, call_id) = (Arc::clone(self), call_id.to_owned());
+        store_task(move || {
+            let mut held: Vec<Pending> = Vec::with_capacity(paths.len());
+            for path in paths {
+                let path = PathBuf::from(canonical_key(&path));
+                if held.iter().any(|pending| pending.path == path) {
+                    continue;
+                }
+                let (before, bytes) = hold(&path, this.log.max_bytes);
+                held.push(Pending {
+                    path,
+                    before,
+                    bytes,
+                });
+            }
+            this.lock().pending.insert(call_id, held);
+            Ok(())
+        })
+        .await
+    }
+
+    /// Records what the call `call_id` changed. `failed` is whether its result is an error.
+    pub async fn after(self: &Arc<Self>, call_id: &str, failed: bool) -> Result<()> {
+        let Some(calls) = self.lock().pending.remove(call_id) else {
+            return Ok(());
+        };
+        let this = Arc::clone(self);
+        store_task(move || this.record(calls, failed)).await
+    }
+
+    /// Records the calls a cancel ended before their `after` ran.
+    pub async fn finish(self: &Arc<Self>) -> Result<()> {
+        let pending = std::mem::take(&mut self.lock().pending);
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let this = Arc::clone(self);
+        store_task(move || this.record(pending.into_values().flatten().collect(), true)).await
+    }
+
+    fn record(&self, calls: Vec<Pending>, failed: bool) -> Result<()> {
+        let mut state = self.lock();
+        for call in calls {
+            let (after, bytes) = hold(&call.path, self.log.max_bytes);
+            // Whether a failed call changed a file no version of which is known cannot be told.
+            let unknown = call.before.is_unknown() || after.is_unknown();
+            if call.before.same(&after) || (failed && unknown) {
+                continue;
+            }
+            if state.changes.is_none() {
+                self.log.clear()?;
+            }
+            let changes = state.changes.get_or_insert_default();
+            // A path whose directory the call made has its real name only now.
+            let path = match call.before {
+                Held::Absent => PathBuf::from(canonical_key(&call.path)),
+                _ => call.path,
+            };
+            let after = self.kept(after, &bytes);
+            let mut replaced = None;
+            match changes.iter_mut().find(|change| change.path == path) {
+                Some(change) => {
+                    change.foreign |= !change.after.same(&call.before);
+                    replaced = Some(std::mem::replace(&mut change.after, after));
+                }
+                None => changes.push(Change {
+                    path,
+                    before: self.kept(call.before, &call.bytes),
+                    after,
+                    foreign: false,
+                    undone: false,
+                }),
+            }
+            self.log.save(changes)?;
+            // A version between two edits of the turn is never put back, so only the ends are kept.
+            if let Some(Held::File { id, .. }) = replaced
+                && !changes
+                    .iter()
+                    .any(|change| change.before.names(&id) || change.after.names(&id))
+            {
+                let _ = fs::remove_file(self.log.dir.join(&id));
+            }
+        }
+        Ok(())
+    }
+
+    /// `held` with its bytes recorded, or an unknown content when they could not be.
+    fn kept(&self, held: Held, bytes: &[u8]) -> Held {
+        match self.log.keep(&held, bytes) {
+            Ok(()) => held,
+            Err(error) => Held::Unknown {
+                reason: format!("recording it failed: {error:#}"),
+            },
+        }
+    }
+}
 
 #[derive(Deserialize)]
 struct Args {

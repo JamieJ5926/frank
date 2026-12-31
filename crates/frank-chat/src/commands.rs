@@ -71,5 +71,6 @@ pub(in crate) mod tab;
 mod theme;
 mod tree;
 mod trust;
+pub(in crate) mod undo;
 mod usage;
 mod vibe;

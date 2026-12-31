@@ -122,6 +122,19 @@ A jump is the session picker's switch: the draft goes to the input history, and 
 
 `/freeze` is not a sandbox: it does not cover shell commands, eval code or the lanes the chat starts. To confine shell commands, use `sandbox.mode` (see [settings.md](settings.md#keys)).
 
+## Put files back with `/undo`
+
+`/undo` puts back the files the last turn changed with its `edit` and `write` calls and prints one line per file: `restored`, `recreated` (the turn removed it), `removed` (the turn created it) or `skipped` with the reason. A second `/undo`, or `/undo redo`, brings the turn's changes back. Typed during a reply it waits for the reply to finish, as `/rewind` does.
+
+- A turn is everything the chat did from one message until it was idle again, so a message you send while a reply runs belongs to that reply's turn. A turn that changed no file does not count: `/undo` then acts on the last one that did. It goes back one turn, not further.
+- A file that changed after the turn's last edit is left alone and named. So is a file that something else changed between two of the turn's edits, a shell command such as a formatter included, because going back would lose that change.
+- A file over `read.snapshotMaxBytes` is named and left alone, because no version of it is kept.
+- Not covered: changes made by shell commands, eval code, other tools (`ast_rewrite`, a `snapshot` restore), archive members, SQLite rows, the lanes the chat starts, and `edit` or `write` on an ssh host. The output says so. Folders the turn created stay.
+- The conversation does not change, so the model still believes its edits are there; `/rewind` moves the conversation back. The model has to read a restored file again before `write` replaces it.
+- The record is kept per session in the agent directory's scratch folder, so `/undo` works after a daemon restart. A chat made by `/fork`, `/clone` or `/branch` starts with none.
+
+`frank session cmd <id> /undo` does the same from a shell.
+
 ## Rules card
 
 Each rule interrupt (a `rule-interrupt` custom message) folds into one Rules card whatever `panel.rulesCard` says. With `panel.rulesCard` on, the chat draws that card as a bordered box titled `Rules` with one row per rule that fired, in the order each first fired; with it off, the chat draws no box. A row reads the rule's name, `×` and its count, then the matched text of its newest fire, decoded from the `Matched:` line. The card folds to `panelRulesCardMaxRows` rows; its width stops at `panelRulesCardMaxCols`, and its border takes `panelRulesCardBorder`. `ctrl+x` expands it, and each rule's body then draws under its row. The Rules tab of the side panel (see [panel.md](panel.md#tab-mode)) lists the same rows.

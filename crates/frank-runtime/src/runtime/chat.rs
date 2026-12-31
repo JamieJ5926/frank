@@ -10,6 +10,11 @@ use super::*;
 use crate::lane_host::SessionServices;
 use frank_loader::profile::DEFAULT_PROFILE;
 use frank_tools_lanes::spawn_host::SpawnHost;
+use frank_agent::hooks::{AfterVerdict, HookVerdict};
+use frank_machine::host::HostSpec;
+use frank_settings::tool_tuning::ReadToolSettings;
+use frank_tool_trait::types::AgentToolResult;
+use frank_tools::snapshot::{ChangeLog, TurnRecorder, Undone};
 use frank_ai::catalog::{clamp_level, supported_levels};
 use frank_session::session::ask::{AskList, AskRecord};
 use frank_session::session::store::Role;
@@ -18,6 +23,93 @@ use frank_types::CustomMessage;
 
 /// A queued message's text and images, as `Chat::queued_inputs` returns each queue.
 type QueuedInputs = Vec<(String, Vec<frank_types::ImageContent>)>;
+
+tokio::task_local! {
+    /// The file changes of the turn this task runs. Unset outside a turn, so a call an extension or
+    /// an eval cell makes, which `while_serving` runs beside the turn, is not recorded.
+    static TURN_CHANGES: Arc<TurnChanges>;
+}
+
+/// What the `/undo` record of one turn needs to name the files a call is about to change.
+struct TurnChanges {
+    recorder: Arc<TurnRecorder>,
+    cwd: PathBuf,
+    /// The names of `edit` and `write`, each only when it runs on this machine: an ssh host's files
+    /// cannot be read or restored from here.
+    tools: Vec<&'static str>,
+    conflicts: Arc<frank_tools::conflict::Conflicts>,
+}
+
+impl TurnChanges {
+    /// The files `call` names, none for a tool that is not recorded.
+    fn paths(&self, call: &ToolCall) -> Vec<PathBuf> {
+        if !self.tools.contains(&call.name.as_str()) {
+            return Vec::new();
+        }
+        let path = call.arguments.get("path").and_then(Value::as_str);
+        if let Some(Ok(Some(target))) = path.map(frank_tools::conflict::parse_target) {
+            let blocks: Vec<frank_tools::conflict::Block> = match target.id {
+                Some(id) => self.conflicts.get(id).into_iter().collect(),
+                None => self.conflicts.all(),
+            };
+            return blocks.into_iter().map(|block| block.path).collect();
+        }
+        // The edit tool reads a blank `anchor` or `input` beside `edits` as absent.
+        let named: frank_types::JsonObject = ["path", "anchor", "input"]
+            .into_iter()
+            .filter_map(|key| Some((key, call.arguments.get(key)?)))
+            .filter(|(_, value)| value.as_str().is_some_and(|text| !text.trim().is_empty()))
+            .map(|(key, value)| (key.to_owned(), value.clone()))
+            .collect();
+        frank_archive::claim_check::written_paths(&call.name, &named)
+            .iter()
+            .filter_map(|path| resolve_to_cwd(path, &self.cwd).ok())
+            .collect()
+    }
+}
+
+/// Records what each `edit` and `write` call of a turn changes. It is the last call hook, so it reads
+/// the files after an approval's wait and after a formatter hook ran.
+struct RecordChanges;
+
+impl RecordChanges {
+    fn warn(result: Result<()>) {
+        if let Err(error) = result {
+            eprintln!("frank: warning: a file change was not recorded for /undo: {error:#}");
+        }
+    }
+}
+
+impl CallHooks for RecordChanges {
+    fn before<'a>(
+        &'a self,
+        call: &'a ToolCall,
+        _parent: Option<&'a str>,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, HookVerdict> {
+        Box::pin(async move {
+            if let Ok(turn) = TURN_CHANGES.try_with(Arc::clone) {
+                Self::warn(turn.recorder.before(&call.id, turn.paths(call)).await);
+            }
+            HookVerdict::Pass
+        })
+    }
+
+    fn after<'a>(
+        &'a self,
+        call: &'a ToolCall,
+        _parent: Option<&'a str>,
+        result: &'a AgentToolResult,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, AfterVerdict> {
+        Box::pin(async move {
+            if let Ok(turn) = TURN_CHANGES.try_with(Arc::clone) {
+                Self::warn(turn.recorder.after(&call.id, result.is_error).await);
+            }
+            AfterVerdict::Pass
+        })
+    }
+}
 
 /// Whether a tool result is one the chat's rosters fold: the `todo` and `task` results
 /// `ChatState::seed_rosters` reads. A client joining a session needs these, not every message on
@@ -2603,6 +2695,43 @@ impl Chat {
         Ok(outcome)
     }
 
+    /// The record of the file changes of this session's last turn that changed a file.
+    fn change_log(&self) -> ChangeLog {
+        let generation = self.shared.generation();
+        ChangeLog::new(
+            &self.agent_dir.join("scratch"),
+            generation.settings().get::<ReadToolSettings>(),
+            &self.session.borrow().header().id,
+        )
+    }
+
+    /// Puts the files the last turn's `edit` and `write` calls changed back, or, with `redo` or
+    /// after an earlier undo, puts the turn's versions back. The conversation does not change.
+    pub async fn undo(&self, redo: bool) -> Result<Undone> {
+        self.change_log().undo(redo, &self.cwd).await
+    }
+
+    /// What a turn that starts now records its file changes with.
+    fn turn_changes(&self) -> TurnChanges {
+        let generation = self.shared.generation();
+        let tools = generation.settings().get::<ToolsSettings>();
+        let local = |own: &str| {
+            let own = own.trim();
+            let host = if own.is_empty() { tools.host.as_str() } else { own };
+            HostSpec::parse(host).is_ok_and(|host| host.is_local())
+        };
+        TurnChanges {
+            recorder: Arc::new(TurnRecorder::new(self.change_log())),
+            cwd: self.cwd.clone(),
+            tools: [("edit", &tools.edit.host), ("write", &tools.write.host)]
+                .into_iter()
+                .filter(|(_, host)| local(host))
+                .map(|(name, _)| name)
+                .collect(),
+            conflicts: Arc::clone(&self.conflicts),
+        }
+    }
+
     /// Stores the prompt after the leaf has moved. The move already happened, so a failed store is a
     /// warning in the chat, not an error for the caller.
     fn freeze_after_move(&self) {
@@ -4038,9 +4167,27 @@ impl Chat {
         .map_err(|error| rpc(INTERNAL_ERROR, error.to_string()))
     }
 
+    /// One invocation, with its file changes recorded for `/undo`.
+    async fn run_messages(
+        &self,
+        messages: Vec<Message>,
+        cancel: &CancellationToken,
+        on_event: &mut dyn FnMut(AgentEvent),
+    ) -> Result<Option<CompactionFailed>> {
+        let turn = Arc::new(self.turn_changes());
+        let run = TURN_CHANGES
+            .scope(
+                Arc::clone(&turn),
+                Box::pin(self.run_recorded(messages, cancel, on_event)),
+            )
+            .await;
+        RecordChanges::warn(turn.recorder.finish().await);
+        run
+    }
+
     /// One invocation: opens its run record, runs the turn, and closes the record with its terminal
     /// phase, claim verdict and file.
-    async fn run_messages(
+    async fn run_recorded(
         &self,
         messages: Vec<Message>,
         cancel: &CancellationToken,
@@ -7108,6 +7255,13 @@ pub(super) fn agent_for(
         .collect();
     tools.extend(direct);
     let (hooks, background) = todo_start.wire(hooks, background);
+    let hooks = hooks::merge(
+        hooks,
+        Hooks {
+            call: Arc::from([Arc::new(RecordChanges) as Arc<dyn CallHooks>]),
+            ..Hooks::default()
+        },
+    );
     let agent = Agent::new(
         Box::new(RouteStream {
             route: route.clone(),

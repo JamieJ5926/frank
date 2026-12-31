@@ -96,7 +96,7 @@ The rows the command runs, by their class in that table:
 |---|---|---|
 | text | `/help`, `/hotkeys`, `/cost`, `/memory`, `/plugin`, `/usage`, `/accounts`, `/seats`, `/mcp`, bare `/name` | the text the chat would show, on stdout |
 | text | `/logout <provider>`, `/trust`, `/import <file>`, `/scoped-models`, `/bug`, `/changelog` | the result line on stdout; a missing `<provider>` or `<file>` is refused with its usage line |
-| daemon | `/name` with a name, `/model NAME`, `/handoff`, `/compact`, an extension command that returns text | the daemon's answer, on stdout; a `/model` name with no single match is refused and points at the model picker in the chat |
+| daemon | `/name` with a name, `/model NAME`, `/handoff`, `/compact`, `/undo` and `/undo redo` ([tui.md](tui.md#put-files-back-with-undo)), an extension command that returns text | the daemon's answer, on stdout; a `/model` name with no single match is refused and points at the model picker in the chat |
 | screen | `/theme`, `/settings`, `/panel`, `/detail`, `/child`, `/resume`, `/fork`, `/copy`, `/quit`, `/restart`, `/login`, `/add`, `/reply`, `/loop`, `/goal`, `/cls`, `/annotate`, a bare `/model` or `/thinking` | refused: the line names the chat screen that does the work |
 | later | `/session`, `/thinking LEVEL`, `/advisor`, `/freeze`, `/profile`, `/daemon`, `/new`, `/reload`, `/clone`, `/commit`, `/export`, `/share`, `/rewind`, `/branch`, `/receipt`, `/msg`, `/agents`, `/vibe`, `/subagents`, `/plan`, `/context`, `/dump` | refused with `not on the headless path yet; run it in the chat` |
 

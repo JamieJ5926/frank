@@ -402,6 +402,10 @@ async fn run_headless(chat: &Chat, setup: &Setup, command: Command, rest: &str) 
         Command::Export => later("export"),
         Command::Share => later("share"),
         Command::Rewind => later("rewind"),
+        Command::Undo => match super::undo::text(chat, rest).await {
+            Ok(text) => Outcome::Done(text),
+            Err(error) => failed(error),
+        },
         Command::Branch => later("branch"),
         Command::Receipt => later("receipt"),
         Command::Msg => later("msg"),

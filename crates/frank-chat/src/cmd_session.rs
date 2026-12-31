@@ -547,6 +547,14 @@ pub async fn rewind(chat: &Chat, state: &mut ChatState, rest: &str) {
     }
 }
 
+/// `/undo [redo]`. Puts back the files the last turn changed and shows one line per file.
+pub async fn undo(chat: &Chat, state: &mut ChatState, rest: &str) {
+    match crate::commands::undo::text(chat, rest).await {
+        Ok(text) => state.push_row_notice(text),
+        Err(error) => state.push_error(format!("{error:#}")),
+    }
+}
+
 /// `/branch [N]`. Forks the session at seq `N`, the current leaf's seq by default, and draws the
 /// child it opens.
 pub async fn branch(chat: &Chat, state: &mut ChatState, rest: &str) {

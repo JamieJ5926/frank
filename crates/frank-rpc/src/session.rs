@@ -95,6 +95,7 @@ pub async fn idle(
         RpcCommand::DeleteSession(_) => stdio::delete_session::idle(kind),
         RpcCommand::SetSessionTitle(set) => stdio::set_session_title::idle(chat, set),
         RpcCommand::Rewind(rewind) => stdio::rewind::idle(chat, rewind),
+        RpcCommand::Undo(undo) => stdio::undo::idle(chat, undo).await,
         RpcCommand::BranchAt(branch) => stdio::branch_at::idle(chat, branch),
         RpcCommand::SetPlan(_) => stdio::set_plan::idle(kind),
         RpcCommand::SetVibe(_) => stdio::set_vibe::idle(kind),

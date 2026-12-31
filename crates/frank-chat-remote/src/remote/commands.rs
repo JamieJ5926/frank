@@ -21,7 +21,7 @@ use frank_rpc::commands::stdio::{
     set_goal::SetGoal, set_label::SetLabel, set_model::SetModel, set_plan::SetPlan,
     set_profile::SetProfile, set_session_name::SetSessionName, set_session_title::SetSessionTitle,
     set_thinking_level::SetThinkingLevel, set_vibe::SetVibe, share::Share, steer::Steer,
-    subagents::Subagents,
+    subagents::Subagents, undo::Undo,
 };
 use frank_rpc::commands::{self, entries::Op};
 use frank_rpc::host::{Broadcast, Host};
@@ -397,6 +397,27 @@ impl super::ChatInner {
             kept_seqs: seqs(&data, "keptSeqs"),
             removed_seqs: seqs(&data, "removedSeqs"),
         })
+    }
+    /// Puts back the files the last turn changed, or, with `redo` or after an undo, the turn's versions.
+    /// Returns whether it was a redo, and one line per file.
+    pub async fn undo(&self, redo: bool) -> Result<(bool, Vec<String>)> {
+        #[derive(Deserialize)]
+        struct Reply {
+            redone: bool,
+            lines: Vec<String>,
+        }
+        let served = self
+            .capabilities
+            .borrow()
+            .as_ref()
+            .is_some_and(|capabilities| capabilities.has(frank_rpc::protocol::UNDO));
+        // An outside chat is refused by `rpc` with its own reason.
+        if !served && !self.is_outside() {
+            bail!("the daemon is older than this client and names no undo capability; restart it (frank daemon restart)");
+        }
+        let data = self.rpc(RpcCommand::Undo(Undo { redo })).await?;
+        let reply: Reply = serde_json::from_value(data)?;
+        Ok((reply.redone, reply.lines))
     }
     pub async fn fork_at(&self, seq: usize) -> Result<ForkAt> {
         let data = self.mutate(RpcCommand::BranchAt(BranchAt { seq })).await?;
