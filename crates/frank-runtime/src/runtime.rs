@@ -606,10 +606,6 @@ pub struct Chat {
     /// Set when a model switch or fast-mode change during a reply left the agent's tools, prompt or
     /// stream for the next idle moment; `settle` installs them at the turn's start and end.
     rebuild_pending: Cell<bool>,
-    /// What the model was last told of the instructions: the prompt blocks it holds and the `project_context`
-    /// text it was last shown. Kept apart from the front, which stays the cached prefix; each instruction update
-    /// advances it.
-    delivered: RefCell<chat::Delivered>,
     /// Set while a turn runs, from its first pass to its end. A setting made in that span waits for
     /// the agent's idle moments, which the turn's start and end are, rather than rebuilding mid-turn.
     in_turn: Cell<bool>,

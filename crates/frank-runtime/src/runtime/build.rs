@@ -1215,7 +1215,6 @@ pub(super) async fn tool_surface(
         devices,
         stream,
         fresh,
-        browser: _,
     } = lane_surface(
         &generation,
         lane_run.as_ref(),
@@ -1701,15 +1700,14 @@ pub(super) async fn assemble(wiring: Wiring, call: Call<'_>) -> Result<Chat> {
     );
     // Nothing appends while this waits: no turn or tool can run before the chat exists.
     let reader = session.borrow().reader()?;
-    let context = crate::rpc_port::on_blocking_pool(move || {
-        Ok(reader
-            .build_session_context_handoff(Some(bash_run_bytes))?
-            .messages)
-    })
-    .await?;
-    // What the model was told: the stored front, advanced by the updates the transcript replays after it.
-    let delivered = super::chat::Delivered::resumed(base.as_ref(), &prompt, &context);
-    agent.replace_messages(context)?;
+    agent.replace_messages(
+        crate::rpc_port::on_blocking_pool(move || {
+            Ok(reader
+                .build_session_context_handoff(Some(bash_run_bytes))?
+                .messages)
+        })
+        .await?,
+    )?;
     // The brief is the journal's first user message, read whole so a compaction that dropped it
     // from the loaded window cannot hide its acceptance lines. The loaded messages cover a lane
     // whose journal has no brief yet. `replace_messages` emits no event, so this runs before the
@@ -1806,7 +1804,6 @@ pub(super) async fn assemble(wiring: Wiring, call: Call<'_>) -> Result<Chat> {
         ask_labels: Default::default(),
         rewords: Default::default(),
         rebuild_pending: Cell::new(false),
-        delivered: RefCell::new(delivered),
         in_turn: Cell::new(false),
         turns_started: Cell::new(0),
         task_look,

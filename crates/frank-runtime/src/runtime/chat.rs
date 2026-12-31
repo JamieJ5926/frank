@@ -1044,14 +1044,6 @@ impl Chat {
     ) -> Result<(SurfaceResult, bool)> {
         let (route, definitions, prompt, devices, stream, fresh) =
             self.rebuild(generation, &mut warnings, cooldown, frozen).await?;
-        // The baseline the new front states: a kept prompt's stored blocks, else the blocks just built.
-        let delivered = match frozen {
-            Some(entry) if !fresh => Delivered {
-                blocks: entry.blocks.clone(),
-                project: prompt_build::project_text(&prompt),
-            },
-            _ => Delivered::of(&prompt),
-        };
         let children = self
             .install(
                 generation,
@@ -1065,7 +1057,6 @@ impl Chat {
                 warnings,
             )
             .await?;
-        *self.delivered.borrow_mut() = delivered;
         Ok((children, fresh))
     }
 
@@ -1455,8 +1446,6 @@ impl Chat {
         let current = self.row.borrow();
         let row = route.as_ref().map_or(&*current, |route| route.current().0);
         let surface = self.surface(generation, row, warnings, frozen, landed_base, &loaded_rules)?;
-        // Every caller of `rebuild` installs its surface, so the approval page follows the host of the tools it returns.
-        self.browser_page.set(surface.browser.clone());
         Ok((
             route,
             surface.definitions,
@@ -2026,6 +2015,7 @@ impl Chat {
             released: &self.released,
         }
         .build(setup, row)?;
+        self.browser_page.set(host.handles.get::<frank_browser::BrowserHost>());
         if let Some(mount) = &self.lane_msg {
             subagents.set_mount(Some(mount.clone()));
         }
@@ -2068,75 +2058,6 @@ impl Chat {
             crate::prompt::keep_handoff(&mut built.prompt, &self.prompt.borrow());
         }
         Ok(built)
-    }
-
-    /// Tells the model what changed in the instructions since it was last told. Each changed block is sent
-    /// once as a trailing user-role message with its new text, a removed block by name. The messages reach the
-    /// session and the transcript without starting a turn, as the compaction note does; the sent front is left
-    /// as it is. Each message is a harness message (`origin` `frank-harness`), so `/rewind` does not count it as
-    /// a turn, and it carries the blocks the model holds once it is sent, with the front they were sent against.
-    /// Returns `false` when the transcript ends in a tool call whose result is still to come: an update now would
-    /// land between the call and its result, which a provider refuses. The changes then wait for the transcript
-    /// to close, and the `project_context` text the chat has read is kept for them.
-    pub(super) fn deliver_updates(&self, prompt: &prompt::PromptSections) -> Result<bool> {
-        let now = prompt.blocks();
-        let project = prompt_build::project_text(prompt);
-        let mut messages = self.agent.state().messages;
-        let delivered = self.delivered.borrow().clone();
-        let mut told = delivered.blocks.clone();
-        let mut updates = Vec::new();
-        for block in &now {
-            if delivered.blocks.iter().any(|old| old.name == block.name && old.sha == block.sha) {
-                continue;
-            }
-            let text = prompt
-                .0
-                .iter()
-                .find(|section| section.name == block.name)
-                .map_or("", |section| section.text.as_str());
-            told.retain(|old| old.name != block.name);
-            told.push(block.clone());
-            updates.push(Update {
-                text: format!("Instruction update: {} changed:\n{text}", block.name),
-                told: told.clone(),
-                project: (block.name == prompt_build::PROJECT_CONTEXT).then(|| Some(text.to_owned())),
-            });
-        }
-        for old in &delivered.blocks {
-            if now.iter().all(|block| block.name != old.name) {
-                told.retain(|block| block.name != old.name);
-                updates.push(Update {
-                    text: format!("Instruction update: {} removed.", old.name),
-                    told: told.clone(),
-                    project: (old.name == prompt_build::PROJECT_CONTEXT).then_some(None),
-                });
-            }
-        }
-        if results_owed(&messages) {
-            self.delivered.borrow_mut().project = project;
-            return Ok(updates.is_empty());
-        }
-        if !updates.is_empty() {
-            let front = self.session.borrow().frozen_prompt().map(|entry| entry.id);
-            for update in updates {
-                let mut details = json!({"origin": "frank-harness", "front": front, "blocks": update.told});
-                if let Some(project) = update.project {
-                    details["project"] = json!(project);
-                }
-                let message = Message::Custom(CustomMessage {
-                    custom_type: INSTRUCTION_UPDATE.to_owned(),
-                    content: UserMessageContent::Text(update.text),
-                    display: false,
-                    details: Some(details),
-                    timestamp: now_ms(),
-                });
-                self.session.borrow_mut().append_message(message.clone())?;
-                messages.push(message);
-            }
-            self.agent.replace_messages(messages)?;
-        }
-        *self.delivered.borrow_mut() = Delivered { blocks: now, project };
-        Ok(true)
     }
 
     /// Stores the prompt the chat runs as a `system_prompt` entry, so a resume reuses it. Nothing is
@@ -2196,7 +2117,6 @@ impl Chat {
             self.vibe.get(),
             self.subagents.get(),
             &root_skill_names,
-            &format!("{:?}", generation.setup.loaded.settings.get::<frank_settings::tools::ToolsSettings>()),
         )
     }
 
@@ -5646,18 +5566,19 @@ impl Chat {
         let mut surface = surface?;
         // A stored key that still matches means no model or mode switch waits here, only settings or
         // `/fast`: the chat keeps the instruction files it read, so a write of an unrelated key does
-        // not bring in an edit of `AGENTS.md`. The project text it read is the one it was last told, and a
-        // switch reads them again, as an idle one does.
+        // not bring in an edit of `AGENTS.md`. A switch reads them again, as an idle one does.
         let stored = self.session.borrow().frozen_prompt();
-        let same_key = stored.is_some_and(|stored| stored.context_key == self.context_key(&generation, &row));
-        if same_key {
-            let read = self.delivered.borrow().project.clone();
-            prompt_build::keep_instructions(&mut surface.prompt, read.as_deref(), generation.settings().context_max_bytes);
+        if stored.is_some_and(|stored| stored.context_key == self.context_key(&generation, &row)) {
+            prompt_build::keep_instructions(
+                &mut surface.prompt,
+                &self.prompt.borrow(),
+                generation.settings().context_max_bytes,
+            );
         }
-        let installed = Box::pin(self.install_surface(&generation, &row, surface, same_key)).await?;
-        self.rebuild_pending.set(installed == Installed::Held);
+        Box::pin(self.install_surface(&generation, &row, surface)).await?;
+        self.rebuild_pending.set(false);
         self.agent.replace_messages(self.history_once()?)?;
-        if installed == Installed::Replaced { self.freeze() } else { Ok(()) }
+        self.freeze()
     }
 
     /// The tools and prompt `row` decides, built from the instruction files as they read now.
@@ -5751,19 +5672,15 @@ impl Chat {
 
     /// Gives the agent the tools, the stream and the prompt `surface` built for `row`. Only an idle agent takes
     /// them, so the caller holds the turn back while a run streams.
-    /// With `same_key` the front stays as the chat sent it when the tools and devices the surface gives are the
-    /// ones the agent holds and no MCP server restarted: the changed blocks reach the model as updates. Any
-    /// other change installs the front and the tools the surface built.
     async fn install_surface(
         &self,
         generation: &Generation,
         row: &ModelRow,
         mut surface: RunSurface,
-        same_key: bool,
-    ) -> Result<Installed> {
+    ) -> Result<()> {
         // Every fallible step runs before the chat stores anything, so a failure leaves it as it was.
         let mut warnings = Vec::new();
-        let (mcp, mut direct) = self.direct_tools(&generation.setup, &mut warnings).await?;
+        let (_, mut direct) = self.direct_tools(&generation.setup, &mut warnings).await?;
         let spend = Rc::new(self.spend_gate()?);
         // Same lazy mounting and refusals as `install()`, so a rebuild offers a lazy tool as its
         // device, not its full definition, and a denied name never becomes loadable.
@@ -5779,8 +5696,6 @@ impl Chat {
             .definitions
             .iter()
             .any(|definition| definition.tool.definition().name == "write");
-        // The devices mount into this surface's own map. A kept front keeps the agent's devices, so the map is
-        // compared with the agent's below and dropped when they match.
         direct = finish(
             direct,
             &lazy,
@@ -5794,76 +5709,54 @@ impl Chat {
             &crate::tool_table::names().collect::<Vec<_>>(),
             crate::tool_table::catalog(),
         ));
+        self.carry_devices(&surface.devices, &surface.definitions);
         self.plan.set_offered(
             surface
                 .definitions
                 .iter()
                 .map(|definition| definition.tool.definition().name.clone()),
         );
-        // The tools the surface gives the agent, in the order it holds them: the built definitions, then the direct tools.
-        let offered: Vec<frank_types::Tool> = surface
+        let tools: Vec<Box<dyn AgentTool>> = surface
             .definitions
-            .iter()
-            .map(|definition| definition.tool.definition().clone())
-            .chain(direct.iter().map(|tool| tool.definition().clone()))
+            .into_iter()
+            .map(|definition| definition.tool)
+            .chain(direct)
             .collect();
-        // The front holds only when nothing the model can call changed: the tools and devices the agent holds are
-        // these, and no MCP server restarted, since its old tools would answer that the server is closed.
-        let kept = same_key
-            && !matches!(mcp, SurfaceResult::Applied { .. })
-            && same_tools(offered, self.agent.tool_list())
-            && mounts(&surface.devices) == mounts(&self.devices.borrow());
-        let installed = if kept {
-            if self.deliver_updates(&surface.prompt)? {
-                Installed::Kept
-            } else {
-                Installed::Held
-            }
-        } else {
-            self.carry_devices(&surface.devices, &surface.definitions);
-            let tools: Vec<Box<dyn AgentTool>> = surface
-                .definitions
-                .into_iter()
-                .map(|definition| definition.tool)
-                .chain(direct)
-                .collect();
-            // Under the prompt's key, a running chat keeps the wire tool list it already offers
-            // unless its policy changed: a new build's schema text or an MCP server connecting does
-            // not rewrite its cached prefix. The list is the one in memory (the stored offer filtered
-            // for this lane's mcpExclude, or the held order when no offer is set), not the journal's.
-            let stored = self.session.borrow().frozen_prompt();
-            let same_key = stored
-                .as_ref()
-                .is_some_and(|entry| entry.context_key == self.context_key(generation, row));
-            let old = self.agent.offered_list();
-            let mcp = frank_mcp::mcp::config::load(
-                &generation.setup.agent_dir,
-                generation.setup.project_config().as_deref(),
-                &generation.setup.plugin_mcp(&mut Vec::new())?,
-                &generation.setup.app.mcp,
-            );
-            let lane = self.lane.as_ref();
-            let configured: Vec<String> = mcp
-                .servers
-                .iter()
-                .filter(|server| server.config.enabled && server.config.frank.is_none())
-                .filter(|server| !lane.is_some_and(|lane| lane.mcp_exclude.contains(&server.name)))
-                .filter(|server| {
-                    lane.and_then(|lane| lane.mcp.as_deref())
-                        .is_none_or(|names| names.contains(&server.name))
-                })
-                .map(|server| server.name.clone())
-                .collect();
-            let pinned = (same_key
-                && !self.tool_selection_moved(&tools, &filter)
-                && !Self::direct_tool_gone(&old, &tools, &filter, &configured))
-                .then_some(old);
-            self.agent.replace_tools(tools)?;
-            if let Some(pinned) = pinned {
-                self.agent.set_offered(Some(pinned))?;
-            }
-            Installed::Replaced
-        };
+        // Under the prompt's key, a running chat keeps the wire tool list it already offers
+        // unless its policy changed: a new build's schema text or an MCP server connecting does
+        // not rewrite its cached prefix. The list is the one in memory (the stored offer filtered
+        // for this lane's mcpExclude, or the held order when no offer is set), not the journal's.
+        let stored = self.session.borrow().frozen_prompt();
+        let same_key = stored
+            .as_ref()
+            .is_some_and(|entry| entry.context_key == self.context_key(generation, row));
+        let old = self.agent.offered_list();
+        let mcp = frank_mcp::mcp::config::load(
+            &generation.setup.agent_dir,
+            generation.setup.project_config().as_deref(),
+            &generation.setup.plugin_mcp(&mut Vec::new())?,
+            &generation.setup.app.mcp,
+        );
+        let lane = self.lane.as_ref();
+        let configured: Vec<String> = mcp
+            .servers
+            .iter()
+            .filter(|server| server.config.enabled && server.config.frank.is_none())
+            .filter(|server| !lane.is_some_and(|lane| lane.mcp_exclude.contains(&server.name)))
+            .filter(|server| {
+                lane.and_then(|lane| lane.mcp.as_deref())
+                    .is_none_or(|names| names.contains(&server.name))
+            })
+            .map(|server| server.name.clone())
+            .collect();
+        let pinned = (same_key
+            && !self.tool_selection_moved(&tools, &filter)
+            && !Self::direct_tool_gone(&old, &tools, &filter, &configured))
+            .then_some(old);
+        self.agent.replace_tools(tools)?;
+        if let Some(pinned) = pinned {
+            self.agent.set_offered(Some(pinned))?;
+        }
         self.warnings.borrow_mut().extend(warnings);
         self.agent.set_model(
             Rc::new(RouteStream {
@@ -5885,15 +5778,11 @@ impl Chat {
             loop_guard_for(&self.next_turn.borrow().loop_guard, row),
         )?;
         self.refresh_outage_wait(row);
-        if installed == Installed::Replaced {
-            self.record_applied_flags();
-            self.agent.set_system_prompt(surface.prompt.render());
-            *self.delivered.borrow_mut() = Delivered::of(&surface.prompt);
-            *self.prompt.borrow_mut() = surface.prompt;
-            *self.devices.borrow_mut() = surface.devices;
-            self.browser_page.set(surface.browser);
-        }
-        Ok(installed)
+        self.record_applied_flags();
+        self.agent.set_system_prompt(surface.prompt.render());
+        *self.prompt.borrow_mut() = surface.prompt;
+        *self.devices.borrow_mut() = surface.devices;
+        Ok(())
     }
 
     /// Switches the chat to `selector`, recording `source` as why. A `User` pick is the chat's
@@ -5928,7 +5817,7 @@ impl Chat {
         let mut warnings = Vec::new();
         if idle {
             let surface = self.build_surface(&generation, &row, &mut warnings).await?;
-            Box::pin(self.install_surface(&generation, &row, surface, false)).await?;
+            Box::pin(self.install_surface(&generation, &row, surface)).await?;
         }
         self.warnings.borrow_mut().extend(warnings);
         let next = ChatRoute {
@@ -6869,7 +6758,6 @@ pub(super) struct RunSurface {
     pub(super) kit: Option<child::RoleKit>,
     pub(super) stream: Vec<frank_agent::agent::StreamRule>,
     pub(super) fresh: bool,
-    pub(super) browser: Option<Arc<frank_browser::BrowserHost>>,
 }
 
 /// The report paths a lane's shell redirect may write under: its brief's `# Target` paths, when the lane's
@@ -7126,7 +7014,6 @@ pub(super) fn lane_surface(
             vibe,
             subagents_on,
             &root_skill_names,
-            &format!("{:?}", setup.loaded.settings.get::<frank_settings::tools::ToolsSettings>()),
         )
     };
     let (frozen, dropped) = match frozen.map(|entry| (entry, key(profile_slot(&profile)))) {
@@ -7213,7 +7100,6 @@ pub(super) fn lane_surface(
         kit,
         stream,
         fresh,
-        browser: host.handles.get::<frank_browser::BrowserHost>(),
     })
 }
 
@@ -7257,13 +7143,12 @@ fn prompt_key(
     vibe: bool,
     subagents: bool,
     root_skills: &[&str],
-    tools: &str,
 ) -> String {
     let model = format!("{}/{}", row.model.provider, row.model.id);
     prompt::context_key(
         roots,
         &format!(
-            "{}\0{}\0{:?}\0{:?}\0{:?}\0{:?}\0{}\0{}\0{}\0{}\0{}\0{:?}\0{model}\0{plan}\0{vibe}\0{subagents}\0{}\0{tools}",
+            "{}\0{}\0{:?}\0{:?}\0{:?}\0{:?}\0{}\0{}\0{}\0{}\0{}\0{:?}\0{model}\0{plan}\0{vibe}\0{subagents}\0{}",
             overrides.no_context_files,
             overrides.append_system_prompt.join("\0"),
             overrides.system_prompt,
@@ -7277,143 +7162,8 @@ fn prompt_key(
             overrides.no_extensions,
             profile,
             root_skills.join("\0"),
-            tools = tools,
         ),
     )
-}
-
-/// The custom type of an instruction update message, which the transcript and `/resume` read back.
-pub(super) const INSTRUCTION_UPDATE: &str = "instruction-update";
-
-/// What the model was last told of the instructions: the prompt blocks it holds, by name and sha, and the
-/// `project_context` text it was last shown, which a settle keeps. It is kept apart from the front the chat
-/// sent, which stays as the provider's cached prefix, so a change reaches the model once.
-#[derive(Clone)]
-pub(super) struct Delivered {
-    pub(super) blocks: Vec<PromptBlockRecord>,
-    pub(super) project: Option<String>,
-}
-
-impl Delivered {
-    /// What a prompt tells the model: its blocks, and the `project_context` text it carries.
-    pub(super) fn of(prompt: &prompt::PromptSections) -> Self {
-        Self {
-            blocks: prompt.blocks(),
-            project: prompt_build::project_text(prompt),
-        }
-    }
-
-    /// What a resumed chat's model was told: the stored front's blocks, advanced by each instruction update the
-    /// transcript holds that was delivered against this front. An update names its front by id, so one sent
-    /// before a later front was stored is not replayed. With no stored front, what the prompt carries.
-    pub(super) fn resumed(front: Option<&SystemPromptEntry>, prompt: &prompt::PromptSections, messages: &[Message]) -> Self {
-        let Some(front) = front else {
-            return Self::of(prompt);
-        };
-        let mut delivered = Self {
-            blocks: front.blocks.clone(),
-            project: prompt_build::project_text(prompt),
-        };
-        delivered.advance(front, messages);
-        delivered
-    }
-
-    /// Advances the baseline by each instruction update in `messages` that was delivered against `front`.
-    fn advance(&mut self, front: &SystemPromptEntry, messages: &[Message]) {
-        let delivered = self;
-        for message in messages {
-            let Message::Custom(custom) = message else {
-                continue;
-            };
-            let Some(details) = custom.details.as_ref() else {
-                continue;
-            };
-            if custom.custom_type != INSTRUCTION_UPDATE || details.get("front").and_then(Value::as_str) != Some(front.id.as_str()) {
-                continue;
-            }
-            if let Some(blocks) = details
-                .get("blocks")
-                .and_then(|blocks| serde_json::from_value::<Vec<PromptBlockRecord>>(blocks.clone()).ok())
-            {
-                delivered.blocks = blocks;
-            }
-            if let Some(project) = details.get("project") {
-                delivered.project = project.as_str().map(str::to_owned);
-            }
-        }
-    }
-
-    /// After a compaction the model holds the stored front plus only the instruction updates the window still
-    /// carries. The baseline becomes exactly that, so a block whose update was cut is sent again, and a block
-    /// whose update survived is not repeated.
-    pub(super) fn reseed(&mut self, front: &SystemPromptEntry, messages: &[Message]) {
-        self.blocks = front.blocks.clone();
-        self.advance(front, messages);
-    }
-}
-
-/// One instruction update a delivery sends: its text, the blocks the model holds once it is sent, and the
-/// `project_context` text it leaves (`Some(None)` when the block is removed), `None` for any other block.
-struct Update {
-    text: String,
-    told: Vec<PromptBlockRecord>,
-    project: Option<Option<String>>,
-}
-
-/// What `install_surface` did with a surface: it replaced the front and its tools, kept them and sent the
-/// changes, or kept them with the changes held until the transcript closes its last tool call.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Installed {
-    Replaced,
-    Kept,
-    Held,
-}
-
-/// Whether the transcript ends in an assistant message that calls a tool: the call's result is still to come.
-fn results_owed(messages: &[Message]) -> bool {
-    let Some((index, calls)) = messages.iter().enumerate().rev().find_map(|(index, message)| match message {
-        Message::Assistant(message) => Some((
-            index,
-            message
-                .content
-                .iter()
-                .filter_map(|part| match part {
-                    AssistantContent::ToolCall(call) => Some(call.id.as_str()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>(),
-        )),
-        _ => None,
-    }) else {
-        return false;
-    };
-    let answered: Vec<&str> = messages[index + 1..]
-        .iter()
-        .filter_map(|message| match message {
-            Message::ToolResult(result) => Some(result.tool_call_id.as_str()),
-            _ => None,
-        })
-        .collect();
-    calls.iter().any(|id| !answered.contains(id))
-}
-
-/// Whether two tool lists hold the same definitions, in any order.
-fn same_tools(mut now: Vec<frank_types::Tool>, mut held: Vec<frank_types::Tool>) -> bool {
-    now.sort_by(|a, b| a.name.cmp(&b.name));
-    held.sort_by(|a, b| a.name.cmp(&b.name));
-    now == held
-}
-
-/// The devices a surface mounts, by name and summary: the lines the `fr://` catalog lists.
-fn mounts(devices: &frank_tools::device::Devices) -> Vec<(String, String)> {
-    devices
-        .names()
-        .into_iter()
-        .filter_map(|name| {
-            let summary = devices.get(&name)?.summary().to_owned();
-            Some((name, summary))
-        })
-        .collect()
 }
 
 /// What a reload's prompt rewrites, named for the report: the blocks new, changed or removed since

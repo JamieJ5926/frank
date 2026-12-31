@@ -1462,8 +1462,7 @@ impl Chat {
             ));
         }
         // The summary has landed too, so a prompt that fails to refresh is a warning, not a failed
-        // compaction. The cut may have dropped the instruction updates the model was told: they are sent again.
-        self.reseed_delivered();
+        // compaction.
         if let Err(error) = self.refresh_prompt().await {
             self.warnings.borrow_mut().push(format!(
                 "frank: warning: prompt refresh after compaction failed: {error:#}"
@@ -1495,15 +1494,6 @@ impl Chat {
                 || self.devices.borrow().get(name).is_some())
     }
 
-    /// A compaction cuts the window the model reads. `Delivered::reseed` sets the baseline to the stored front plus
-    /// the instruction updates the retained window still holds.
-    fn reseed_delivered(&self) {
-        if let Some(front) = self.session.borrow().frozen_prompt() {
-            let messages = self.agent.state().messages;
-            self.delivered.borrow_mut().reseed(&front, &messages);
-        }
-    }
-
     /// Rebuilds the prompt and the tool definitions the next request sends, from the instruction
     /// files, rules and memory as they read now, and stores the result when it changed. Only the
     /// prompt is refreshed: settings, MCP servers and extensions keep the state the chat holds. A
@@ -1517,7 +1507,7 @@ impl Chat {
             self.lane.as_ref().and_then(|lane| lane.seat.as_deref()),
         )
         .await?;
-        let RunSurface { definitions, mut prompt, devices, browser, .. } = {
+        let RunSurface { definitions, mut prompt, devices, .. } = {
             let row = self.row.borrow();
             self.surface(&generation, &row, &mut warnings, None, landed_base, &loaded_rules)?
         };
@@ -1534,29 +1524,30 @@ impl Chat {
             .collect();
         let texts = crate::prompt::PromptTexts::load(&generation.setup.agent_dir, generation.setup.seed())?;
         crate::prompt::append_device_lines(&mut prompt, &kept, &texts);
-        let (filter, _) = super::setup::tool_gate(&generation.setup, &self.overrides)?;
         let tools: Vec<Box<dyn AgentTool>> =
             definitions.into_iter().map(|definition| definition.tool).collect();
+        let (filter, _) = super::setup::tool_gate(&generation.setup, &self.overrides)?;
+        // Keep the wire list this chat already offers, as it stands now (a resumed lane's
+        // mcpExclude-filtered offer or a loaded device in its active order), unless its policy
+        // moved or the model/mode context key changed (a switched model rescales the caps).
+        let current = self.agent.offered_list();
         let row = self.row.borrow().clone();
-        let stored = self.session.borrow().frozen_prompt();
-        let same_key = stored.is_some_and(|stored| stored.context_key == self.context_key(&generation, &row));
-        if same_key && !self.tool_selection_moved(&tools, &filter) {
-            // The key the front was built under still holds, and tool policy did not move: the front and its
-            // tools stay as sent, and each change in the instructions reaches the model as an update.
-            if !self.deliver_updates(&prompt)? {
-                self.rebuild_pending.set(true);
-            }
-            self.warnings.borrow_mut().extend(warnings);
-            return Ok(());
-        }
-        let delivered = super::chat::Delivered::of(&prompt);
+        let stored_key = self
+            .session
+            .borrow()
+            .frozen_prompt()
+            .map(|entry| entry.context_key.clone());
+        let same_key = stored_key.as_deref() == Some(self.context_key(&generation, &row).as_str());
+        let pinned =
+            (same_key && !self.tool_selection_moved(&tools, &filter)).then_some(current);
         self.agent.set_tools(tools)?;
-        self.browser_page.set(browser);
+        if let Some(pinned) = pinned {
+            self.agent.set_offered(Some(pinned))?;
+        }
         *self.devices.borrow_mut() = devices;
         self.record_applied_flags();
         self.agent.set_system_prompt(prompt.render());
         *self.prompt.borrow_mut() = prompt;
-        *self.delivered.borrow_mut() = delivered;
         self.warnings.borrow_mut().extend(warnings);
         self.freeze()
     }

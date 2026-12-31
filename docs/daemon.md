@@ -1094,15 +1094,10 @@ The connection closes, and the chat rejoins the same socket:
 - A session the daemon loads again (a restart, an update, an idle unload) keeps the system prompt and tool
   list it stored, so the provider's prompt cache still hits. An edit to `AGENTS.md`, a rule or a skill, or a
   newer build's tool definitions, reaches the chat on `/reload`, not on the reopen. A stored tool the new
-  build no longer has stays listed, and a call to it answers `not found`; a new tool joins the list. A running
-  chat whose context key is unchanged keeps the system prompt and tool list it sent: a changed instruction block
-  reaches the model once, as a trailing `instruction-update` message, and a changed tool list (a tool policy, an
-  MCP server or a lazy device) rebuilds the prompt and tools at the next settle, which runs at the start or the end
-  of a turn. A key change (model, mode, profile, plan, vibe, subagents, root skills, `/reload`, or resume with a new
-  key) rebuilds the prompt; `/new` and `/model` do too, and adding or removing a skill changes that context. A
-  compaction sends the changed blocks again once, since the window it cuts may have dropped their updates.
-  `session_start` hooks get `resume` when the transcript is on disk, and `startup` for a claimed session never
-  written.
+  build no longer has stays listed, and a call to it answers `not found`; a new tool joins the list. A stored
+  prompt is still rebuilt when its context changed (model, profile, mode or run flags). `/new`, `/model` and a
+  compaction rebuild the prompt too, and adding or removing a skill changes that context. `session_start` hooks get
+  `resume` when the transcript is on disk, and `startup` for a claimed session never written.
 - Such a session also keeps the choices it was opened with or last set: plan, vibe, fast and subagents-off
   modes, `--approve`/`--no-approve`, `--approval-mode`, `--models`, `--no-context-files`, `--no-skills`,
   `--no-prompt-templates`, `--no-extensions` and `--no-mcp`. The daemon records them in the session's
