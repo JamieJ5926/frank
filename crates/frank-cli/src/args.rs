@@ -1102,7 +1102,7 @@ pub enum KbCmd {
         #[arg(long, value_name = "N", default_value_t = 10)]
         limit: usize,
     },
-    /// Print the research map's entries that contain every word; when none does, the entries with the best match on the rarest words. Each hit is one entry whose first line ends with its topic; hits naming the most words in their tags or report name come first. Reads kb.map; builds no index.
+    /// Print the research map's entries that contain every word; when none does, the entries with the best match on the rarest words. Each hit is one entry whose first line ends with its topic; when every word matches, hits are scored by words in their tags and report name, adjacent query-word pairs in the claim, and tags meeting every word, and ties keep the map's order. Reads kb.map; builds no index.
     Map {
         /// Words to find. Each word is matched on its own, not as one phrase; a block containing every word is printed first, otherwise the blocks with the best match on the rarest words are printed.
         #[arg(required = true)]

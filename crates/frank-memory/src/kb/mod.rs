@@ -179,13 +179,16 @@ pub struct Found {
 
 /// The blocks of the research map at `location.map` whose heading and text contain every word, one
 /// after the other, each with ` [Topic]` at the end of its first line: the text of its heading, or
-/// no suffix for a block without one. When none does, only the blocks with the highest
-/// rarity-weighted match score are returned, under a line saying no block matched every word; a word
-/// in fewer blocks counts for more. Either way the blocks naming the most words in their ` | tags:`
-/// and ` | report:` parts come first, and ties keep the file's order. A block starts at a `- ` line
-/// and continues on lines that start with a space; a `#` line sets the heading. Matching is
-/// case-insensitive and ignores surrounding spaces, and a trailing plural `s` on a query word is
-/// ignored; a word that is blank is refused. Builds no index.
+/// no suffix for a block without one. When every word matched, blocks come first by a score: 4 for
+/// each word in their ` | tags:` and ` | report:` parts (each field counted), 8 for each adjacent
+/// pair of query words in the claim joined by a space or hyphen, 12 when every word is in
+/// ` | tags:`, and 1 when every word is in ` | tags:` or ` | report:`. When none contains every word,
+/// only the blocks with the highest rarity-weighted match score are returned, under a line saying
+/// no block matched every word; a word in fewer blocks counts for more, and those blocks name more
+/// words in their ` | tags:` and ` | report:` parts first. Either way ties keep the file's order. A
+/// block starts at a `- ` line and continues on lines that start with a space; a `#` line sets the
+/// heading. Matching is case-insensitive and ignores surrounding spaces, and a trailing plural `s`
+/// on a query word is ignored; a word that is blank is refused. Builds no index.
 pub fn map(words: &[String], location: &KbLocation) -> Result<String> {
     if words.is_empty() || words.iter().any(|word| word.trim().is_empty()) {
         anyhow::bail!("kb map: give one or more non-empty words to find");
@@ -267,14 +270,54 @@ pub fn map(words: &[String], location: &KbLocation) -> Result<String> {
             push_hit(out, heading, block);
         }
     };
+    let full_words = |hay: &str| {
+        let block = hay.split_once('\n').map_or(hay, |(_, block)| block);
+        let first = block.split('\n').next().unwrap_or(block);
+        let claim = first.split(" | ").next().unwrap_or(first);
+        let subject = |prefix: &str, needle: &str| {
+            first.split(" | ").skip(1).any(|part| {
+                part.strip_prefix(prefix)
+                    .is_some_and(|field| field.contains(needle))
+            })
+        };
+        let mut subject_count = 0;
+        let mut all_tags = true;
+        let mut all_subject = true;
+        for needle in &needles {
+            let tags = subject("tags:", needle.as_str());
+            let report = subject("report:", needle.as_str());
+            subject_count += usize::from(tags) + usize::from(report);
+            all_tags &= tags;
+            all_subject &= tags || report;
+        }
+        let pair_in = |a: &str, b: &str| {
+            claim.match_indices(a).any(|(i, _)| {
+                claim[i + a.len()..]
+                    .strip_prefix(' ')
+                    .or_else(|| claim[i + a.len()..].strip_prefix('-'))
+                    .is_some_and(|rest| rest.starts_with(b))
+            })
+        };
+        let claim_pairs = needles
+            .windows(2)
+            .filter(|pair| pair_in(pair[0].as_str(), pair[1].as_str()))
+            .count();
+        4 * subject_count
+            + 8 * claim_pairs
+            + 12 * usize::from(all_tags)
+            + usize::from(all_subject)
+    };
     let mut out = String::new();
-    let full: Vec<(&String, &(&str, String))> = hays
+    let mut full: Vec<(&String, &(&str, String))> = hays
         .iter()
         .zip(&blocks)
         .filter(|(hay, _)| needles.iter().all(|needle| hay.contains(needle.as_str())))
         .collect();
     if !full.is_empty() {
-        push_hits(&mut out, full);
+        full.sort_by_cached_key(|(hay, _)| Reverse(full_words(hay)));
+        for (_, (heading, block)) in full {
+            push_hit(&mut out, heading, block);
+        }
         return Ok(out);
     }
     let idf: Vec<f64> = needles
