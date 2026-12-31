@@ -19,7 +19,7 @@ use frank_agent::pending_approval;
 use frank_agent::safety_gate::ApprovalNotice;
 use frank_runtime::SocketLanes;
 use frank_lanes::children::LaneSpawner;
-use frank_runtime::overrides::RunOverrides;
+use frank_runtime::overrides::{ChatChoices, RunOverrides};
 use frank_runtime::runtime::setup::{Setup, names_session_file, refuse_held_session_id, session_dir};
 use frank_runtime::runtime::{Chat, SessionFlags};
 use frank_session::session::{SessionManager, store_caps::{lease_held_elsewhere, lease_holder, lease_is_live}};
@@ -147,6 +147,9 @@ impl Registry {
             .map(|path| (path, descriptor.id.as_str()));
         let session = file.as_deref().and_then(Path::to_str).filter(|_| claimed.is_none());
         let model = Some(descriptor.model.as_str()).filter(|model| !model.is_empty());
+        // A recorded `--approve` gives way to a `no` stored for the project: a reload gives no right the
+        // person has taken away.
+        let recorded_trust = recorded_trust(self.lanes.agent_dir(), &descriptor)?;
         let install = file.as_deref().is_some_and(|file| orphaned_lease(self, file, None));
         let _loading = Loading::begin(&self.loading, entry.id());
         let (chat, warnings, asks, notices) = open_chat(
@@ -157,24 +160,25 @@ impl Registry {
                 approval_mode,
                 profile: profile.or(descriptor.profile.as_deref()),
                 print,
-                enabled_models: None,
-                no_context_files: false,
-                no_skills: false,
-                no_prompt_templates: false,
+                enabled_models: descriptor.choices.enabled_models.as_deref(),
+                no_context_files: descriptor.choices.no_context_files,
+                no_skills: descriptor.choices.no_skills,
+                no_prompt_templates: descriptor.choices.no_prompt_templates,
                 no_themes: false,
-                no_extensions: false,
-                no_mcp: false,
+                no_extensions: descriptor.choices.no_extensions,
+                no_mcp: descriptor.choices.no_mcp,
                 offline: descriptor.offline,
                 mcp_servers,
                 session,
                 claimed,
                 no_session: file.is_none(),
                 continue_recent: false,
-                trust,
+                trust: trust.or(recorded_trust),
                 session_dir: None,
                 session_id: None,
                 name: None,
                 install,
+                restored: Some(&descriptor.choices),
             },
             &self.lanes,
         )
@@ -312,6 +316,7 @@ impl Registry {
                             session_id: request.session_id.as_deref(),
                             name: request.name.as_deref(),
                             install: false,
+                            restored: None,
                         },
                         &self.lanes,
                     )
@@ -369,6 +374,7 @@ impl Registry {
         apply_thinking(&entry, request.thinking).map_err(OpenFailed::Refused)?;
         if let Target::Carry { state, .. } = &request.target {
             Box::pin(resume_modes(&entry, state)).await.map_err(OpenFailed::Refused)?;
+            self.persist(&entry);
         }
         Ok(entry)
     }
@@ -432,6 +438,16 @@ impl Registry {
         if session.is_none() {
             self.refuse_continue_held(request)?;
         }
+        // A session reopened keeps the choices its saved descriptor recorded, looked up by the full id in its transcript.
+        let saved = match file.as_deref().and_then(frank_session::session::store::read_header) {
+            Some(header) => self.descriptors.load(&header.id).map_err(|error| OpenFailed::Refused(error.into()))?,
+            None => None,
+        };
+        // Saved trust follows only the project it was recorded for: a reopen from another cwd gets none of it.
+        let recorded_trust = match saved.as_ref().filter(|descriptor| descriptor.cwd == request.cwd) {
+            Some(descriptor) => recorded_trust(self.lanes.agent_dir(), descriptor).map_err(OpenFailed::Refused)?,
+            None => None,
+        };
         let install = file.as_deref().is_some_and(|file| orphaned_lease(self, file, None));
         let (chat, warnings, asks, notices) = open_chat(
             Open {
@@ -441,13 +457,13 @@ impl Registry {
                 thinking: request.thinking,
                 approval_mode: request.approval_mode,
                 profile: request.profile.as_deref(),
-                enabled_models: request.enabled_models.as_deref(),
-                no_context_files: request.no_context_files,
-                no_skills: request.no_skills,
-                no_prompt_templates: request.no_prompt_templates,
+                enabled_models: request.enabled_models.as_deref().or(saved.as_ref().and_then(|descriptor| descriptor.choices.enabled_models.as_deref())),
+                no_context_files: request.no_context_files || saved.as_ref().is_some_and(|descriptor| descriptor.choices.no_context_files),
+                no_skills: request.no_skills || saved.as_ref().is_some_and(|descriptor| descriptor.choices.no_skills),
+                no_prompt_templates: request.no_prompt_templates || saved.as_ref().is_some_and(|descriptor| descriptor.choices.no_prompt_templates),
                 no_themes: request.no_themes,
-                no_extensions: request.no_extensions,
-                no_mcp: request.no_mcp,
+                no_extensions: request.no_extensions || saved.as_ref().is_some_and(|descriptor| descriptor.choices.no_extensions),
+                no_mcp: request.no_mcp || saved.as_ref().is_some_and(|descriptor| descriptor.choices.no_mcp),
                 offline: request.offline,
                 mcp_servers: &request.mcp_servers,
                 print: false,
@@ -455,10 +471,11 @@ impl Registry {
                 continue_recent: session.is_none(),
                 claimed: None,
                 no_session: false,
-                trust: request.trust,
+                trust: request.trust.or(recorded_trust),
                 session_dir: request.session_dir.as_deref(),
                 session_id: request.session_id.as_deref(),
                 name: None,
+                restored: saved.as_ref().map(|descriptor| &descriptor.choices),
             },
             &self.lanes,
         )
@@ -735,6 +752,7 @@ impl Registry {
             session_id: root.session_id.as_deref(),
             name: None,
             install: false,
+            restored: None,
         };
         let (chat, warnings, asks, notices) = open_chat(open, &self.lanes)
             .await
@@ -781,6 +799,7 @@ impl Registry {
             title: super::title_for(&chat, None)?,
             profile: chat.profile_override(),
             offline: chat.opened_offline(),
+            choices: chat.choices(),
             updated_ms: now_ms(),
             cut_turn: false,
             cut_ask: false,
@@ -833,6 +852,15 @@ pub(super) fn sessions_dir(cwd: &Path, trust: Option<bool>, flag: Option<&Path>)
     Ok(dirs.dir)
 }
 
+/// The trust a saved chat keeps. A recorded `--approve` gives way to a `no` stored for the project: a
+/// reload gives no right the person has taken away.
+fn recorded_trust(agent_dir: &Path, descriptor: &Descriptor) -> anyhow::Result<Option<bool>> {
+    Ok(match descriptor.choices.trust {
+        Some(true) if frank_runtime::trust::stored_decision(agent_dir, &descriptor.cwd)? == Some(false) => None,
+        recorded => recorded,
+    })
+}
+
 /// The file in `dir` a `--session-id` open reuses.
 pub(super) fn id_file(dir: &Path, id: &str) -> Option<PathBuf> {
     SessionManager::headers(dir)
@@ -876,6 +904,8 @@ struct Open<'a> {
     name: Option<&'a str>,
     /// See `Chat::new_in_installing`.
     install: bool,
+    /// The recorded choices of the session being loaded again: the modes a new open does not take.
+    restored: Option<&'a ChatChoices>,
 }
 
 async fn open_chat(
@@ -958,6 +988,7 @@ pub(super) async fn probe_chat(request: &OpenRequest, model: Option<&str>) -> an
         session_id: None,
         name: None,
         install: false,
+        restored: None,
     })
     .await?;
     Ok(chat)
@@ -999,12 +1030,19 @@ async fn new_chat(open: Open<'_>) -> anyhow::Result<(Chat, Vec<String>, Unbounde
         session_id,
         name,
         install,
+        restored,
     } = open;
     run_cwd::require_existing_cwd(cwd)?;
+    // A mode the request names stands; a recorded one comes with what the settings said then.
+    let (approval_mode, approval_baseline) = match (approval_mode, restored) {
+        (None, Some(choices)) => (choices.approval_mode, choices.approval_baseline),
+        (named, _) => (named, None),
+    };
     let (tx, asks) = tokio::sync::mpsc::unbounded_channel::<AskRequest>();
     let overrides = RunOverrides {
         thinking,
         approval_mode,
+        approval_baseline,
         profile: profile.map(str::to_owned),
         enabled_models: enabled_models.map(<[String]>::to_vec),
         no_context_files,
@@ -1016,6 +1054,9 @@ async fn new_chat(open: Open<'_>) -> anyhow::Result<(Chat, Vec<String>, Unbounde
         offline,
         mcp_servers: mcp_servers.to_vec(),
         print,
+        plan: restored.is_some_and(|choices| choices.plan),
+        vibe: restored.is_some_and(|choices| choices.vibe),
+        no_subagents: restored.is_some_and(|choices| choices.no_subagents),
         ..RunOverrides::default()
     };
     let flags = SessionFlags {
@@ -1043,6 +1084,9 @@ async fn new_chat(open: Open<'_>) -> anyhow::Result<(Chat, Vec<String>, Unbounde
         install,
     )
     .await?;
+    if restored.is_some_and(|choices| choices.fast) {
+        chat.restore_fast();
+    }
     Ok((chat, warnings, asks, notices))
 }
 

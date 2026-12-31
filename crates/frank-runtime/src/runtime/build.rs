@@ -1209,6 +1209,8 @@ pub(super) async fn tool_surface(
     )
     .await?;
     let started = session.borrow().header().timestamp.clone();
+    // The recorded choices, as the settings now allow them: the gate and the `task` children read the same mode.
+    let overrides = flags.overrides.under_settings(setup.loaded.settings.get::<ToolsSettings>().approval_mode);
     let RunSurface {
         definitions,
         jobs,
@@ -1221,7 +1223,7 @@ pub(super) async fn tool_surface(
         &generation,
         lane_run.as_ref(),
         lane.as_ref().map(|lane| lane.brief),
-        flags.overrides,
+        &overrides,
         &row,
         &host,
         &started,
@@ -1233,7 +1235,7 @@ pub(super) async fn tool_surface(
         &root,
         lane.as_ref().and_then(|lane| lane.jobs_journal),
         flags.overrides.plan,
-        false,
+        flags.overrides.vibe,
         !flags.overrides.no_subagents,
         frozen.as_ref(),
         &loaded_rules,
@@ -1403,16 +1405,14 @@ pub(super) fn wiring(mut tools: ToolSurface, call: &Call<'_>) -> Result<Wiring> 
     if let Some(seat_approval) = seat.and_then(|seat| seat.spec.approval.as_ref()) {
         approval.extend(seat_approval.iter().map(|(tool, policy)| (tool.clone(), *policy)));
     }
+    let settings_mode = loaded.settings.get::<ToolsSettings>().approval_mode;
     tools.callers.set_gate(safety_gate(
         &loaded.settings,
         &tools.setup.global_only.settings,
         policy,
         cwd,
         &root,
-        flags
-            .overrides
-            .approval_mode
-            .unwrap_or(loaded.settings.get::<ToolsSettings>().approval_mode),
+        flags.overrides.under_settings(settings_mode).approval_mode.unwrap_or(settings_mode),
         approval,
         call.approvals.clone(),
         shared_approvals(
@@ -1824,12 +1824,12 @@ pub(super) async fn assemble(wiring: Wiring, call: Call<'_>) -> Result<Chat> {
         role_warnings,
         ask,
         approvals,
-        overrides: flags.overrides.clone(),
+        overrides: flags.overrides.under_settings(loaded.settings.get::<ToolsSettings>().approval_mode),
         tools: app.tools,
         reload: loaded.settings.reload(),
         plan,
         subagents: Cell::new(!flags.overrides.no_subagents),
-        vibe: Cell::new(false),
+        vibe: Cell::new(flags.overrides.vibe),
         fast: Cell::new(false),
         spent_wakes: Rc::new(Cell::new(0)),
         queued_ids: Default::default(),
@@ -1854,7 +1854,7 @@ pub(super) async fn assemble(wiring: Wiring, call: Call<'_>) -> Result<Chat> {
         receipt: RefCell::new(None),
         pending_reload: Cell::new(false),
         reload_requested: Cell::new(false),
-        applied_flags: Cell::new((flags.overrides.plan, false, !flags.overrides.no_subagents)),
+        applied_flags: Cell::new((flags.overrides.plan, flags.overrides.vibe, !flags.overrides.no_subagents)),
         staged_profile: RefCell::new(None),
         registry,
         root,

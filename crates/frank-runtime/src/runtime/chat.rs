@@ -8,6 +8,7 @@ use super::spend::SpendGate;
 use super::setup_providers::{LoadedRules, read_rules};
 use super::*;
 use crate::lane_host::SessionServices;
+use crate::overrides::ChatChoices;
 use frank_loader::profile::DEFAULT_PROFILE;
 use frank_tools_lanes::spawn_host::SpawnHost;
 use frank_agent::hooks::{AfterVerdict, HookVerdict};
@@ -684,6 +685,26 @@ impl Chat {
     /// daemon records the session and the chat it rebuilds stays offline. The setting applies at every build.
     pub fn opened_offline(&self) -> bool {
         self.overrides.offline
+    }
+
+    /// What the chat was opened with or last set that its session file does not say (`ChatChoices`).
+    pub fn choices(&self) -> ChatChoices {
+        let overrides = &self.overrides;
+        ChatChoices {
+            plan: self.plan.get(),
+            vibe: self.vibe.get(),
+            fast: self.fast.get(),
+            no_subagents: !self.subagents.get(),
+            trust: self.trust_override,
+            approval_mode: overrides.approval_mode,
+            approval_baseline: overrides.approval_baseline,
+            enabled_models: overrides.enabled_models.clone(),
+            no_context_files: overrides.no_context_files,
+            no_skills: overrides.no_skills,
+            no_prompt_templates: overrides.no_prompt_templates,
+            no_extensions: overrides.no_extensions,
+            no_mcp: overrides.no_mcp,
+        }
     }
 
     /// The profile this chat resolved, from the settings the last reload read.
@@ -1703,6 +1724,18 @@ impl Chat {
         self.point_stream(&row)
     }
 
+    /// Turns `/fast` on for a chat loaded again. A chat that cannot take it opens without it and says so.
+    pub fn restore_fast(&self) {
+        if let Err(error) = self.set_fast(true) {
+            // `set_fast` notes the flag before it re-points the stream, which kept its old options.
+            self.fast.set(false);
+            self.next_turn.borrow_mut().options.fast_mode = false;
+            self.warnings.borrow_mut().push(format!(
+                "frank: warning: fast mode was not restored, so the chat runs without it: {error:#}"
+            ));
+        }
+    }
+
     pub async fn set_vibe(&mut self, on: bool) -> Result<()> {
         if self.vibe.get() == on {
             return Ok(());
@@ -2495,6 +2528,7 @@ impl Chat {
             no_subagents: !self.subagents.get(),
             // The editor's servers were given to this session; the new session id gets none.
             mcp_servers: Vec::new(),
+            vibe: false,
             ..self.overrides.clone()
         };
         let mut next = Box::pin(build_agent(
@@ -2565,6 +2599,7 @@ impl Chat {
         let overrides = RunOverrides {
             plan: self.plan.get(),
             no_subagents: !self.subagents.get(),
+            vibe: false,
             ..self.overrides.clone()
         };
         // A switch keeps the generation this chat runs on: it reads no settings, theme or prompt

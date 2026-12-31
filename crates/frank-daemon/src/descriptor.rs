@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use frank_fs::ordered_writer::{Ack, OrderedWriter};
+use frank_runtime::overrides::ChatChoices;
 use serde::{Deserialize, Serialize};
 
 /// The descriptor schema this build reads and writes.
@@ -95,6 +96,11 @@ pub struct Descriptor {
     /// `--offline`: the session was opened offline, so a chat the daemon rebuilds stays offline too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub offline: bool,
+    /// What the chat was opened with or last set that the session file does not say: modes, trust,
+    /// approval mode and the `--no-*` switches. The chat the daemon loads again runs under them.
+    /// Absent from an older descriptor, which loads as a plain chat.
+    #[serde(default)]
+    pub choices: ChatChoices,
     /// When a client last used the session, in epoch milliseconds. `Target::Continue` takes the
     /// highest.
     pub updated_ms: u64,
@@ -236,6 +242,17 @@ impl Descriptors {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(error),
         }
+    }
+
+    /// The saved descriptor of session `id`, or `None` when none is on disk.
+    pub fn load(&self, id: &str) -> io::Result<Option<Descriptor>> {
+        flush_descriptor_writer();
+        let bytes = match std::fs::read(self.path(id)?) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        serde_json::from_slice(&bytes).map(Some).map_err(io::Error::other)
     }
 
     /// Every descriptor this build can read, oldest use first. A file this build cannot read or

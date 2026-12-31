@@ -9,7 +9,8 @@ use frank_mcp::mcp::config::{
     LoadedMcpConfig, McpExposure, McpServerConfig, McpServerEntry, McpTransport, Scope,
 };
 use frank_rpc::commands::open::McpServerSpec;
-use frank_types::ThinkingLevel;
+use frank_types::{ApprovalMode, ThinkingLevel};
+use serde::{Deserialize, Serialize};
 
 use crate::runtime::setup::resolve_tool_names;
 use frank_tool_api::dispatch::glob_matches;
@@ -50,6 +51,27 @@ impl fmt::Debug for RunApiKey {
     }
 }
 
+/// The choices a chat was opened with or last set that its session file does not say. A daemon records
+/// them beside the session, so the chat it loads again runs as before.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ChatChoices {
+    pub plan: bool,
+    pub vibe: bool,
+    pub fast: bool,
+    pub no_subagents: bool,
+    pub trust: Option<bool>,
+    pub approval_mode: Option<ApprovalMode>,
+    /// What `tools.approvalMode` said when `approval_mode` was given.
+    pub approval_baseline: Option<ApprovalMode>,
+    pub enabled_models: Option<Vec<String>>,
+    pub no_context_files: bool,
+    pub no_skills: bool,
+    pub no_prompt_templates: bool,
+    pub no_extensions: bool,
+    pub no_mcp: bool,
+}
+
 /// The command line's overrides for one run, layered over the settings.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RunOverrides {
@@ -70,6 +92,9 @@ pub struct RunOverrides {
     pub read_roots: Vec<String>,
     /// `--approval-mode`, over `tools.approvalMode` for one run.
     pub approval_mode: Option<frank_types::ApprovalMode>,
+    /// What `tools.approvalMode` said when `approval_mode` was given. Only a chat loaded again from a
+    /// record sets it on the way in; see [`RunOverrides::under_settings`].
+    pub approval_baseline: Option<ApprovalMode>,
     /// `--system-prompt`: replaces the preamble, tools and rules sections.
     pub system_prompt: Option<String>,
     /// `--append-system-prompt`, in order, in place of `APPEND_SYSTEM.md`.
@@ -97,6 +122,8 @@ pub struct RunOverrides {
     pub plan: bool,
     /// A live `/subagents off`: the chat's rebuilds (`/new`, `/resume`) start without `task`.
     pub no_subagents: bool,
+    /// Start in vibe mode: a chat loaded again that was in it. `/new` and `/resume` leave it.
+    pub vibe: bool,
     /// `--api-key`: the key for the provider this run resolves, in place of the row's credential.
     pub api_key: Option<RunApiKey>,
     /// `--profile`, `FRANK_PROFILE`, a daemon open request's profile or a `/profile` switch: the
@@ -187,6 +214,21 @@ impl RunOverrides {
         self.profile.clone().or_else(|| {
             (self.print_new_session && !print_profile.is_empty()).then(|| print_profile.to_owned())
         })
+    }
+
+    /// These overrides as a chat built under `settings` (`tools.approvalMode`) keeps them. A recorded
+    /// `approval_mode` is dropped when `tools.approvalMode` changed since it was given: the modes restrict
+    /// different calls, so no order says which is stricter, and a reload never widens what the person
+    /// has since changed.
+    pub(crate) fn under_settings(&self, settings: ApprovalMode) -> Self {
+        let mut kept = self.clone();
+        if kept.approval_baseline.is_some_and(|then| then != settings) {
+            kept.approval_mode = None;
+        }
+        kept.approval_baseline = kept
+            .approval_mode
+            .map(|_| kept.approval_baseline.unwrap_or(settings));
+        kept
     }
 
     /// The built-in tools this run enables, in the order the selection gives them.

@@ -1090,6 +1090,19 @@ The connection closes, and the chat rejoins the same socket:
   prompt is still rebuilt when its context changed (model, profile, mode or run flags). `/new`, `/model` and a
   compaction rebuild the prompt too, and adding or removing a skill changes that context. `session_start` hooks get
   `resume` when the transcript is on disk, and `startup` for a claimed session never written.
+- Such a session also keeps the choices it was opened with or last set: plan, vibe, fast and subagents-off
+  modes, `--approve`/`--no-approve`, `--approval-mode`, `--models`, `--no-context-files`, `--no-skills`,
+  `--no-prompt-templates`, `--no-extensions` and `--no-mcp`. The daemon records them in the session's
+  descriptor (`daemon.dir/sessions/<id>.json`, field `choices`). A descriptor written by an older build has
+  none, and its session loads as a plain chat. A flag the request that loads the session names (trust,
+  approval mode, profile, thinking) wins over the record; `frank daemon send` and `frank daemon rpc` always
+  name the trust they resolved themselves. A reload gives no right taken away since the record: a `no` stored
+  for the project (`/trust no`) beats a recorded `--approve`, and a recorded `--approval-mode` is dropped when
+  `tools.approvalMode` has become stricter than both it and what the setting said when the flag was given
+  (`/new` in such a chat drops it the same way). If fast mode cannot be turned back on, the session opens
+  without it and warns. `--tools`, `--exclude-tools`, `--allow`,
+  `--system-prompt` and `--append-system-prompt` do not reach a daemon session at all, so there is nothing to
+  keep.
 - For the reattach wait (twice `daemon.startTimeoutMs`, so 20 s by default; not a key of its own) the rejoin shows the
   link as reconnecting. After that it shows one warning that the daemon has not answered, the link
   reads down, and the dial goes on. The pause between tries starts at `daemon.redialPauseMs` after the first miss and doubles on each miss up to `daemon.redialMaxPauseMs`; it does not wait for the reattach wait first.

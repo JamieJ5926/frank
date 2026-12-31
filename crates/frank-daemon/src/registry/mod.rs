@@ -476,6 +476,7 @@ impl Registry {
     /// Queue a write of the entry's descriptor. A session that saves nothing has no descriptor to
     /// recover from, so nothing is written and it stays in memory only. A failure is logged.
     pub fn persist(&self, entry: &Rc<SessionEntry>) {
+        entry.record_choices();
         let descriptor = entry.descriptor();
         if descriptor.session_file.is_some()
             && let Err(error) = self.descriptors.save(&descriptor)
@@ -487,6 +488,7 @@ impl Registry {
     /// [`Registry::persist`] for a caller that must not go on unless the descriptor is on disk:
     /// waits for the write and returns its result.
     pub fn persist_checked(&self, entry: &Rc<SessionEntry>) -> io::Result<()> {
+        entry.record_choices();
         let descriptor = entry.descriptor();
         if descriptor.session_file.is_some() {
             self.descriptors.save_checked(&descriptor)?;
@@ -531,6 +533,7 @@ impl Registry {
                 title,
                 profile: hold.profile_override(),
                 offline: hold.opened_offline(),
+                choices: hold.choices(),
                 updated_ms: now_ms(),
                 cut_turn: current.cut_turn,
                 cut_ask: current.cut_ask,

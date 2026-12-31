@@ -1824,6 +1824,13 @@ impl SessionEntry {
         self.settle_reply.borrow_mut().remove(&(subscription, id))
     }
 
+    /// Records the loaded chat's choices in the descriptor. An unloaded session keeps what it recorded.
+    pub(super) fn record_choices(&self) {
+        if let Some(chat) = self.chat() {
+            self.descriptor.borrow_mut().choices = chat.choices();
+        }
+    }
+
     /// Replace the descriptor wholesale, when the chat behind it changed what the session is.
     pub(crate) fn reset_descriptor(&self, descriptor: Descriptor) {
         *self.descriptor.borrow_mut() = descriptor;
