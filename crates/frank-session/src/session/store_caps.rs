@@ -149,7 +149,12 @@ pub fn resolve_transcript(path: &Path) -> Option<PathBuf> {
     if File::open(path).is_ok() {
         return Some(path.to_path_buf());
     }
-    let zst = with_appended(&plain_path(path), ".zst");
+    // A `.zst` name whose plain file was rehydrated: the plain form is the one on disk.
+    let plain = plain_path(path);
+    if File::open(&plain).is_ok() {
+        return Some(plain);
+    }
+    let zst = with_appended(&plain, ".zst");
     zst.is_file().then_some(zst)
 }
 

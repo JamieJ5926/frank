@@ -4,6 +4,7 @@
 
 use frank_settings::daemon::DaemonSettings;
 use frank_settings::lanes::LanesSettings;
+use frank_settings::session_search::SessionSearchSettings;
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -13,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use chrono::Local;
+use frank_archive::session_archive::{self, SessionRow};
 use frank_daemon_control::daemon_out;
 use frank_daemon_control::daemon_probe::connection_cut;
 use frank_lanes::board::{Call, Snapshot, UpdateAction, View};
@@ -2614,8 +2616,10 @@ pub async fn show(
         Ok(target) => target,
         Err(code) => return code,
     };
-    let row = match lane_row_at(&target, lane).await {
-        Ok(row) => row,
+    let row = match lane_row_held(&target, lane).await {
+        Ok(Some(row)) => row,
+        // The daemon forgets a settled lane after `lanes.keepResultDays`; the sessions archive may still hold it.
+        Ok(None) => return show_archived(&setup, chat, trust_override, lane, report, json),
         Err(Failure::Exit(code)) => return code,
         Err(Failure::Input(message)) => {
             eprintln!("frank: {message}");
@@ -2825,6 +2829,75 @@ pub async fn show(
     daemon_out::code(written, LaneExit::Ok.into())
 }
 
+/// `frank lane show` for a lane the daemon holds no row of: its row and the messages the sessions archive
+/// saved for it, drawn as the chat draws a session. Only that text view reads the archive. `--report` and
+/// `--json` answer from the daemon's row, which the archive does not keep, so for them the lane stays unknown.
+fn show_archived(
+    setup: &Setup,
+    chat: &dyn ChatView,
+    trust_override: Option<bool>,
+    lane: &str,
+    report: bool,
+    json: bool,
+) -> ExitCode {
+    if report || json {
+        eprintln!("frank: unknown lane {lane}");
+        return LaneExit::NotFound.into();
+    }
+    let (state, transcript, rows) = match archived_lane(setup, lane) {
+        // A transcript still on disk is not the archive's to draw, so the lane stays unknown, as it is today.
+        Ok(Some(found)) if transcript_missing(Path::new(&found.1)) => found,
+        Ok(_) => {
+            eprintln!("frank: unknown lane {lane}");
+            return LaneExit::NotFound.into();
+        }
+        Err(error) => {
+            eprintln!("frank: lane {lane}: {error:#}");
+            return LaneExit::Failed.into();
+        }
+    };
+    if rows.is_empty() {
+        eprintln!("frank: lane {lane}: the archive holds no messages for {transcript}");
+        return LaneExit::Failed.into();
+    }
+    let written = match chat.archived(trust_override, &rows) {
+        Ok(text) => daemon_out::line(format!(
+            "lane {lane} {state}: transcript file gone, shown from the archive"
+        ))
+        .and_then(|()| daemon_out::line(text)),
+        Err(error) => {
+            eprintln!("frank: lane {lane}: {error:#}");
+            return LaneExit::Usage.into();
+        }
+    };
+    daemon_out::code(written, LaneExit::Ok.into())
+}
+
+/// The lane's row in the sessions archive: its state, its recorded transcript path and the messages the
+/// archive saved for that transcript. `None` when no archive file exists or it holds no row for the lane.
+fn archived_lane(setup: &Setup, lane: &str) -> anyhow::Result<Option<(String, String, Vec<SessionRow>)>> {
+    let db = setup.sessions_archive_location().path()?;
+    if !db.exists() {
+        return Ok(None);
+    }
+    let busy_ms = setup.loaded.settings.get::<SessionSearchSettings>().archive_read_busy_timeout_ms;
+    let conn = session_archive::open_read_only_at(&db, busy_ms)?;
+    let mut lanes = conn.prepare("SELECT transcript, state FROM lane_runs WHERE lane = ?1")?;
+    let Some((transcript, state)) = lanes
+        .query_map([lane], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+        .next()
+        .transpose()?
+    else {
+        return Ok(None);
+    };
+    let mut rows = session_archive::session_rows(&conn, &transcript)?;
+    // A transcript the archive first indexed while compressed is filed under its `.zst` name.
+    if rows.is_empty() && !transcript.ends_with(".zst") {
+        rows = session_archive::session_rows(&conn, &format!("{transcript}.zst"))?;
+    }
+    Ok(Some((state, transcript, rows)))
+}
+
 /// The first line of a settled lane's report text when no accepted hand-in stands behind its last reply.
 const NO_HAND_IN: &str = "its last message, taken as the report";
 
@@ -2958,6 +3031,14 @@ pub(crate) async fn lane_row(trust_override: Option<bool>, lane: &str) -> Result
 
 /// [`lane_row`] for a target already resolved.
 async fn lane_row_at(target: &Target, lane: &str) -> Result<LaneRow, Failure> {
+    lane_row_held(target, lane).await?.ok_or_else(|| {
+        eprintln!("frank: unknown lane {lane}");
+        Failure::Exit(LaneExit::NotFound.into())
+    })
+}
+
+/// The lane's row the daemon holds, `None` for a lane it has forgotten.
+async fn lane_row_held(target: &Target, lane: &str) -> Result<Option<LaneRow>, Failure> {
     let (mut client, _) = dial(target).await.map_err(Failure::Exit)?;
     let op = Op::Lanes(commands::lanes::Lanes {
         lane: Some(lane.to_owned()),
@@ -2968,13 +3049,9 @@ async fn lane_row_at(target: &Target, lane: &str) -> Result<LaneRow, Failure> {
         Ok(other) => return Err(Failure::Exit(unexpected(&other))),
         Err(code) => return Err(Failure::Exit(code)),
     };
-    lanes
+    Ok(lanes
         .into_iter()
-        .find(|row| row.kind == RowKind::Lane && row.lane == lane)
-        .ok_or_else(|| {
-            eprintln!("frank: unknown lane {lane}");
-            Failure::Exit(LaneExit::NotFound.into())
-        })
+        .find(|row| row.kind == RowKind::Lane && row.lane == lane))
 }
 
 /// The ids of the lanes `parent` owns, roster and archive alike (the daemon's `owned_by`).

@@ -1,5 +1,5 @@
 //! `frank lane`: parses the verb and runs it through frank-lane-commands. This binary supplies the
-//! chat's two reads (the cost look and the transcript render) as the `ChatView` seam.
+//! chat's reads (the cost look, the transcript render and the archived render) as the `ChatView` seam.
 
 use std::ffi::OsString;
 use std::io::IsTerminal;
@@ -8,6 +8,7 @@ use std::process::ExitCode;
 
 use anyhow::bail;
 use clap::Parser;
+use frank_archive::session_archive::SessionRow;
 use frank_chat_state::look_map;
 use frank_chat_state::prefs::ChatPrefs;
 use frank_chat_state::state::ChatState;
@@ -22,7 +23,7 @@ use frank_lane_commands::lane_services;
 use frank_rpc::window::round_at_ms;
 use frank_runtime::runtime::setup::Setup;
 use frank_session::session::SessionManager;
-use frank_tui_chat::chat::FooterLook;
+use frank_tui_chat::chat::{FooterLook, Look};
 use frank_tui_chat::chat::transcript::entry_lines;
 use frank_types::ThinkingLevel;
 
@@ -80,14 +81,15 @@ impl ChatView for CliChat {
     ) -> anyhow::Result<String> {
         render_transcript(trust_override, session, transcript)
     }
+
+    fn archived(&self, trust_override: Option<bool>, rows: &[SessionRow]) -> anyhow::Result<String> {
+        render_archived(trust_override, rows)
+    }
 }
 
-/// The lane's session drawn as the chat draws it, one line per rendered row.
-fn render_transcript(
-    trust_override: Option<bool>,
-    session: &SessionManager,
-    transcript: &Path,
-) -> anyhow::Result<String> {
+/// The chat's look and an empty chat state with the theme's texts set, for this run's settings: where both
+/// transcript draws start.
+fn chat_start(trust_override: Option<bool>) -> anyhow::Result<(Setup, ChatPrefs, Look, ChatState)> {
     let setup = Setup::load(trust_override)?;
     let (prefs, _) = ChatPrefs::resolve(
         &setup.app,
@@ -102,38 +104,60 @@ fn render_transcript(
         prefs.scroll_page_overlap_rows,
         String::new(),
     );
+    state.set_texts(theme);
+    Ok((setup, prefs, look, state))
+}
+
+/// The lane's session drawn as the chat draws it, one line per rendered row.
+fn render_transcript(
+    trust_override: Option<bool>,
+    session: &SessionManager,
+    transcript: &Path,
+) -> anyhow::Result<String> {
+    let (setup, _, look, mut state) = chat_start(trust_override)?;
     if let Some(change) = session.last_model_change() {
         state.set_model(&change.provider, &change.model_id, None, false, ThinkingLevel::Off);
     }
-    state.set_texts(theme);
     let context = session.build_session_context(Some(setup.app.tools.max_bytes))?;
     // The context starts at the newest compaction, which may sit inside a round.
     let round = session.round_open_at(round_at_ms(&context.messages))?;
     state.replace_history_with_floor(&context.messages, None, 0, None, round);
-    let width = ratatui::crossterm::terminal::size()
-        .map_or(setup.app.chat.transcript_width, |(columns, _)| columns);
-    let lines = entry_lines(
-        &state.entries,
-        &look,
-        state.expanded_thinking,
-        state.expanded_bodies,
-        width,
-    );
+    let lines = drawn_lines(&setup, &look, &state);
     if lines.is_empty() {
         bail!("{} holds no messages yet", transcript.display());
     }
-    Ok(lines
-        .iter()
-        .map(|line| {
-            line.spans
-                .iter()
-                .map(|span| span.content.as_ref())
-                .collect::<String>()
-                .trim_end()
-                .to_owned()
-        })
-        .collect::<Vec<_>>()
-        .join("\n"))
+    Ok(lines.join("\n"))
+}
+
+/// The lane's archived messages drawn as the chat draws them, one line per rendered row.
+fn render_archived(trust_override: Option<bool>, rows: &[SessionRow]) -> anyhow::Result<String> {
+    let (setup, prefs, look, mut state) = chat_start(trust_override)?;
+    let entries = ChatState::archive_entries(prefs.timestamp_zone, state.texts(), rows);
+    state.entries.extend(entries);
+    Ok(drawn_lines(&setup, &look, &state).join("\n"))
+}
+
+/// The chat state's rows drawn with `look`, one line per rendered row, trailing spaces cut.
+fn drawn_lines(setup: &Setup, look: &Look, state: &ChatState) -> Vec<String> {
+    let width = ratatui::crossterm::terminal::size()
+        .map_or(setup.app.chat.transcript_width, |(columns, _)| columns);
+    entry_lines(
+        &state.entries,
+        look,
+        state.expanded_thinking,
+        state.expanded_bodies,
+        width,
+    )
+    .iter()
+    .map(|line| {
+        line.spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect::<String>()
+            .trim_end()
+            .to_owned()
+    })
+    .collect()
 }
 
 /// Runs `frank lane` with the arguments after the word `lane`, and returns its exit code.
