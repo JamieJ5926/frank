@@ -1,4 +1,4 @@
-//! The daemon's scheduled `git gc` on the repository it runs in.
+//! The daemon's scheduled `git gc --auto` on the repository it runs in, with `gc.autoDetach=false`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -25,7 +25,10 @@ const BUSY: &[&str] = &[
 /// killed with its `git gc` still holding ref locks. The first pass runs once
 /// `daemon.gitGcSecs` has passed since the last run that succeeded in this repository, at once when
 /// there is none; later passes are `daemon.gitGcSecs` apart, or `daemon.gitGcRetrySecs` apart
-/// after a skipped pass.
+/// after a skipped pass. Each pass runs `git gc --auto` with `gc.autoDetach=false`: it repacks
+/// only when git's own thresholds ask for it (`gc.auto` loose objects, `gc.autoPackLimit` packs),
+/// instead of rewriting the whole repository's packs on every pass, and `gc.autoDetach=false`
+/// keeps the thread waiting so the marker records the pass only after it finished.
 pub fn start(setup: Arc<Setup>, agent_dir: &Path, cwd: PathBuf) {
     let daemon = setup.global_only.settings.get::<DaemonSettings>();
     let secs = daemon.git_gc_secs;
@@ -56,7 +59,7 @@ pub fn start(setup: Arc<Setup>, agent_dir: &Path, cwd: PathBuf) {
                         eprintln!("frank-daemon: git gc: skipped: gate or landing running");
                         skipped = true;
                     } else {
-                        match Command::new("git").arg("gc").current_dir(&cwd).status() {
+                        match Command::new("git").args(["-c", "gc.autoDetach=false", "gc", "--auto"]).current_dir(&cwd).status() {
                             Ok(status) => {
                                 eprintln!("frank-daemon: git gc: {status}");
                                 // The content only has to be non-empty: writing it moves the mtime.
