@@ -154,6 +154,23 @@ fn is_sha(word: &str) -> bool {
     (SHA_MIN..=SHA_FULL).contains(&word.len()) && word.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+/// The full commit shas `text` names, in order. A batch's review cell names its merged heads this way.
+fn full_shas(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| word.len() == SHA_FULL && is_sha(word))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The lane ids a landing's lane cell names, comma-joined for a batch; `-` names none.
+fn lane_ids(cell: &str) -> Vec<String> {
+    cell.split(',')
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && *id != "-")
+        .map(str::to_owned)
+        .collect()
+}
+
 /// The ledger's local `YYYY-MM-DDTHH:MM:SS` as epoch milliseconds, and the start of its hour.
 fn local_times(text: &str) -> Option<(u64, u64)> {
     let naive = NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S").ok()?;
@@ -182,13 +199,8 @@ fn parse_landings(text: &str) -> Landings {
         if let Some(gated) = cells.get(10).filter(|cell| is_sha(cell)) {
             parsed.landed.push((*gated).to_owned());
         }
-        if let Some(note) = cells.get(6) {
-            parsed.landed.extend(
-                note.split(|c: char| !c.is_ascii_alphanumeric())
-                    .filter(|word| word.len() == SHA_FULL && is_sha(word))
-                    .map(str::to_owned),
-            );
-        }
+        let heads = cells.get(6).map_or_else(Vec::new, |note| full_shas(note));
+        parsed.landed.extend_from_slice(&heads);
         // A revert is listed but is not a landing of work.
         if kind != "revert" {
             *hours.entry(hour_ms).or_default() += 1;
@@ -198,6 +210,8 @@ fn parse_landings(text: &str) -> Landings {
             unit: unit.to_owned(),
             head: head.to_owned(),
             secs: secs.strip_suffix('s').and_then(|secs| secs.parse().ok()),
+            heads,
+            lanes: cells.get(17).map_or_else(Vec::new, |cell| lane_ids(cell)),
         });
     }
     parsed.rows.reverse();

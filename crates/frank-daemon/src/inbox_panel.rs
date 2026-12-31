@@ -186,12 +186,19 @@ struct Unit<'a> {
     /// When the unit last got something that needs reading: a failure, a BLOCKED report or a verdict that is not a
     /// pass. A dismissal older than this no longer holds.
     bad_news_ms: Option<u64>,
+    /// When the landing the unit's parts name was recorded, unix milliseconds.
+    landed_ms: Option<u64>,
 }
 
 impl Unit<'_> {
     /// Whether the unit has an item without a stored one: it failed, or it finished with a report that opens with
-    /// a verdict word at the top level, or with a verdict on it.
+    /// a verdict word at the top level, or with a verdict on it. A finished unit that closed on its landing has none.
     fn listed(&self, ids: &HashSet<&str>) -> bool {
+        self.reported(ids) && !self.closed()
+    }
+
+    /// Whether the unit's report is one its item tells, landed or not.
+    fn reported(&self, ids: &HashSet<&str>) -> bool {
         match self.lane.state {
             LaneState::Failed | LaneState::Budget => true,
             LaneState::Completed => {
@@ -201,6 +208,14 @@ impl Unit<'_> {
             }
             LaneState::Running | LaneState::Cancelled | LaneState::Unknown => false,
         }
+    }
+
+    /// Whether the unit finished and its landing is recorded, with nothing rejecting it since: its item closes.
+    fn closed(&self) -> bool {
+        self.lane.state == LaneState::Completed
+            && self
+                .landed_ms
+                .is_some_and(|landed_ms| self.bad_news_ms.is_none_or(|news_ms| news_ms <= landed_ms))
     }
 
     /// The unit as an inbox item, open for `decide_by_secs` from its settle as a stored report is. A dismissed one
@@ -307,6 +322,7 @@ fn unit_of(lane: &LaneInfo) -> Unit<'_> {
     Unit {
         lane,
         bad_news_ms: lane.settled_ms.filter(|_| bad),
+        landed_ms: None,
         report,
         parts: UnitReport {
             outcome: Some(outcome.to_owned()),
@@ -403,18 +419,36 @@ fn units<'a>(records: &Records<'a>, reads: usize) -> Units<'a> {
         unit.parts.gate = gate.map(GateRun::result);
         let gate_failed_ms = gate.filter(|run| run.failed.is_some()).map(|run| run.at_ms);
         unit.bad_news_ms = unit.bad_news_ms.max(gate_failed_ms);
-        unit.parts.landing = records
-            .landings
-            .iter()
-            .find(|landing| {
-                since_start(landing.at_ms)
-                    && (head.is_some_and(|head| same_commit(head, &landing.head))
-                        || lane.label.as_deref() == Some(landing.unit.as_str()))
-            })
-            .map(|landing| UnitResult {
-                word: "landed".to_owned(),
-                text: format!("as {}", landing.head),
-            });
+        // A landing counts only once the lane's latest report settled: an older landing does not land a newer report.
+        // It names the unit by its head, by a READY head its batch merged, by its lane (cell 18) or by its label.
+        let settled_ms = lane.settled_ms.unwrap_or_default();
+        let landed = records.landings.iter().find(|landing| {
+            since_start(landing.at_ms)
+                && landing.at_ms >= settled_ms
+                && (head.is_some_and(|head| {
+                    same_commit(head, &landing.head) || landing.heads.iter().any(|named| same_commit(head, named))
+                }) || landing.lanes.contains(&lane.id)
+                    || lane.label.as_deref() == Some(landing.unit.as_str()))
+        });
+        unit.landed_ms = landed.map(|landing| landing.at_ms);
+        // A failed run on the head since the landing is bad news, even when a passing retry came after it.
+        if let Some(landed_ms) = unit.landed_ms {
+            let failed_ms = records
+                .gates
+                .iter()
+                .filter(|run| {
+                    run.failed.is_some()
+                        && run.at_ms >= landed_ms
+                        && head.is_some_and(|head| same_commit(&run.head, head))
+                })
+                .map(|run| run.at_ms)
+                .max();
+            unit.bad_news_ms = unit.bad_news_ms.max(failed_ms);
+        }
+        unit.parts.landing = landed.map(|landing| UnitResult {
+            word: "landed".to_owned(),
+            text: format!("as {}", landing.head),
+        });
     }
     Units { by_lane, joined }
 }
@@ -717,6 +751,14 @@ pub(super) fn join_units(
 
     let blocked = |lane: &LaneInfo| lane.report.as_deref().and_then(opener) == Some("BLOCKED");
     let roster: HashMap<&str, &LaneInfo> = lanes.iter().map(|lane| (lane.id.as_str(), lane)).collect();
+    // A unit that closed on its landing has no item, but its lane's report mail stays told, as it was while the item
+    // was open.
+    let tells = |id: &str| {
+        line_of.contains_key(id)
+            || by_lane
+                .get(id)
+                .is_some_and(|unit| unit.closed() && unit.reported(&ids))
+    };
     // When each lane whose report an item now tells settled: what it sent from then on is that report.
     let told: HashMap<&str, u64> = lanes
         .iter()
@@ -724,8 +766,8 @@ pub(super) fn join_units(
             let id = lane.id.as_str();
             !blocked(lane)
                 && match joined.get(id) {
-                    Some(unit) => line_of.contains_key(*unit),
-                    None => line_of.contains_key(id) && by_lane.contains_key(id),
+                    Some(unit) => tells(*unit),
+                    None => tells(id) && by_lane.contains_key(id),
                 }
         })
         .filter_map(|lane| Some((lane.id.as_str(), lane.settled_ms?)))
@@ -736,7 +778,7 @@ pub(super) fn join_units(
                 // Every lane it names has its own line, and a BLOCKED one's is still open.
                 Some((count, rest)) => combined_entries(count, rest).is_some_and(|entries| {
                     entries.iter().all(|&(id, text)| {
-                        line_of.contains_key(id)
+                        tells(id)
                             && roster.get(id).is_some_and(|lane| {
                                 lane.settled_ms.is_some_and(|settled_ms| line.time_ms >= settled_ms)
                                     && (open.contains(id) || !(blocked(lane) || opener(text) == Some("BLOCKED")))
@@ -756,7 +798,11 @@ pub(super) fn join_units(
         });
         (!mail.items.is_empty()).then_some(mail)
     });
-    let empty = view.items.is_empty() && view.settled.is_empty() && view.replies.is_empty();
+    // A view that carries only told mail ids is kept, so the Work tab still skips those mails.
+    let empty = view.items.is_empty()
+        && view.settled.is_empty()
+        && view.replies.is_empty()
+        && view.told_mail.is_empty();
     ((!empty).then_some(view), mail)
 }
 

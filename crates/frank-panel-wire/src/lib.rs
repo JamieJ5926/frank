@@ -287,6 +287,12 @@ pub struct Landing {
     pub head: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secs: Option<u64>,
+    /// The full READY heads a batch landing merged, read from its review cell; absent when it names none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub heads: Vec<String>,
+    /// The lane ids the landing's lane cell names, comma-joined for a batch; absent when it names none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lanes: Vec<String>,
 }
 
 /// The landings of one local hour, which starts at `hour_ms`.
