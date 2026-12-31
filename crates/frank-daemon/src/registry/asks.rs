@@ -6,8 +6,8 @@
 //!
 //! The plan has one ask for the whole todo list. It takes free items while other work runs, rests
 //! after a round that did nothing until something changes, and names stalled work once. It ends
-//! when every item is done or waiting on the user. Typing stop or pause suspends plan rounds until
-//! the user says go.
+//! when every item is done, waiting on the user or waiting on a time its blocker names. Typing stop
+//! or pause suspends plan rounds until the user says go.
 //!
 //! A message with the words of a live ask counts as a repeat when it is recorded. One that asks for it in
 //! other words is found later, by the task that labels the message, and the idle tick applies it: the
@@ -61,6 +61,8 @@ pub(super) struct TurnFacts {
     pub reply: Option<String>,
     /// A tool ran in the turn.
     pub worked: bool,
+    /// A tool that can change something ran in the turn: what a plan round leaves for the next.
+    pub plan_worked: bool,
     /// Todo items the turn created that are still open when it ended.
     pub new_todos: Vec<String>,
     /// Child agents or background jobs of the turn still run when it ended.
@@ -613,6 +615,7 @@ impl Registry {
                 }
             };
             let work = chat.running_plan_work();
+            plan.hold_timed(now, &work);
             let running_work = work.len();
             let mut list = chat.asks();
             let allowance_rest = self.ask_allowance_rest(&chat, now);
@@ -714,13 +717,17 @@ impl Registry {
                 let wait = chat.plan_wait();
                 let waits = wait.as_ref().is_some_and(|wait| wait.until_ms > now && wait.mark == p.mark);
                 // A named time that has come starts a round even when no row is free: the row to
-                // check on may be the one its own job holds.
-                let woke = wait.is_some_and(|wait| wait.until_ms <= now);
+                // check on may be the one its own job holds. A row waiting on a time wakes the plan
+                // itself when that time comes, so the timer a reply named does not start a round
+                // before it.
+                let woke = wait.is_some_and(|wait| wait.until_ms <= now) && plan.timed.is_empty();
                 let should_work = woke || (starts && !waits && !unchanged);
                 let should_stall = stale && has_stuck;
                 if !should_work && !should_stall {
                     let note = if waits {
                         "resting: waiting for running work, a message or the time the last round named"
+                    } else if !plan.timed.is_empty() {
+                        "resting: waiting for the time a row names"
                     } else if unchanged && p.last_worked {
                         "resting: nothing changed in 3 rounds; waiting for a change"
                     } else if unchanged {
@@ -868,7 +875,7 @@ impl Registry {
                 }
                 ask.goal.idle_rounds = 0;
             } else {
-                finish_plan_round(&mut ask, facts.reply.as_deref(), facts.worked, now);
+                finish_plan_round(&mut ask, facts.reply.as_deref(), facts.plan_worked, now);
                 if ask.phase != AskPhase::Paused {
                     ask.phase = AskPhase::Open;
                 }
@@ -951,7 +958,7 @@ impl Registry {
             }
             replace_plan_handoff(&mut ask, reply, now);
         } else {
-            finish_plan_round(&mut ask, facts.reply.as_deref(), facts.worked, now);
+            finish_plan_round(&mut ask, facts.reply.as_deref(), facts.plan_worked, now);
             ask.phase = AskPhase::Open;
         }
         chat.set_plan_wait(facts.reply.as_deref(), now);

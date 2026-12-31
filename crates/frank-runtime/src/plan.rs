@@ -82,6 +82,8 @@ pub struct PlanState {
     pub running: Vec<String>,
     /// Open items whose text names running work: they are running whatever their mark says.
     pub held: Vec<String>,
+    /// Blocked items whose blocker names a time still ahead: they rest until it comes.
+    pub timed: Vec<(String, Option<String>)>,
     pub waiting: Vec<(String, Option<String>)>,
     pub blocked_other: Vec<(String, Option<String>)>,
     pub done: Vec<String>,
@@ -128,6 +130,21 @@ impl PlanState {
         );
     }
 
+    /// Moves every blocked item whose blocker names a time still ahead to `timed`. A time that has
+    /// come leaves the row in `blocked_other`, free again and starting a round. A row whose text or
+    /// blocker names running work waits on that work first and stays for `hold_named`.
+    pub fn hold_timed(&mut self, now_ms: i64, work: &[PlanWork]) {
+        let names = |text: &str| work.iter().any(|w| w.named_in(text));
+        self.timed.extend(self.blocked_other.extract_if(.., |(item, reason)| {
+            !names(item)
+                && !reason.as_deref().is_some_and(names)
+                && reason.as_deref().is_some_and(|reason| {
+                    crate::plan_wait::rest_until_ms(reason, now_ms)
+                        .is_some_and(|until| until > now_ms)
+                })
+        }));
+    }
+
     /// An in-progress mark alone is not evidence that anyone is still working.
     pub fn starts_round(&self, running_work: usize, claimed: &Option<String>) -> bool {
         !self.free.is_empty()
@@ -137,11 +154,12 @@ impl PlanState {
                     || self.running.iter().any(|item| claimed.as_deref() != Some(item.as_str()))))
     }
 
-    /// Only done items and items waiting on the user may remain.
+    /// Only done items, items waiting on the user and items waiting on a time may remain.
     pub fn exit_met(&self) -> bool {
         self.free.is_empty()
             && self.running.is_empty()
             && self.held.is_empty()
+            && self.timed.is_empty()
             && self.blocked_other.is_empty()
     }
 
@@ -155,7 +173,14 @@ impl PlanState {
     pub fn mark_with(&self, work: &[PlanWork]) -> String {
         let mut keys: Vec<_> = work.iter().map(|w| w.key.as_str()).collect();
         keys.sort_unstable();
-        format!("{:x}", Sha256::digest(format!("{}\n{keys:?}", self.mark).as_bytes()))
+        // A plan with no row waiting on a time keeps the digest it had before that group existed,
+        // so an upgrade starts no round of its own.
+        let mut material = format!("{}\n{keys:?}", self.mark);
+        if !self.timed.is_empty() {
+            let timed: Vec<_> = self.timed.iter().map(|(item, _)| item.as_str()).collect();
+            material.push_str(&format!("\n{timed:?}"));
+        }
+        format!("{:x}", Sha256::digest(material.as_bytes()))
     }
 }
 
@@ -167,6 +192,7 @@ enum RowState {
     Unowned,
     Running,
     Waiting(Option<String>),
+    Timed(Option<String>),
     Blocked(Option<String>),
     Done,
 }
@@ -178,6 +204,7 @@ impl RowState {
             RowState::Unowned => "in progress with nothing running",
             RowState::Running => "running",
             RowState::Waiting(_) => "waiting on the user",
+            RowState::Timed(_) => "waiting on a time",
             RowState::Blocked(_) => "blocked",
             RowState::Done => "done",
         }
@@ -185,7 +212,9 @@ impl RowState {
 
     fn reason(&self) -> Option<&str> {
         match self {
-            RowState::Waiting(reason) | RowState::Blocked(reason) => reason.as_deref(),
+            RowState::Waiting(reason) | RowState::Timed(reason) | RowState::Blocked(reason) => {
+                reason.as_deref()
+            }
             _ => None,
         }
     }
@@ -211,6 +240,9 @@ impl PlanRows {
         rows.extend(state.held.iter().map(|item| (item.clone(), RowState::Running)));
         rows.extend(state.blocked_other.iter().map(|(item, reason)| {
             (item.clone(), RowState::Blocked(reason.clone()))
+        }));
+        rows.extend(state.timed.iter().map(|(item, reason)| {
+            (item.clone(), RowState::Timed(reason.clone()))
         }));
         rows.extend(state.waiting.iter().map(|(item, reason)| {
             (item.clone(), RowState::Waiting(reason.clone()))
@@ -296,17 +328,21 @@ fn full_list(state: &PlanState, work: &[PlanWork], claimed: &Option<String>) -> 
     }
     text.push_str("\n\nWaiting on the user (do not start):");
     append_blocked(&mut text, &state.waiting);
-    text.push_str("\n\nKeep this list true as you work: mark an item in_progress when you start it, completed when it is done with its proof, and blocked with the blocker `Waiting on the user: <question>` when it waits on the user. This list is the chat's exit condition: the plan rests only when every item is done or waiting on the user.");
+    if !state.timed.is_empty() {
+        text.push_str("\n\nWaiting on a time (do not start):");
+        append_blocked(&mut text, &state.timed);
+    }
+    text.push_str("\n\nKeep this list true as you work: mark an item in_progress when you start it, completed when it is done with its proof, and blocked with the blocker `Waiting on the user: <question>` when it waits on the user, or with a blocker naming the running job or agent or the time it waits for. This list is the chat's exit condition: the plan rests only when every item is done, waiting on the user or waiting for a time.");
     text
 }
 
 /// What `now` holds that `before` did not, then a count of the rows that did not change.
 fn changes(before: &PlanRows, now: &PlanRows) -> String {
-    const GROUPS: [&str; 7] = [
+    const GROUPS: [&str; 8] = [
         "Added", "Finished", "Now free to start", "Now running", "Now in progress with nothing running",
-        "Now blocked or waiting on the user", "Removed from the list",
+        "Now blocked or waiting on the user", "Now waiting on a time (do not start)", "Removed from the list",
     ];
-    let mut groups: [Vec<String>; 7] = Default::default();
+    let mut groups: [Vec<String>; 8] = Default::default();
     let mut unchanged: Vec<&'static str> = Vec::new();
     let old: HashMap<&str, &RowState> = before.rows.iter().map(|(item, row)| (item.as_str(), row)).collect();
     for (item, row) in &now.rows {
@@ -322,6 +358,7 @@ fn changes(before: &PlanRows, now: &PlanRows) -> String {
                 RowState::Running => 3,
                 RowState::Unowned => 4,
                 RowState::Waiting(_) | RowState::Blocked(_) => 5,
+                RowState::Timed(_) => 6,
             },
         };
         let mut line = item.clone();
@@ -335,7 +372,7 @@ fn changes(before: &PlanRows, now: &PlanRows) -> String {
         groups[group].push(line);
     }
     let present: HashSet<&str> = now.rows.iter().map(|(item, _)| item.as_str()).collect();
-    groups[6].extend(
+    groups[7].extend(
         before.rows.iter().filter(|(item, _)| !present.contains(item.as_str())).map(|(item, _)| item.clone()),
     );
     let mut text = String::from("Changes to the to-do list since the last round's prompt:");
@@ -376,7 +413,7 @@ fn changes(before: &PlanRows, now: &PlanRows) -> String {
     }
     let counts = [
         RowState::Free, RowState::Unowned, RowState::Running, RowState::Blocked(None),
-        RowState::Waiting(None), RowState::Done,
+        RowState::Waiting(None), RowState::Timed(None), RowState::Done,
     ]
     .iter()
     .map(|row| row.label())

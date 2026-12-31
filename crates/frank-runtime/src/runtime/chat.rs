@@ -3606,13 +3606,16 @@ impl Chat {
             None
         } else {
             match crate::plan::PlanState::of(&self.todo_phases()) {
-                Ok(state) => Some(crate::plan::PlanWait {
-                    until_ms: minutes.map_or(i64::MAX, |minutes| {
-                        let ms = i64::try_from(minutes.saturating_mul(60_000)).unwrap_or(i64::MAX);
-                        now_ms.saturating_add(ms)
-                    }),
-                    mark: state.mark_with(&work),
-                }),
+                Ok(mut state) => {
+                    state.hold_timed(now_ms, &work);
+                    Some(crate::plan::PlanWait {
+                        until_ms: minutes.map_or(i64::MAX, |minutes| {
+                            let ms = i64::try_from(minutes.saturating_mul(60_000)).unwrap_or(i64::MAX);
+                            now_ms.saturating_add(ms)
+                        }),
+                        mark: state.mark_with(&work),
+                    })
+                }
                 Err(error) => {
                     eprintln!("frank: plan wait not taken, the list is not read: {error:#}");
                     None

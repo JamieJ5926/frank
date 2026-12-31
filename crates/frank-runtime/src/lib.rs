@@ -24,6 +24,7 @@ pub mod overrides;
 pub mod panel;
 pub mod playbook_reminder;
 pub mod plan;
+pub mod plan_wait;
 pub mod profile_resume;
 pub mod profile_table;
 pub mod prompt;

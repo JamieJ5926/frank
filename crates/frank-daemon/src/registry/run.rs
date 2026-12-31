@@ -294,6 +294,7 @@ impl Registry {
                         let facts = super::asks::TurnFacts {
                             reply: None,
                             worked: false,
+                            plan_worked: false,
                             new_todos: Vec::new(),
                             work_running: false,
                             cancelled: user_stopped,
@@ -404,6 +405,9 @@ impl Registry {
         // wakes on that line and not on a queued steer the turn drains.
         let own_user_line = Cell::new(false);
         let worked = Cell::new(false);
+        // Whether the turn ran a tool that can change something: what a plan round leaves for the
+        // next plan round.
+        let plan_worked = Cell::new(false);
         let ask_reply = RefCell::new(match &input {
             Input::Resume { .. } => entry.take_cut_reply(),
             _ => None,
@@ -551,8 +555,11 @@ impl Registry {
                     *ask_reply.borrow_mut() = Some(text.to_owned());
                     entry.set_round_reply(text);
                 }
-                if matches!(event, AgentEvent::ToolExecutionStart { .. }) {
+                if let AgentEvent::ToolExecutionStart { tool_name, .. } = &event {
                     worked.set(true);
+                    if changes_state(tool_name) {
+                        plan_worked.set(true);
+                    }
                 }
                 if let Some((seen, promoted)) = &mut first_plan
                     && let AgentEvent::ToolExecutionEnd { tool_name, result, .. } = &event
@@ -678,6 +685,7 @@ impl Registry {
                     .or_else(|| reply_failed.get().then(|| reply.clone()).flatten()),
                 reply,
                 worked: worked.get(),
+                plan_worked: plan_worked.get(),
                 new_todos,
                 work_running: chat.goal_work_running() > before_work,
                 cancelled: user_stopped,
@@ -736,6 +744,22 @@ impl Registry {
         }
         return;
         }
+    }
+}
+
+/// Whether a tool call can change something. A read-only tool only reports what the round
+/// already saw, and the todo list is tracked by the plan mark, so neither leaves work for another
+/// plan round to do.
+fn changes_state(tool_name: &str) -> bool {
+    if tool_name == frank_tools::todo::NAME.as_str() {
+        return false;
+    }
+    // The runtime's whole table, base tools and packs alike, so a packed read-only tool such as
+    // `wait` starts no round of its own.
+    let catalog = frank_runtime::tool_table::catalog();
+    match (catalog.lookup)(tool_name) {
+        Some(name) => !(catalog.read_only)(name),
+        None => true,
     }
 }
 
