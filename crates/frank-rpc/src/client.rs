@@ -958,5 +958,6 @@ fn is_unsolicited_push(message: &ServerMsg) -> bool {
             | ServerMsg::RefreshBuild
             | ServerMsg::LookChanged
             | ServerMsg::Resync { .. }
+            | ServerMsg::Warning { .. }
     )
 }

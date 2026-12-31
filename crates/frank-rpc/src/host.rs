@@ -897,6 +897,7 @@ fn route(
         | ServerMsg::Schedules { id, .. } => Some(*id),
         // Taken above, and a patch in `drive`; the arm keeps the match exhaustive.
         ServerMsg::Feed { .. } | ServerMsg::FeedPatch { .. } => return true,
+        ServerMsg::Warning { message } => return deliver(Broadcast::Warning(message.clone())),
         ServerMsg::Error { id: Some(id), .. } => Some(*id),
         // A session-wide error answers no request: it goes to the broadcast queue as a warning.
         ServerMsg::Error {

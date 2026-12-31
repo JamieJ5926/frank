@@ -653,11 +653,6 @@ pub(super) fn route_choice(launch: Launch, call: &Call<'_>) -> Result<RouteChoic
     )?);
     let session = Rc::new(RefCell::new(session));
     let root = session.borrow().header().id.clone();
-    if let Some(warning) = &row.warning {
-        let line = format!("frank: warning: {warning}");
-        super::setup::report_once(&line);
-        warnings.push(line);
-    }
     let (filter, read_scope) = tool_gate(&setup, flags.overrides)?;
     let chain = chain.map(str::to_owned);
     Ok(RouteChoice {

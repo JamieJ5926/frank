@@ -434,6 +434,15 @@ impl StreamFn for RouteStream {
                 call.chain = Some(chain.clone());
                 call.hop = Some(step);
             }
+            // A call billed as a subscription login (NotMetered on an account row) queues its row's warning once per route.
+            if ledger.calls[sent_from..]
+                .iter()
+                .any(|call| matches!(call.billed, Some(frank_types::BillingBasis::NotMetered)))
+                && let Some(warning) = row.warning.as_deref()
+                && self.route.borrow_mut().claim_login_warning()
+            {
+                self.warnings.borrow_mut().push(format!("frank: warning: {warning}"));
+            }
             let reply = match reply {
                 Ok(reply) => reply,
                 Err(mut error) => {

@@ -7,7 +7,7 @@
 //! held across an await.
 //!
 //! Source: old Frank `crates/frank_daemon/src/registry/run.rs` at b134a9536 for the admit, start,
-//! broadcast and settle order. Reshaped: the run body is `frank_rpc::session::run_turn` on one
+//! broadcast and settle order. Reshaped: the run body calls the chat's send methods on one
 //! `Chat` rather than a `frank_agent` loop, and the descriptor update writes the chat's own id,
 //! file, model and title instead of a run engine's facts.
 
@@ -600,43 +600,29 @@ impl Registry {
                     source,
                     ..
                 } => {
-                    frank_rpc::session::run_turn(
-                        chat.as_ref(),
-                        *source,
-                        text,
-                        images.clone(),
-                        &token,
-                        &mut on_event,
-                    )
-                    .await
+                    chat.send_images_from(*source, text, images.clone(), &token, &mut on_event)
+                        .await
+                        .map(|failed| failed.map(|failed| frank_rpc::port::CompactionFailed(failed.0)))
                 }
                 Input::Ask { line, text, plan, .. } => {
-                    let sent = chat
-                        .send_round(line, text, plan.clone(), &token, &mut on_event)
+                    chat.send_round(line, text, plan.clone(), &token, &mut on_event)
                         .await
-                        .map(|failed| failed.map(|failed| frank_rpc::port::CompactionFailed(failed.0)));
-                    frank_rpc::session::report_turn(chat.as_ref(), &sent);
-                    sent
+                        .map(|failed| failed.map(|failed| frank_rpc::port::CompactionFailed(failed.0)))
                 }
                 Input::Wake(messages) => {
-                    frank_rpc::session::run_wake(chat.as_ref(), messages.clone(), &token, &mut on_event)
+                    chat.send_messages(messages.clone(), &token, &mut on_event)
                         .await
+                        .map(|failed| failed.map(|failed| frank_rpc::port::CompactionFailed(failed.0)))
                 }
                 Input::Resume { messages, waits, .. } => {
-                    let sent = chat
-                        .send_resumed(messages.clone(), waits.clone(), &token, &mut on_event)
+                    chat.send_resumed(messages.clone(), waits.clone(), &token, &mut on_event)
                         .await
-                        .map(|failed| failed.map(|failed| frank_rpc::port::CompactionFailed(failed.0)));
-                    frank_rpc::session::report_turn(chat.as_ref(), &sent);
-                    sent
+                        .map(|failed| failed.map(|failed| frank_rpc::port::CompactionFailed(failed.0)))
                 }
                 Input::Queued(messages) => {
-                    let sent = chat
-                        .send_messages(messages.clone(), &token, &mut on_event)
+                    chat.send_messages(messages.clone(), &token, &mut on_event)
                         .await
-                        .map(|failed| failed.map(|failed| frank_rpc::port::CompactionFailed(failed.0)));
-                    frank_rpc::session::report_turn(chat.as_ref(), &sent);
-                    sent
+                        .map(|failed| failed.map(|failed| frank_rpc::port::CompactionFailed(failed.0)))
                 }
             };
             match outcome {
@@ -727,9 +713,13 @@ impl Registry {
         // The entire reply, including advisor and result-check passes, is over. A full reload
         // replaces the agent, so leave it staged if a cancelled or failed reply left input queued.
         let reload = chat.explicit_reload_pending() && chat.pending_message_count() == 0;
+        let warnings = chat.take_warnings();
         drop(chat);
         if reload && let Some(hold) = entry.take_turn_reload() {
             hold.apply_reload().await;
+        }
+        for message in warnings {
+            entry.broadcast(ServerMsg::Warning { message });
         }
         entry.broadcast(ServerMsg::TurnEnded { turn, error });
         entry.count_turn();

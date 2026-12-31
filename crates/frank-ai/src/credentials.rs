@@ -365,7 +365,7 @@ pub fn install_key_store(read: KeyStoreRead) {
     let _ = KEY_STORE.set(read);
 }
 
-fn timeout_secs() -> u64 {
+pub(crate) fn timeout_secs() -> u64 {
     if let Some(secs) = *TIMEOUT_SECS.read().unwrap_or_else(PoisonError::into_inner) {
         return secs;
     }

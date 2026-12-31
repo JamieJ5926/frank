@@ -208,7 +208,10 @@ pub const PROTOCOL_VERSION: u32 = 5;
 /// client shows them instead of the daemon's stderr keeping them. Serde-defaulted, so a minor-85 daemon omits it and it reads empty.
 /// No capability.
 /// Minor 87 adds the stdio command `undo`, which [`UNDO`] names: the last turn's file changes, put back. A client sends it only to a daemon that names the capability.
-pub const PROTOCOL_MINOR: u32 = 87;
+/// Minor 88 adds the `Warning` message: a session-wide warning a turn raised, such as the subscription-login notice. A
+/// client that does not know it ignores it; an older client cannot decode it, so it is sent only on a turn that raised one.
+/// No capability.
+pub const PROTOCOL_MINOR: u32 = 88;
 
 /// The protocol minor that added `detail` and `picture` to [`Question`]. A daemon strips both from every
 /// question it sends a peer whose hello names a lower minor, whose `Question` refuses unknown fields.
@@ -1299,6 +1302,11 @@ pub enum ServerMsg {
         code: Option<ErrorCode>,
         message: String,
     },
+    /// A session-wide warning raised during a turn. It answers no request and does not fail one: a
+    /// headless client ignores it, and an interactive client draws it.
+    Warning {
+        message: String,
+    },
 }
 
 impl ServerMsg {
@@ -1357,6 +1365,7 @@ impl ServerMsg {
             ServerMsg::Feed { .. } => "feed",
             ServerMsg::FeedPatch { .. } => "feed_patch",
             ServerMsg::Error { .. } => "error",
+            ServerMsg::Warning { .. } => "warning",
         }
     }
 }

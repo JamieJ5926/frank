@@ -23,7 +23,8 @@ token), and the id is never the authority for a decision.
 
 ## Compatibility
 
-- `PROTOCOL_MINOR` is 87. A peer of another major is refused at the hello, as before.
+- `PROTOCOL_MINOR` is 88. A peer of another major is refused at the hello, as before.
+- `ServerMsg::Warning` (minor 88) is a session-wide warning a turn raised, such as the subscription-login notice. It answers no request and ends no turn. The chat draws it once. A raw client built at minor 87 does not skip an unknown top-level message, so it fails a turn that raises a warning; this is a known mixed-build follow-up, not covered by the minor bump.
 - `undo` (minor 87, capability `undo` / `UNDO`) is the stdio command that puts back the files the session's last turn changed with `edit` and `write`. `redo` (default false) puts the turn's versions back instead, and so does a second `undo`. The reply carries `redone` and `lines`, one line of text per file. It needs an idle session. A client sends it only to a daemon whose hello names `undo`. The rules are in [tui.md](tui.md#put-files-back-with-undo).
 - `ServerMsg::Attached.warnings` (minor 86) carries the session chat's build warnings, such as a broken rule file, once to the client that attaches, which shows them; a minor-85 daemon omits it and it reads empty. It adds no capability.
 - `LaneRow.delivered` (minor 85) says the lane's result reached its launcher, by the children ledger of the daemon that ran it. It is set on a settled lane only, and a row from a minor-84 daemon reads `false`. It adds no capability.

@@ -497,7 +497,8 @@ fn reply_id(message: &ServerMsg) -> Option<u64> {
         | ServerMsg::Reloading { .. }
         | ServerMsg::Feed { .. }
         | ServerMsg::FeedPatch { .. }
-        | ServerMsg::Resync { .. } => None,
+        | ServerMsg::Resync { .. }
+        | ServerMsg::Warning { .. } => None,
     }
 }
 

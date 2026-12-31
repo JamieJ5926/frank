@@ -30,7 +30,9 @@ pub(crate) use spent::{answered, probe_refusal, refusal};
 use cooldown::{clear_window, extend, next_quota_cooldown};
 pub use failure::credential_failure;
 
-pub use local_fallback::{RouteStep, is_login, keychain_account, route_step, with_local_fallbacks};
+pub use local_fallback::{
+    RouteStep, is_login, keychain_account, route_step, with_local_fallbacks,
+};
 pub use route_hop::RouteHop;
 
 /// Where one account's secret comes from.
@@ -482,6 +484,8 @@ pub fn is_kept_reply(reply: &AssistantMessage) -> bool {
 #[derive(Debug)]
 pub struct Route {
     pub steps: Vec<RouteStep>,
+    /// Whether a subscription login's row warning has been queued on this route. Set once, so a chat warns once.
+    login_warned: bool,
     /// The account the user pinned, by label. Each step starts at its position, else at `rotation`.
     pin: Option<String>,
     /// Where an unpinned step starts among its accounts, modulo their count. A route that has not
@@ -526,6 +530,11 @@ pub struct Route {
 }
 
 impl Route {
+    /// Claims the right to queue a subscription login's warning: true the first time, false after.
+    pub fn claim_login_warning(&mut self) -> bool {
+        !std::mem::replace(&mut self.login_warned, true)
+    }
+
     /// Starts a route at the first step. `account` pins the starting account by label, and the label
     /// must name an account on at least one step.
     pub fn new(
@@ -574,6 +583,7 @@ impl Route {
             bound: None,
             max_wait: Duration::from_millis(RetryPolicy::default().max_delay_ms),
             check_after_spent: None,
+            login_warned: false,
         };
         route.account = route.start(0);
         Ok(route)

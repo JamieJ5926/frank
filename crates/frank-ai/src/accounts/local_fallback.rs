@@ -3,7 +3,10 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::process::Stdio;
 use std::sync::{LazyLock, Mutex};
+use std::thread;
+use std::time::Duration;
 
 use anyhow::{Result, bail};
 
@@ -133,9 +136,14 @@ fn resolve_step(
             .cloned()
             .collect();
         // The rotation covers the stored logins, or the keychain alone when none is ranked. The keychain
-        // follows the stored logins, so the walk reaches it only after they refuse.
-        logins = ranked.len().max(1);
-        ranked.push(keychain_account(row));
+        // follows the stored logins, so the walk reaches it only after they refuse. A keychain item that
+        // was never saved is no login: it is left out, so the walk never tries it.
+        if login_never_saved(row) {
+            logins = ranked.len();
+        } else {
+            logins = ranked.len().max(1);
+            ranked.push(keychain_account(row));
+        }
         ranked.append(&mut accounts);
         accounts = ranked;
     }
@@ -150,6 +158,50 @@ fn resolve_step(
         logins,
     }))
 }
+
+/// Whether the row's login command finds no item: `security` exits 44 (`errSecItemNotFound`) for a
+/// keychain item that was never saved. Only the shipped command counts: a provider override may exit 44
+/// for another failure, which must still be reported. Only the exit status is read; the output is discarded.
+fn login_never_saved(row: &ModelRow) -> bool {
+    let shipped = crate::catalog::load().ok().and_then(|rows| {
+        rows.into_iter()
+            .find(|shipped| shipped.model.provider == row.model.provider && shipped.model.id == row.model.id)
+    });
+    if !shipped.is_some_and(|shipped| shipped.credential_command == row.credential_command) {
+        return false;
+    }
+    let command = row.credential_command.clone();
+    // Its own thread and runtime, since route building may already run inside one. The child is killed
+    // when the wait is cut at `accounts.credentialTimeoutSecs`, as a credential read is.
+    thread::spawn(move || {
+        let Some((program, args)) = command.split_first() else {
+            return false;
+        };
+        let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
+            return false;
+        };
+        runtime.block_on(async {
+            let Ok(mut child) = tokio::process::Command::new(program)
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .spawn()
+            else {
+                return false;
+            };
+            let secs = crate::credentials::timeout_secs();
+            matches!(
+                tokio::time::timeout(Duration::from_secs(secs), child.wait()).await,
+                Ok(Ok(status)) if status.code() == Some(44)
+            )
+        })
+    })
+    .join()
+    .unwrap_or(false)
+}
+
 
 /// Whether `account` signs in with a Claude subscription login rather than a saved key.
 pub fn is_login(account: &AccountRow) -> bool {
