@@ -1,6 +1,6 @@
 # Release notes: version 0.1.515
 
-Frank 0.1.515, the first release after 0.1.407. The version is 0.1.<landing count>; `frank --version` prints it. Each line below is one change in the chat, the command line or the daemon. The list of every change is in CHANGELOG.md.
+Frank 0.1.515, the first release after 0.1.407. The version is 0.1.<landing count>; `frank --version` prints it. Each line below is one change in the chat, the command line or the daemon.
 
 ## New
 
