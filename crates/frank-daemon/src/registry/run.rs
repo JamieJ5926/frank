@@ -304,6 +304,7 @@ impl Registry {
                                 .map(|chat| Self::pending_turn_asks(&chat))
                                 .unwrap_or_default(),
                             failed: false,
+                            refused: false,
                             failure: None,
                         };
                         if let Some(ask_id) = input.asking() {
@@ -391,6 +392,8 @@ impl Registry {
         let landed = Cell::new(false);
         // Set while the last reply is a provider error or a refusal: the run still returns `Ok`.
         let reply_failed = Cell::new(false);
+        // Set while the last reply is a refusal, so its ask is not retried on a timer.
+        let refused = Cell::new(false);
         // The error of the turn's last assistant reply when it stopped on an error or an abort,
         // read the way the in-process print run reads it.
         let reply_error = Cell::new(None);
@@ -558,6 +561,7 @@ impl Registry {
                 } = &event
                 {
                     reply_failed.set(matches!(reply.stop_reason, StopReason::Error | StopReason::Refusal));
+                    refused.set(matches!(reply.stop_reason, StopReason::Refusal));
                     if matches!(reply.stop_reason, StopReason::Error) {
                         let detail = reply
                             .error_message
@@ -705,6 +709,7 @@ impl Registry {
                 cut: token.is_cancelled() && !user_stopped,
                 prompt_asks,
                 failed: failed_round,
+                refused: refused.get(),
             };
             if let Some(ask_id) = &asking_id {
                 self.settle_round(&entry, ask_id, &facts).await;

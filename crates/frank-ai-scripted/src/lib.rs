@@ -631,8 +631,7 @@ async fn answer(
     }
     if reply.stop_reason == StopReason::Refusal {
         let detail = reply.error_message.clone().unwrap_or_else(|| {
-            "the provider stopped this turn (content_filter). Send another prompt, or start a fresh session."
-                .to_owned()
+            "the provider stopped this turn (content_filter).".to_owned()
         });
         reply.error_message = Some(frank_types::refusal_line(&reply.model, &detail));
     }

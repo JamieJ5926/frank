@@ -166,15 +166,18 @@ impl StopReason {
 /// The line a refused turn shows. `detail` is the provider's explanation; a `detail` that already
 /// starts with `Refusal` is shown as it is.
 pub fn refusal_line(model: &str, detail: &str) -> String {
+    const WAY_OUT: &str = "Send another message, or `/rewind 1` to take the last message out of the chat.";
     let detail = detail.trim();
     if detail.is_empty() {
-        format!(
-            "Refusal ({model}): the provider stopped this turn. Send another prompt, or start a fresh session."
-        )
-    } else if detail.starts_with("Refusal") {
-        detail.to_owned()
+        format!("Refusal ({model}): the provider stopped this turn. {WAY_OUT}")
     } else {
-        format!("Refusal ({model}): {detail}")
+        let stop = if detail.ends_with(['.', '!', '?']) { "" } else { "." };
+        let line = if detail.starts_with("Refusal") {
+            detail.to_owned()
+        } else {
+            format!("Refusal ({model}): {detail}")
+        };
+        format!("{line}{stop} {WAY_OUT}")
     }
 }
 

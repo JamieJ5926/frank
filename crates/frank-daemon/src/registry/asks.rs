@@ -76,6 +76,8 @@ pub(super) struct TurnFacts {
     pub prompt_asks: Vec<String>,
     /// The turn ended at a provider error or refusal with no tool work.
     pub failed: bool,
+    /// The provider refused the turn. The same history is refused again, so it is not retried on a timer.
+    pub refused: bool,
     /// A short line saying why the turn failed, for the notice.
     pub failure: Option<String>,
 }
@@ -1143,6 +1145,14 @@ impl Registry {
             .map(one_line)
             .filter(|text| !text.is_empty())
             .unwrap_or_else(|| "the provider refused the turn".to_owned());
+        if facts.refused {
+            // A refusal is not an outage: the same history is refused again on a timer. The ask waits for the user to write.
+            ask.phase = AskPhase::Paused;
+            ask.rest_until_ms = None;
+            let note = format!("paused: the provider refused the turn: {reason}. It starts again when the user writes.");
+            ask.note = Some(note.clone());
+            return Some(format!("ask {note}"));
+        }
         if ask.failures < ASK_FAILED_LIMIT {
             ask.rest_until_ms = Some(now + FAILED_ROUND_REST_MS);
             return None;

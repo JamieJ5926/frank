@@ -1219,10 +1219,7 @@ fn map_finish_reason(reason: &str) -> Result<(StopReason, Option<String>)> {
         "tool_calls" | "function_call" => (StopReason::ToolUse, None),
         "content_filter" => (
             StopReason::Refusal,
-            Some(
-                "the provider stopped this turn (content_filter). Send another prompt, or start a fresh session."
-                    .to_owned(),
-            ),
+            Some("the provider stopped this turn (content_filter).".to_owned()),
         ),
         other => bail!("Provider finish_reason: {other}"),
     })
