@@ -1653,11 +1653,11 @@ fn walk(
             continue;
         }
         let warnings = report.warnings.len();
-        let admit = || {
-            if used > 0 && used.saturating_add(seen.size) > pass.budget_bytes {
+        let admit = |cost: u64| {
+            if used > 0 && used.saturating_add(cost) > pass.budget_bytes {
                 return false;
             }
-            used = used.saturating_add(seen.size);
+            used = used.saturating_add(cost);
             true
         };
         let Some(read) = ingest_file(conn, path, &sessions, parts, &mut report, admit)? else {
@@ -1763,7 +1763,7 @@ fn ingest_file(
     sessions: &BTreeMap<PathBuf, metrics::ingest::SessionRef>,
     parts: Parts,
     report: &mut CatchUp,
-    admit: impl FnOnce() -> bool,
+    admit: impl FnOnce(u64) -> bool,
 ) -> anyhow::Result<Option<bool>> {
     let meta = match fs::metadata(path) {
         Ok(meta) => meta,
@@ -1786,7 +1786,11 @@ fn ingest_file(
     if !parts.metrics || metrics_fresh {
         return Ok(Some(true));
     }
-    if !admit() {
+    let cost = match sessions.get(path) {
+        Some(s) => metrics::ingest::read_cost(conn, &s.id, meta.len())?,
+        None => meta.len(),
+    };
+    if !admit(cost) {
         return Ok(None);
     }
     // A file that grew is read from its checkpoint offset; a miss there reads the whole file.

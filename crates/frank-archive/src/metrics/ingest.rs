@@ -120,6 +120,29 @@ pub(crate) fn is_current(
     Ok(recorded == Some((Some(file_size), Some(schema::STRUCTURE_REVISION))))
 }
 
+/// The bytes a read of `session_id`'s journal at `file_size` bytes consumes. A checkpoint at the current structure revision with an offset
+/// reads only the range past the offset (`ingest_appended`); any other checkpoint, or none, reads the whole file. A budget charges this.
+/// A checkpoint whose head or tail hash no longer matches is read whole too, but that needs the file's bytes to see, so it is charged
+/// the range past the offset here (documented limit).
+pub(crate) fn read_cost(conn: &Connection, session_id: &str, file_size: u64) -> anyhow::Result<u64> {
+    let recorded: Option<(Option<i64>, Option<i64>)> = conn
+        .query_row(
+            "SELECT parsed_bytes, structure_revision FROM ingest WHERE session_id = ?1",
+            params![session_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    Ok(match recorded {
+        Some((Some(bytes), Some(revision)))
+            if revision == schema::STRUCTURE_REVISION
+                && u64::try_from(bytes).is_ok_and(|bytes| bytes <= file_size) =>
+        {
+            file_size - u64::try_from(bytes).unwrap_or_default()
+        }
+        _ => file_size,
+    })
+}
+
 /// Writes one session file's rows by a whole parse, unless its size, last entry id and structure revision match its checkpoint. `path` is
 /// the file `manager` read. `sessions` is every session under the walk's root, which names a fork's parent. Returns the call rows written,
 /// or `None` when the checkpoint matched. A file that moved is read whole here; a file that only grew is read from its offset by
@@ -622,19 +645,23 @@ fn write_tool_calls(
         let command_class = args
             .and_then(|args| args.command_class.as_deref())
             .filter(|_| result.tool_name == "bash");
-        // A result with no text has nothing to classify, so both columns stay NULL.
-        let mut error_line = result
-            .is_error
-            .then(|| first_error_line(&result.content))
-            .filter(|line| !line.is_empty());
+        // A result with no text has nothing to classify, so both columns stay NULL. The line is
+        // classified as the tool wrote it, fence included, so outside text never matches an internal
+        // abort or refusal line; only the stored line drops the fence.
+        let (raw_line, mut error_line) = if result.is_error {
+            let (raw, stored) = error_lines(&result.content);
+            (raw, Some(stored).filter(|line| !line.is_empty()))
+        } else {
+            (String::new(), None)
+        };
         // Classified before the cut, so a small bound cannot turn an abort or a refusal into a
         // failure. An aborted call neither succeeded nor failed: `is_error` and `refused` stay NULL.
-        let aborted = error_line.as_deref().is_some_and(is_aborted);
+        let aborted = error_line.is_some() && is_aborted(&raw_line);
         let is_error = (!aborted).then_some(i64::from(result.is_error));
-        let refused = error_line.as_deref().filter(|_| !aborted).map(|line| {
+        let refused = (error_line.is_some() && !aborted).then(|| {
             is_refusal(
                 &result.tool_name,
-                line,
+                &raw_line,
                 result.duration_ms.is_some(),
                 result.details.as_ref(),
             )
@@ -661,9 +688,10 @@ fn write_tool_calls(
     Ok(())
 }
 
-/// The first line of a failed tool result's text. Only text blocks count, and a carriage return that
-/// ends the line is dropped.
-fn first_error_line(content: &[UserContent]) -> String {
+/// A failed tool result's first text line twice: as the tool wrote it, and as stored. Only text
+/// blocks count. An outside result's untrusted-content tags are dropped for the stored line only, so
+/// it is the error itself and not the opening tag.
+fn error_lines(content: &[UserContent]) -> (String, String) {
     let text = content
         .iter()
         .filter_map(|block| match block {
@@ -672,8 +700,18 @@ fn first_error_line(content: &[UserContent]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n");
+    let raw = first_line(&text).to_owned();
+    let stored = match frank_tool_api::card::without_untrusted_tags(&text) {
+        Some(untagged) => first_line(&untagged).to_owned(),
+        None => raw.clone(),
+    };
+    (raw, stored)
+}
+
+/// The first line of `text`, with a carriage return that ends it dropped.
+fn first_line(text: &str) -> &str {
     let line = text.split('\n').next().unwrap_or_default();
-    line.strip_suffix('\r').unwrap_or(line).to_owned()
+    line.strip_suffix('\r').unwrap_or(line)
 }
 
 /// Cuts `line` to at most `max_bytes` on a character boundary.
