@@ -5101,15 +5101,21 @@ impl Chat {
     }
 
     /// The rows `enabledModels` leaves in, for the `/model` picker, its autocomplete and the rpc
-    /// model list. An empty `enabledModels` offers every row its provider lists.
+    /// model list. An empty `enabledModels` offers every row its provider lists, less a row that
+    /// cannot work: one whose provider has no catalog entry and which neither carries its own
+    /// credential (`credentialCommand`, its provider's key) nor names an account the accounts file
+    /// defines.
     pub fn available_models(&self) -> Result<Vec<ModelChoice>> {
         let generation = self.shared.generation();
+        let providers = catalog::providers(&self.agent_dir)?;
+        let accounts = &generation.accounts;
         let on = catalog::load_lenient(&self.agent_dir)?
             .rows
             .into_iter()
             .filter(|row| {
                 frank_ai::registry::listed(&row.model.api)
                     && !generation.disabled_providers().contains(&row.model.provider)
+                    && row_usable(row, &providers, accounts)
             })
             .map(choice_of)
             .collect();
@@ -7719,6 +7725,39 @@ fn choice_of(row: ModelRow) -> ModelChoice {
         input: row.model.input,
         max_tokens: row.model.max_tokens,
         accounts: row.accounts,
+    }
+}
+
+/// Whether `/model` offers `row`. A row whose provider has a `[[providers]]` entry is offered as
+/// it was. A row with no entry stays offered when it has a credential of its own: a
+/// `credentialCommand`, a provider key (`has_own_key`), or every named account defined in the
+/// accounts file (any one for a relayed row, which skips an undefined label; a relayed row with no
+/// accounts goes to its key holder's socket). The shipped azure and github-copilot rows have none
+/// of those on a fresh install, so choosing one would fail naming the missing account.
+fn row_usable(
+    row: &frank_ai::catalog::ModelRow,
+    providers: &[frank_ai::catalog::ProviderRow],
+    accounts: &frank_ai::accounts::AccountsFile,
+) -> bool {
+    if providers.iter().any(|provider| provider.id == row.model.provider)
+        || !row.credential_command.is_empty()
+        || frank_ai::credentials::has_own_key(&row.model.provider)
+    {
+        return true;
+    }
+    let defined = |label: &String| {
+        accounts
+            .accounts
+            .iter()
+            .any(|account| &account.label == label)
+    };
+    if row.accounts.is_empty() {
+        return row.relay.is_some();
+    }
+    if row.relay.is_some() {
+        row.accounts.iter().any(defined)
+    } else {
+        row.accounts.iter().all(defined)
     }
 }
 
