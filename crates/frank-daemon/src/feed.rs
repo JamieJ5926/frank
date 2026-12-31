@@ -1358,6 +1358,7 @@ impl PanelFeed {
                 row.owner = lane.owner.clone();
                 row.next_action = lane.next_action.clone();
                 row.activity = lane.activity.clone();
+                row.transcript = row.transcript.take().or_else(|| lane.transcript.clone());
                 if let Some(model) = lane.model.as_deref() {
                     row.model = Some(model_with_thinking(model, lane.thinking.as_deref()));
                 }
