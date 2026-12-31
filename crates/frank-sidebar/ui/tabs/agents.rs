@@ -853,8 +853,8 @@ pub(crate) fn draw_tree_rows(frame: &mut Frame<'_>, area: Rect, mut st: &mut Sta
         let mut last_offset = 0;
         for index in (0..flat.len()).rev() {
             lines_count += cost(index);
-            if lines_count >= room {
-                last_offset = index;
+            if lines_count > room {
+                last_offset = index + 1;
                 break;
             }
         }
