@@ -652,6 +652,10 @@ struct Tile {
     earlier: Vec<String>,
     /// Whether `lane` is a held root session, which the tile sends to by mail rather than as a lane.
     session: bool,
+    /// Added with `t`, so moving through the list beside the chat keeps it.
+    pinned: bool,
+    /// Shown only because the list's cursor passed its row: dropping it does not count its ending as opened.
+    passing: bool,
     /// The view id its chat paints under, for the transcript cache.
     view: u64,
     chat: ChatState,
@@ -863,6 +867,14 @@ fn follow_lineage(
     }
 }
 
+/// Takes a lane only passed over out of `VIEWED` before `publish_viewed` compares, so its ending stays unread and its
+/// row stays listed.
+fn forget_passing(lane: &str) {
+    if let Some(viewed) = VIEWED.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+        viewed.remove(lane);
+    }
+}
+
 /// Sets `tile`'s draft aside in `parked` when it holds one. The box it leaves behind is blank, with the
 /// paste marker sizes `paste` names, so the tile can take its next draft.
 fn park_draft(parked: &mut Vec<ParkedDraft>, tile: &mut Tile, paste: (usize, usize)) {
@@ -1046,6 +1058,15 @@ impl LaneSessions {
         Some(chat)
     }
 
+    /// Drops a tile no longer shown: its draft is set aside with its agent, not lost.
+    fn drop_tile(&mut self, mut tile: Tile) {
+        park_draft(&mut self.drafts, &mut tile, (self.paste_marker_lines, self.paste_marker_chars));
+        if tile.passing {
+            forget_passing(&tile.lane);
+        }
+        transcript::drop_view(tile.view);
+    }
+
     /// A tile for `lane`, its chat showing the lane's session read-only.
     fn tile_for(&mut self, lane: &str) -> Tile {
         let view = self.next_view;
@@ -1076,6 +1097,8 @@ impl LaneSessions {
             lane,
             earlier,
             session,
+            pinned: false,
+            passing: false,
             view,
             chat,
             message: None,
@@ -1704,18 +1727,40 @@ impl AgentDetail for LaneSessions {
             self.tiles.iter().position(|tile| tile.shows(lane))
         };
         let tile = kept.map(|index| self.tiles.remove(index));
-        // The drafts of the tiles this drops are set aside with their agents, not lost.
-        for mut tile in self.tiles.drain(..) {
-            park_draft(
-                &mut self.drafts,
-                &mut tile,
-                (self.paste_marker_lines, self.paste_marker_chars),
-            );
-            transcript::drop_view(tile.view);
+        for tile in std::mem::take(&mut self.tiles) {
+            self.drop_tile(tile);
         }
-        let tile = tile.unwrap_or_else(|| self.tile_for(lane));
+        let mut tile = tile.unwrap_or_else(|| self.tile_for(lane));
+        tile.passing = false;
         self.tiles.push(tile);
         self.focus = 0;
+        self.shown = true;
+        self.publish_viewed();
+    }
+
+    fn peek(&mut self, lane: &str, passing: bool) {
+        let mut index = 0;
+        while index < self.tiles.len() {
+            if self.tiles[index].pinned || self.tiles[index].shows(lane) {
+                index += 1;
+                continue;
+            }
+            let tile = self.tiles.remove(index);
+            self.drop_tile(tile);
+        }
+        self.focus = match self.tiles.iter().position(|tile| tile.shows(lane)) {
+            Some(index) => {
+                self.tiles[index].passing &= passing;
+                index
+            }
+            None => {
+                let mut tile = self.tile_for(lane);
+                tile.passing = passing;
+                self.tiles.push(tile);
+                self.tiles.len() - 1
+            }
+        };
+        self.pressed = None;
         self.shown = true;
         self.publish_viewed();
     }
@@ -1729,6 +1774,8 @@ impl AgentDetail for LaneSessions {
                 self.focus = self.tiles.len() - 1;
             }
         }
+        self.tiles[self.focus].pinned = true;
+        self.tiles[self.focus].passing = false;
         self.shown = true;
         self.publish_viewed();
     }
@@ -1788,6 +1835,9 @@ impl AgentDetail for LaneSessions {
             // would reopen a popup the view just hid.
             tile.chat.cancel_scan();
             tile.chat.overlay = Overlay::Closed;
+        }
+        for tile in self.tiles.iter().filter(|tile| tile.passing) {
+            forget_passing(&tile.lane);
         }
         self.publish_viewed();
     }
@@ -1970,6 +2020,10 @@ impl AgentDetail for LaneSessions {
             }
             None if bindings.matches(Action::Interrupt, id) => {
                 self.tiles[focus].held = held;
+                // On Home with the split painted and the chat half focused, Esc moves focus to the AGENTS list and the chat stays open.
+                if frank_sidebar::focus_agents_list_from_chat() {
+                    return true;
+                }
                 self.close();
                 true
             }

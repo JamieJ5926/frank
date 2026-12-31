@@ -1506,6 +1506,21 @@ const TIME_CELLS: usize = 3;
 const NAME_CUT_FIRST: usize = 24;
 const NAME_CUT_LAST: usize = 12;
 
+/// The fallback steps after the model and machine labels, each a frame and the name floor it must fit: the time, then the
+/// total, go in turn.
+const TAIL_STEPS: [(Shed, usize); 4] = [
+    (BAR_GONE, NAME_CUT_FIRST),
+    (Shed { time: false, ..BAR_GONE }, NAME_CUT_FIRST),
+    (Shed { time: false, total: false, ..BAR_GONE }, NAME_CUT_FIRST),
+    (Shed { time: false, total: false, ..BAR_GONE }, NAME_CUT_LAST),
+];
+/// The condensed fallback's steps: the total goes first, then the names are cut to `NAME_CUT_LAST`, and the time goes last.
+const CONDENSED_TAIL_STEPS: [(Shed, usize); 3] = [
+    (Shed { total: false, ..BAR_GONE }, NAME_CUT_FIRST),
+    (Shed { total: false, ..BAR_GONE }, NAME_CUT_LAST),
+    (Shed { time: false, total: false, ..BAR_GONE }, NAME_CUT_LAST),
+];
+
 /// The narrowest a model column is cut to, once the model is shortened and a name still does not fit. A model is never
 /// dropped.
 const MODEL_MIN: usize = 8;
@@ -1572,7 +1587,8 @@ fn model_rungs(lanes: &[&Parts]) -> Vec<Vec<String>> {
 /// row fits. `condensed` starts that ladder at its last step (`BAR_GONE`), so the bar, child marks and seat tag go first.
 /// The model shortens rung by rung first, then the widest machine name is cut to `MACHINE_MIN`, then the widest
 /// model label is cut, each as far as the names stay whole; then the names are cut to `NAME_CUT_FIRST`, the time and the
-/// total go, and the names are cut to `NAME_CUT_LAST`. `here` is this machine's name, as `machine_tag` reads it.
+/// total go, and the names are cut to `NAME_CUT_LAST`; condensed, the total goes first and the time last (`CONDENSED_TAIL_STEPS`).
+/// `here` is this machine's name, as `machine_tag` reads it.
 fn fit_body(lanes: &[&Parts], rungs: &[Vec<String>], width: usize, here: Option<&str>, condensed: bool) -> (Columns, Vec<String>, Vec<String>) {
     let drawn = &rungs[0];
     let machines: Vec<String> = lanes.iter().map(|part| machine_tag(&part.machine, here)).collect();
@@ -1608,14 +1624,9 @@ fn fit_body(lanes: &[&Parts], rungs: &[Vec<String>], width: usize, here: Option<
         }
     }
     let labels = cut_labels(last, MODEL_MIN);
-    let steps = [
-        (BAR_GONE, NAME_CUT_FIRST),
-        (Shed { time: false, ..BAR_GONE }, NAME_CUT_FIRST),
-        (Shed { time: false, total: false, ..BAR_GONE }, NAME_CUT_FIRST),
-        (Shed { time: false, total: false, ..BAR_GONE }, NAME_CUT_LAST),
-    ];
+    let steps: &[(Shed, usize)] = if condensed { &CONDENSED_TAIL_STEPS } else { &TAIL_STEPS };
     let mut frame = Columns::default();
-    for (shed, floor) in steps {
+    for &(shed, floor) in steps {
         frame = columns_for(lanes, &labels, &machines, shed);
         if fits(lanes, &frame, width, floor) {
             break;

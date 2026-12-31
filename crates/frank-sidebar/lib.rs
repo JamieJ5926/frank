@@ -140,7 +140,7 @@ pub use ui::plan_quota::{set_forecast_rows, ForecastLine};
 /// The host paths and panel settings the chat sets before the first paint.
 /// The Agents read-only session view's trait and holder; frank-chat installs the detail here.
 pub use ui::lane_detail;
-pub use ui::lane_detail::focus_agents_chat_pane;
+pub use ui::lane_detail::{focus_agents_chat_pane, focus_agents_list_from_chat};
 pub use ui::config::{
     agents_active_only, agents_chat_split_enabled, set_agents_chat_split_enabled,
     set_agents_chat_split_focus_hint, set_agents_chat_split_hint, set_agents_chat_split_notice,
@@ -430,7 +430,9 @@ pub fn wheel(up: bool, column: u16, row: u16, rows: usize) -> bool {
             ui::lane_detail::wheel(up, rows);
             return true;
         }
-        return tree.contains(at) && ui::tabs::handle_wheel_rows(active(), up, Some(at), rows);
+        // Home's top rows lie outside both halves but scroll its own list, so its turn goes on to the tab.
+        let home = ui::strip::native_id_at(active()) == Some("home");
+        return (home || tree.contains(at)) && ui::tabs::handle_wheel_rows(active(), up, Some(at), rows);
     }
     if ui::strip::native_id_at(active()).is_some_and(ui::lane_detail::hosted_by)
         && ui::lane_detail::is_open()

@@ -18,6 +18,10 @@ pub trait AgentDetail {
     fn open(&mut self, lane: &str);
     /// Add `lane` as a tile and show the tiles; a lane already tiled takes focus.
     fn tile(&mut self, lane: &str);
+    /// Show `lane`, where the list's cursor landed beside the chat: the tiles added with `tile` stay, and the one shown
+    /// for an earlier row gives way to it. `passing` is true for a cursor move and false for Enter: a row only passed
+    /// over does not count as opened.
+    fn peek(&mut self, lane: &str, passing: bool);
     /// Drop `lane`'s tile; the other tiles keep their drafts and places. The view hides when no tile is left.
     fn untile(&mut self, lane: &str);
     /// Hide the view; the tiles stay held, each with its unsent draft.
@@ -98,6 +102,26 @@ pub fn tile(lane: &str) {
     });
 }
 
+/// The list's cursor landed on `lane` beside the open chat: the chat shows it and the list keeps the keys.
+pub(crate) fn peek(lane: &str, passing: bool) {
+    DETAIL.with(|slot| {
+        if let Some(d) = slot.borrow_mut().as_mut() {
+            d.peek(lane, passing);
+        }
+    });
+}
+
+/// Enter on an agent's row, which gives the message box the keys. In Home's painted split the chat already stands beside
+/// the list, so the tiles added with `tile` stay; elsewhere the view opens on this one lane.
+pub fn enter(lane: &str) {
+    if home_split_tab() && agents_chat_is_split() {
+        peek(lane, false);
+        focus_agents_tree(false);
+    } else {
+        open(lane);
+    }
+}
+
 pub fn untile(lane: &str) {
     DETAIL.with(|slot| {
         if let Some(d) = slot.borrow_mut().as_mut() {
@@ -124,14 +148,15 @@ pub(crate) fn clear_agents_split_regions() {
     AGENTS_SPLIT.set(None);
 }
 
-/// Whether the shown tab lays out the lane view beside its tree: Agents, and Home, whose feed and tree form the
-/// left pane. The split's key, pane focus and regions all share this check.
+/// Whether the shown tab lays out the lane view beside its tree: Agents, and Home, whose AGENTS area under its rule takes
+/// the split. The split's key, pane focus and regions all share this check.
 pub fn agents_split_tab() -> bool {
     matches!(strip::native_id_at(crate::active()), Some("agents" | "home"))
 }
 
 /// Whether the shown tab is Home with `panel.agentsChatSplit` on, so a lane opened or tiled from its tree stays on
-/// Home. The preference decides, not the last paint: in a panel too narrow to split, the chat fills Home's body.
+/// Home. The preference decides, not the last paint: in a panel too narrow to split, the chat fills Home's AGENTS area
+/// under its rule.
 pub fn home_split_tab() -> bool {
     strip::native_id_at(crate::active()) == Some("home") && config::agents_chat_split_enabled()
 }
@@ -162,6 +187,17 @@ pub fn focus_agents_chat_pane() -> bool {
         return false;
     }
     focus_agents_tree(!agents_tree_focused());
+    true
+}
+
+/// Escape in the chat half of Home's split moves focus to the list beside it and returns true, so the chat stays open.
+/// False otherwise: Escape on the list and on every other tab is the host's. It reads only the cells, since the caller may
+/// hold the detail.
+pub fn focus_agents_list_from_chat() -> bool {
+    if !home_split_tab() || agents_split_regions().is_none() || agents_tree_focused() {
+        return false;
+    }
+    focus_agents_tree(true);
     true
 }
 
@@ -251,9 +287,32 @@ pub fn frame_wait() -> Option<Duration> {
     })
 }
 
+/// Paints the split when `panel.agentsChatSplit` is on, a chat is open and `body` is wide enough: `draw_left` paints the
+/// left pane (the Agents tree, or Home's list) under its title row, a divider sits beside it, and the open chat takes the
+/// right pane, also under its title. A split never builds a new tree or replaces the open detail. The rectangles used by
+/// input are the ones this frame painted. False, painting nothing, otherwise: the caller paints the body whole.
+pub(crate) fn draw_split<F: FnMut(&mut Frame<'_>, Rect)>(frame: &mut Frame<'_>, body: Rect, mut draw_left: F) -> bool {
+    if body.width < 3 || body.height <= 1 || !config::agents_chat_split_at(body.width) || !is_open() {
+        return false;
+    }
+    let left = (body.width - 1) / 2;
+    let tree = Rect { width: left, ..body };
+    let divider = Rect { x: tree.right(), width: 1, ..body };
+    let chat = Rect { x: divider.right(), width: body.width - left - 1, ..body };
+    AGENTS_SPLIT.set(Some((tree, chat)));
+    let holds_keys = STANDALONE.get() || crate::focused();
+    let tree_has_keys = holds_keys && agents_tree_focused();
+    let chat_has_keys = holds_keys && !tree_has_keys;
+    draw_pane_title(frame, tree, "Agents", tree_has_keys);
+    draw_pane_title(frame, chat, "Lane chat", chat_has_keys);
+    column::draw_divider(frame, divider, false);
+    draw_left(frame, below_title(tree));
+    draw(frame, below_title(chat), None);
+    true
+}
+
 /// The shared Agents body, which Home's body uses too. Only the left pane's painter differs: the Agents tree, or Home's
-/// feed and tree. A split never builds a new tree or replaces the open detail. The rectangles used by input are the
-/// ones this frame painted.
+/// feed and tree. A hint or notice takes the body's last row.
 pub(crate) fn draw_agents<F: FnMut(&mut Frame<'_>, Rect)>(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -262,36 +321,23 @@ pub(crate) fn draw_agents<F: FnMut(&mut Frame<'_>, Rect)>(
     let mut body = area;
     if let Some(hint) = config::agents_chat_split_hint().filter(|_| area.height > 1) {
         body.height -= 1;
-        let row = Rect { y: body.bottom(), height: 1, ..area };
-        frame.render_widget(
-            Paragraph::new(kit::clip(&hint, usize::from(row.width))).style(column::divider_style(false)),
-            row,
-        );
+        draw_footer_hint(frame, Rect { y: body.bottom(), height: 1, ..area }, &hint);
     }
-    if body.width >= 3 && body.height > 1 && config::agents_chat_split_at(body.width) && is_open() {
-        let left = (body.width - 1) / 2;
-        let tree = Rect { width: left, ..body };
-        let divider = Rect { x: tree.right(), width: 1, ..body };
-        let chat = Rect { x: divider.right(), width: body.width - left - 1, ..body };
-        AGENTS_SPLIT.set(Some((tree, chat)));
-        let holds_keys = STANDALONE.get() || crate::focused();
-        let tree_has_keys = holds_keys && agents_tree_focused();
-        let chat_has_keys = holds_keys && !tree_has_keys;
-        let left = if strip::native_id_at(crate::active()) == Some("home") { "Home" } else { "Agents" };
-        draw_pane_title(frame, tree, left, tree_has_keys);
-        draw_pane_title(frame, chat, "Lane chat", chat_has_keys);
-        column::draw_divider(frame, divider, false);
-        draw_left(frame, below_title(tree));
-        draw(frame, below_title(chat), None);
+    if draw_split(frame, body, &mut draw_left) {
+        return;
+    }
+    // A one-pane lane view owns the keys again, including when it later regains room for the tree.
+    focus_agents_tree(false);
+    if draw(frame, body, None) {
+        tabs::agents::forget_rows();
     } else {
-        // A one-pane lane view owns the keys again, including when it later regains room for the tree.
-        focus_agents_tree(false);
-        if draw(frame, body, None) {
-            tabs::agents::forget_rows();
-        } else {
-            draw_left(frame, body);
-        }
+        draw_left(frame, body);
     }
+}
+
+/// Paints the footer `hint` on `row`, the last line of the body it sits under.
+pub(crate) fn draw_footer_hint(frame: &mut Frame<'_>, row: Rect, hint: &str) {
+    frame.render_widget(Paragraph::new(kit::clip(hint, usize::from(row.width))).style(column::divider_style(false)), row);
 }
 
 fn below_title(area: Rect) -> Rect {

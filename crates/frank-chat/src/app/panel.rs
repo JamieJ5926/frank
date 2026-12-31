@@ -2753,7 +2753,7 @@ impl super::Ui<'_> {
             return false;
         };
         if frank_sidebar::lane_detail::home_split_tab() {
-            frank_sidebar::lane_detail::open(&lane);
+            frank_sidebar::lane_detail::enter(&lane);
             if frank_sidebar::lane_detail::is_open() {
                 self.take_lane_view_keys();
             }
@@ -3011,6 +3011,10 @@ impl super::Ui<'_> {
             };
             if !focused && list_takes {
                 return false;
+            }
+            // On Home with the split painted and the chat half focused, Esc moves focus to the AGENTS list and the chat stays open.
+            if focused && !tree && frank_sidebar::focus_agents_list_from_chat() {
+                return true;
             }
             frank_sidebar::lane_detail::close();
             self.release_lane_view_keys();

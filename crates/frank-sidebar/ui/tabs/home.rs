@@ -2,8 +2,8 @@
 //! the Agents tab's selection and keys (`agents::STATE`, so the two tabs show one selected row). `s`
 //! steps the share of the body the tree half takes: 50%, 33%, 67% and round again. On a short body
 //! every section is bounded and QUEUE scrolls when it overflows: `J`/`K` or the wheel
-//! over its rect move it. With `panel.agentsChatSplit` on and the panel wide enough, the open chat takes the right
-//! pane and the feed and tree stay on the left, laid out by the Agents split (`lane_detail::draw_agents`).
+//! over its rect move it. With `panel.agentsChatSplit` on and the panel wide enough, the open chat takes the right half
+//! of the AGENTS area under its rule, beside the tree (`lane_detail::draw_split`); the rows above it stay full width.
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -14,7 +14,7 @@ use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::{Position, Rect};
 use ratatui::Frame;
 
-use crate::mock_design::St;
+use crate::mock_design::{CHAT_MIN, St, TREE_MIN};
 use crate::ui::lane_detail;
 
 /// Percent of the body the tree half takes, in the order `s` steps through them; the default is 50.
@@ -288,33 +288,22 @@ pub(super) fn cycle_split() {
 
 /// The Home body: the live tab strip, the top half painted from the published sections, then the live Agents
 /// tree in the bottom half, or the open chat in its place. A short body paints the condensed top half, whose
-/// overflowing QUEUE list scrolls.
+/// overflowing QUEUE list scrolls. The top half paints once, full width, whether a chat is open or split: only the
+/// AGENTS area under its rule changes. With the split on, that area's last row holds the split hint or notice.
 pub(super) fn render(frame: &mut Frame<'_>, area: Rect, active: usize) {
     if area.width == 0 || area.height == 0 {
         return;
     }
     let share = usize::from(tree_percent());
     let live = LIVE.lock().unwrap_or_else(PoisonError::into_inner).clone();
-    if crate::ui::config::agents_chat_split_enabled() {
-        // The head stays; the Agents split lays out the rest: Home's body on the left, the open chat on the right.
-        crate::mock_design::paint_docked_head(frame, area, active);
-        lane_detail::draw_agents(frame, crate::ui::redesign::body_area(area), |frame, rect| {
-            paint_left(frame, rect, live.as_ref(), share);
-        });
-        return;
-    }
+    let chat = lane_detail::is_open();
     crate::mock_design::paint_docked_head(frame, area, active);
+    let body = crate::ui::redesign::body_area(area);
     let docked = LIST.with(|cell| {
         let mut state = cell.borrow_mut();
-        let chat = lane_detail::is_open();
-        let painted = crate::mock_design::paint_docked_body(
-            frame,
-            crate::ui::redesign::body_area(area),
-            live.as_ref(),
-            share,
-            chat,
-            &mut state.scroll,
-        );
+        // An open chat keeps CHAT_MIN tree rows, so its message box has rows whichever way the split is set.
+        let floor = if chat { CHAT_MIN } else { TREE_MIN };
+        let painted = crate::mock_design::paint_docked_body(frame, body, live.as_ref(), share, floor, &mut state.scroll);
         state.rect = painted.list;
         state.total = painted.list_total;
         painted
@@ -322,44 +311,64 @@ pub(super) fn render(frame: &mut Frame<'_>, area: Rect, active: usize) {
     // The tree's rows are mapped again only when the tree paints below; no row of the last paint stays clickable.
     super::agents::forget_rows();
     let tree = docked.tree;
-    if tree.height == 0 {
+    // With the setting off Home draws no footer.
+    let footer = crate::ui::config::agents_chat_split_footer(body.width, chat)
+        .filter(|_| crate::ui::config::agents_chat_split_enabled());
+    if let Some(text) = footer.as_deref()
+        && tree.height > 0
+    {
+        lane_detail::draw_footer_hint(frame, Rect { y: tree.bottom() - 1, height: 1, ..tree }, text);
+    }
+    let rest = Rect { height: tree.height.saturating_sub(u16::from(footer.is_some())), ..tree };
+    if rest.height == 0 {
         // No row is left for an open chat, and one nobody can see must not keep taking keys.
         lane_detail::close();
         return;
     }
+    if lane_detail::draw_split(frame, rest, |frame, half| super::agents::draw_tree_below_head(frame, half, true)) {
+        if let Some(rows) = super::agents::rows_on_screen() {
+            crate::mock_design::paint_agents_rule(frame.buffer_mut(), tree, share, true, rows);
+        }
+        return;
+    }
+    lane_detail::focus_agents_tree(false);
     let top = Rect { height: tree.y - area.y, ..area };
-    if !lane_detail::draw(frame, tree, Some(top)) {
-        paint_tree(frame, tree, docked.condensed, share);
+    if lane_detail::draw(frame, rest, Some(top)) {
+        return;
     }
+    paint_tree(frame, rest, tree, docked.condensed, share);
 }
 
-/// Paints Home's body into `area`: the split's left pane, or the whole body under the head when no chat is open. The
-/// open chat is never painted here, since the split puts it on the right.
-fn paint_left(frame: &mut Frame<'_>, area: Rect, feed: Option<&HomeFeed>, share: usize) {
-    let docked = LIST.with(|cell| {
-        let mut state = cell.borrow_mut();
-        let painted = crate::mock_design::paint_docked_body(frame, area, feed, share, false, &mut state.scroll);
-        state.rect = painted.list;
-        state.total = painted.list_total;
-        painted
-    });
-    // The tree's rows are mapped again only when the tree paints below; no row of the last paint stays clickable.
-    super::agents::forget_rows();
-    if docked.tree.height > 0 {
-        paint_tree(frame, docked.tree, docked.condensed, share);
-    }
-}
-
-/// Paints the Agents tree into `tree` and repaints the AGENTS rule above it with the rows on screen.
-fn paint_tree(frame: &mut Frame<'_>, tree: Rect, condensed: bool, share: usize) {
+/// Paints the Agents tree into `list`, the rows under the AGENTS rule, and repaints that rule above `tree`, the full-width
+/// area under it, with the rows on screen.
+fn paint_tree(frame: &mut Frame<'_>, list: Rect, tree: Rect, condensed: bool, share: usize) {
     if condensed {
-        super::agents::draw_tree_below_head(frame, tree, true);
+        super::agents::draw_tree_below_head(frame, list, true);
     } else {
-        super::agents::draw_tree(frame, tree);
+        super::agents::draw_tree(frame, list);
     }
     if let Some(rows) = super::agents::rows_on_screen() {
         crate::mock_design::paint_agents_rule(frame.buffer_mut(), tree, share, condensed, rows);
     }
+}
+
+/// Runs one Agents tree key or wheel turn. In Home's split the lane the cursor lands on opens beside the list, and focus
+/// stays on the list; a heading or batch leaves the open chat as it is.
+fn move_tree(turn: impl FnOnce() -> bool) -> bool {
+    if !lane_detail::agents_chat_is_split() {
+        return turn();
+    }
+    let before = super::agents::cursor_lane_live().map(|(lane, _)| lane);
+    let moved = turn();
+    if moved
+        && let Some((lane, _)) = super::agents::cursor_lane_live()
+        && before.as_deref() != Some(lane.as_str())
+    {
+        lane_detail::peek(&lane, true);
+        // A wheel turn over the list while the message box has the keys brings them back to the list.
+        lane_detail::focus_agents_tree(true);
+    }
+    moved
 }
 
 /// Moves the scrolling list one row down (`up` false) or up (`up` true) while it overflows, using the rect height
@@ -388,25 +397,26 @@ pub(super) fn handle_key(key: KeyCode) -> bool {
         }
         KeyCode::Char('J') if list_step(false) => true,
         KeyCode::Char('K') if list_step(true) => true,
-        KeyCode::Char('g') => super::agents::jump_to_end(false),
-        KeyCode::Char('G') => super::agents::jump_to_end(true),
-        // Enter opens a live lane's chat in the bottom half and does nothing on a settled lane; a standing chat row opens
-        // its chat too. A heading or a batch folds, as does a live pot in `frank --tab`, which installs no chat view.
+        KeyCode::Char('g') => move_tree(|| super::agents::jump_to_end(false)),
+        KeyCode::Char('G') => move_tree(|| super::agents::jump_to_end(true)),
+        // Enter opens a live lane's chat in the bottom half and does nothing on a settled lane, but in the split it opens any
+        // lane, so the message box takes the keys; a standing chat row opens its chat too. A heading or a batch folds, as does
+        // a live pot in `frank --tab`, which installs no chat view.
         KeyCode::Enter => match super::agents::cursor_lane_live() {
-            Some((lane, true)) => {
-                lane_detail::open(&lane);
+            Some((lane, live)) if live || lane_detail::agents_chat_is_split() => {
+                lane_detail::enter(&lane);
                 lane_detail::is_open() || super::agents::handle_key(key)
             }
-            Some((_, false)) => true,
-            None => super::agents::handle_key(key),
+            Some(_) => true,
+            None => move_tree(|| super::agents::handle_key(key)),
         },
-        _ => super::agents::handle_key(key),
+        _ => move_tree(|| super::agents::handle_key(key)),
     }
 }
 
 /// The wheel over the Home tab: scrolls the QUEUE list by `rows` when it overflows and the pointer is inside its
-/// painted rect; otherwise moves the Agents tree's selection as the wheel does. With a chat open the tree is not on
-/// screen unless the Agents split shows it beside the chat, so any other turn over the top rows is not taken then.
+/// painted rect; otherwise moves the Agents tree's selection as the wheel does. With a chat open the tree is on screen only
+/// in the split's left half, so only a turn over that half moves it; any other turn over the top rows is not taken then.
 pub(super) fn handle_wheel(up: bool, at: Option<Position>, rows: usize) -> bool {
     if let Some(at) = at {
         let hit = LIST.with(|cell| {
@@ -424,5 +434,9 @@ pub(super) fn handle_wheel(up: bool, at: Option<Position>, rows: usize) -> bool 
             return true;
         }
     }
-    (!lane_detail::is_open() || lane_detail::agents_chat_is_split()) && super::agents::handle_wheel(up)
+    let over_tree = match (at, lane_detail::agents_split_regions()) {
+        (Some(at), Some((tree, _))) => tree.contains(at),
+        _ => false,
+    };
+    (!lane_detail::is_open() || over_tree) && move_tree(|| super::agents::handle_wheel(up))
 }

@@ -283,6 +283,25 @@ pub(crate) fn agents_chat_split_hint() -> Option<String> {
     host.agents_chat_split_notice.as_ref().or(host.agents_chat_split_hint.as_ref()).cloned()
 }
 
+/// Home's footer under its AGENTS area, `width` cells wide: the notice or hint `agents_chat_split_hint` reads. With the
+/// split on and a chat open in a body too narrow to split, the hint says the width the split needs; a notice still wins.
+pub(crate) fn agents_chat_split_footer(width: u16, chat_open: bool) -> Option<String> {
+    let host = host();
+    if let Some(notice) = &host.agents_chat_split_notice {
+        return Some(notice.clone());
+    }
+    let hint = host.agents_chat_split_hint.clone();
+    if !(host.agents_chat_split && chat_open && usize::from(width) < host.agents_wide_cols) {
+        return hint;
+    }
+    // An unbound toggle key has no hint; the width the split needs is still said.
+    let alone = format!("chat alone below {} columns", host.agents_wide_cols);
+    Some(match hint {
+        Some(hint) => format!("{alone} · {hint}"),
+        None => alone,
+    })
+}
+
 pub(crate) fn agents_chat_split_focus_hint() -> Option<String> {
     host().agents_chat_split_focus_hint.clone()
 }

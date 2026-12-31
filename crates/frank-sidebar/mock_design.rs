@@ -1585,29 +1585,34 @@ pub(crate) struct DockedHome {
 }
 
 /// Fewest rows, the AGENTS rule included, before the Home layout condenses.
-const TREE_MIN: usize = 6;
+pub(crate) const TREE_MIN: usize = 6;
+/// Fewest tree rows while a chat is open: its title, lane header, meta and hint, frame, status and a message box of three
+/// rows need them, so the box keeps its rows whichever way the split is set.
+pub(crate) const CHAT_MIN: usize = 12;
 /// Least width of the left column when QUEUE stands beside DEVICES.
 const BESIDE_LEFT: usize = 48;
 
 /// Rows the condensed Home gives each band and the tree. Bands are in priority order, each `(wanted, min, head)`
 /// with its minimum already capped at its want and the `head` rows of its heading counted in both. Every band gets
-/// one row, then the rest of its heading, then its minimum. The tree takes its share, its floor at `TREE_MIN` while
-/// every band keeps a heading row, and whatever the bands do not want. With `keeps_share` true, as with an open chat in
-/// the bottom half or while builds wait, the tree keeps the whole split share while every band keeps a row. Past the
-/// minimums the band `first` takes rows up to its want, then the others share the rest a row each in turn.
+/// one row, then the rest of its heading, then its minimum. The tree takes its share, its floor at `tree_floor` while
+/// every band keeps a heading row, and whatever the bands do not want. The floor is `TREE_MIN`, or `CHAT_MIN` while a chat
+/// is open, so the tree keeps its rows when the bands want more. With `keeps_share` true, while builds wait, the tree
+/// keeps the whole split share, and an open chat its floor, while every band keeps a row. Past the minimums the band
+/// `first` takes rows up to its want, then the others share the rest a row each in turn.
 fn condensed_heights(
     body: usize,
     share_h: usize,
     bands: &[(usize, usize, usize)],
+    tree_floor: usize,
     keeps_share: bool,
     first: usize,
 ) -> (Vec<usize>, usize) {
     let n = bands.len();
+    let floor = tree_floor.min(body.saturating_sub(n));
     let mut tree_h = if keeps_share {
-        share_h.min(body.saturating_sub(n))
+        share_h.min(body.saturating_sub(n)).max(if tree_floor > TREE_MIN { floor } else { 0 })
     } else {
         let sum_min: usize = bands.iter().map(|&(_, min, _)| min).sum();
-        let floor = TREE_MIN.min(body.saturating_sub(n));
         share_h.min(body.saturating_sub(sum_min)).max(floor)
     };
     let mut room = body.saturating_sub(tree_h);
@@ -1706,14 +1711,15 @@ pub(crate) fn paint_docked_head(frame: &mut Frame, area: Rect, active: usize) {
 /// the other sections draw empty. A body too short for the tree's minimum switches to the
 /// condensed layout, which bounds every section and scrolls QUEUE through `scroll`. Returns the
 /// tree area under the AGENTS line, which the caller fills with the Agents tree (that tree is the Agents tab's own,
-/// so the caller draws it), and the scrolled section's extent. With `chat` true the bottom half holds the open chat, which keeps the whole
-/// split share, so the last top rows are cut instead.
+/// so the caller draws it), and the scrolled section's extent. `tree_floor` is the fewest rows the bottom half keeps
+/// (`TREE_MIN`, or `CHAT_MIN` while a chat is open); the split setting does not move the
+/// top rows. In a short body the chat's higher floor can.
 pub(crate) fn paint_docked_body(
     frame: &mut Frame,
     area: Rect,
     feed: Option<&HomeFeed>,
     share: usize,
-    chat: bool,
+    tree_floor: usize,
     scroll: &mut PanelScroll,
 ) -> DockedHome {
     with_docked_theme(|th| {
@@ -1731,31 +1737,32 @@ pub(crate) fn paint_docked_body(
         let below = home_below(th, home, w, usize::MAX);
         // The tree yields rows until ACCOUNTS, QUEUE, DEVICES, WAITING and the RUNNING heading with one lane fit.
         let list_min = below.len() + running.len() + 3;
-        // `TREE_MIN` holds one row of the tree's counts. The rows they take beyond it come on top, so they hide no lane; an
-        // open chat has no such counts.
-        let counts_more = if chat { 0 } else { crate::ui::tabs::agents::classic_header_rows(w).saturating_sub(1) };
-        let tree_min = share_h.min(TREE_MIN) + counts_more;
+        // The floor holds one row of the tree's counts. The rows they take beyond it come on top, so they hide no lane.
+        let counts_more = crate::ui::tabs::agents::classic_header_rows(w).saturating_sub(1);
+        // An open chat keeps its floor whatever share `s` asks, so the message box keeps its rows; a list floor stays within
+        // its share.
+        let tree_min = if tree_floor > TREE_MIN { tree_floor } else { share_h.min(tree_floor) } + counts_more;
         // While builds run or wait, the tree also keeps its whole split share: a short body condenses instead.
         let builds = home.builds.iter().flatten().next().is_some();
         let tree_keeps = if builds { share_h.max(tree_min) } else { tree_min };
         if body.saturating_sub(list_min) >= tree_keeps {
-            // A list can give up rows, a chat keeps its share and the top rows are cut from the end.
+            // A list can give up rows, and the top rows are cut from the end.
             // The tree gives the rate row its line too, while it keeps what it keeps.
             let rate_line = rate.is_some() && body.saturating_sub(list_min + 1) >= tree_keeps;
-            let top_min = if chat { running.len() + 3 } else { list_min + usize::from(rate_line) };
+            let top_min = list_min + usize::from(rate_line);
             let top_h = body - share_h.max(tree_min).min(body.saturating_sub(top_min));
             let rate = rate.filter(|_| top_h > list_min);
             let mut top = match feed {
                 Some(_) => {
                     let room = top_h.saturating_sub(below.len() + running.len() + 1 + usize::from(rate.is_some()));
-                    running_rows(th, home, 0, w, room.max(if chat { 2 } else { 1 }), running)
+                    running_rows(th, home, 0, w, room.max(1), running)
                 }
                 None => running,
             };
             top.extend(rate);
             top.extend(below);
-            // The tree starts after the rendered rows and their spacers; chat keeps the requested split.
-            let tree_start = if chat { top_h } else { top.len().min(top_h) };
+            // The tree starts after the rendered rows and their spacers.
+            let tree_start = top.len().min(top_h);
             let tree_h = body - tree_start;
             let buf = frame.buffer_mut();
             for (line, row) in top.iter().take(top_h).enumerate() {
@@ -1810,7 +1817,7 @@ pub(crate) fn paint_docked_body(
             ]
         };
         // WAITING, the last band, takes the rows left over the minimums before the others grow.
-        let (heights, tree_h) = condensed_heights(body, share_h, &bands, chat || builds, bands.len() - 1);
+        let (heights, tree_h) = condensed_heights(body, share_h, &bands, tree_floor, builds, bands.len() - 1);
         let (queue_h, running_h, accounts_h, device_h, waiting_h) = if side_by_side {
             (heights[0], heights[1], heights[2], device_wanted.min(heights[0]), heights[3])
         } else {
@@ -1872,9 +1879,7 @@ pub(crate) fn paint_docked_body(
         let tree = if tree_h == 0 {
             Rect { height: 0, ..area }
         } else {
-            // An open chat takes the tree's place, so no condensed tree is drawn.
-            let note = if chat { "" } else { "condensed · " };
-            paint(buf, th, area, y, &section_rule(th, "AGENTS", &format!("{note}s split {share}%"), Slot::Title, Slot::Focus));
+            paint(buf, th, area, y, &section_rule(th, "AGENTS", &format!("condensed · s split {share}%"), Slot::Title, Slot::Focus));
             Rect { y: y + 1, height: tree_h as u16 - 1, ..area }
         };
         DockedHome { tree, condensed: true, list, list_total }

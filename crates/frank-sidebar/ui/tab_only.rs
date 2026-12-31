@@ -305,6 +305,10 @@ fn lane_view_takes(key: &KeyEvent) -> bool {
     if key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER) {
         return false;
     }
+    // Escape in the chat half of Home's split goes to the list first, so the chat stays open.
+    if key.code == KeyCode::Esc && lane_detail::focus_agents_list_from_chat() {
+        return true;
+    }
     if key.code == KeyCode::Esc {
         lane_detail::close();
     }
