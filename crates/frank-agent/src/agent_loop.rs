@@ -961,7 +961,7 @@ async fn stream_assistant_response(
                     return give_up_call(
                         error,
                         announced,
-                        carried.take(),
+                        carried.take().map(|held| held.prefix),
                         thinking_level,
                         context,
                         events,
@@ -1263,14 +1263,13 @@ async fn stream_assistant_response(
         let retry_after = match error.downcast_ref::<ProviderError>() {
             Some(provider) if !shown && provider.is_retryable() => provider.retry_after,
             _ => {
-                return give_up_call(
-                    error,
-                    announced,
-                    carried.take(),
-                    thinking_level,
-                    context,
-                    events,
-                );
+                // The text this attempt showed stays with the carried text, as a dropped stream keeps it.
+                let kept = match (carried.take(), partial) {
+                    (Some(held), Some(partial)) => Some(merge_reply(&held.prefix, partial)),
+                    (Some(held), None) => Some(held.prefix),
+                    (None, partial) => partial,
+                };
+                return give_up_call(error, announced, kept, thinking_level, context, events);
             }
         };
         if !can_retry {
@@ -1304,7 +1303,7 @@ async fn stream_assistant_response(
             return give_up_call(
                 error,
                 announced,
-                carried.take(),
+                carried.take().map(|held| held.prefix),
                 thinking_level,
                 context,
                 events,
@@ -1344,7 +1343,7 @@ async fn stream_assistant_response(
                 return give_up_call(
                     error,
                     announced,
-                    carried.take(),
+                    carried.take().map(|held| held.prefix),
                     thinking_level,
                     context,
                     events,
@@ -2059,25 +2058,25 @@ fn give_up(error: anyhow::Error, announced: u32, events: &Events<'_>) -> anyhow:
     error
 }
 
-/// Ends a model call that failed for good. A reply already carried ends as an `Error` reply with
-/// its text, as a dropped stream does, so the text on screen stays in the transcript. Without one,
-/// the error propagates.
+/// Ends a model call that failed for good. A reply kept from the call's shown text ends as an `Error`
+/// reply with its text, as a dropped stream does, so the text on screen stays in the transcript. Without
+/// one, the error propagates.
 fn give_up_call(
     error: anyhow::Error,
     announced: u32,
-    carried: Option<Carried>,
+    kept: Option<AssistantMessage>,
     level: ThinkingLevel,
     context: &mut Context,
     events: &Events<'_>,
 ) -> Result<AssistantMessage> {
     let error = give_up(error, announced, events);
-    let Some(held) = carried else {
+    let Some(prefix) = kept else {
         return Err(error);
     };
     let reply = AssistantMessage {
         stop_reason: StopReason::Error,
         error_message: Some(format!("{error:#}")),
-        ..held.prefix
+        ..prefix
     };
     finish_call(reply.clone(), true, level, context, events);
     Ok(reply)
