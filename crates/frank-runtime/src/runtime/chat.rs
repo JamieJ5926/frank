@@ -6244,6 +6244,89 @@ impl Chat {
         messages.iter().filter_map(queued_input).map(|(text, _)| text).collect()
     }
 
+    /// The customType of the session entry that records the chat's queued steer texts. Its content
+    /// is `{"steers": [text, ...]}`, each text masked as the loop masks it before the transcript
+    /// holds it, so a steer the loop has not drained yet survives a daemon kill.
+    pub const QUEUED_STEERS_ENTRY: &'static str = "queued_steers";
+
+    /// Records the queued steer texts in the session transcript, masked as the loop masks them. A
+    /// lane send calls this right after a steer is queued; a later record replaces an earlier one.
+    /// A fresh session whose first conversation message has not been pushed yet is written now, so
+    /// the record is in the session file and not only in memory. Returns the record's entry id.
+    pub fn record_queued_steers(&self) -> Result<String> {
+        let (steers, _) = self.queued_texts();
+        let masked: Vec<String> = steers.iter().map(|text| self.mask_for_transcript(text)).collect();
+        let content = serde_json::json!({ "steers": masked }).to_string();
+        let mut session = self.session.borrow_mut();
+        let id = session.append_custom(Self::QUEUED_STEERS_ENTRY, &content)?;
+        if !session.is_flushed() {
+            session.persist_now()?;
+        }
+        Ok(id)
+    }
+
+    /// Queues again every steer the newest `queued_steers` record on the branch lists that no user
+    /// message on the branch after that record carries, so a lane resumed after a kill delivers a
+    /// recorded steer the loop had not drained yet exactly once. Returns how many were queued.
+    pub fn recover_queued_steers(&self) -> Result<usize> {
+        let mut pending: Vec<String> = Vec::new();
+        {
+            let session = self.session.borrow();
+            let entries = session.entries_of_kinds(true, |kind| {
+                matches!(kind, Kind::Unknown | Kind::Message(Role::User))
+            })?;
+            for entry in entries {
+                match entry.as_ref() {
+                    SessionEntry::Unknown(unknown)
+                        if unknown.kind == "custom"
+                            && unknown.rest.get("customType").and_then(Value::as_str)
+                                == Some(Self::QUEUED_STEERS_ENTRY) =>
+                    {
+                        let Some(content) = unknown.rest.get("content").and_then(Value::as_str) else {
+                            continue;
+                        };
+                        let Ok(value) = serde_json::from_str::<Value>(content) else {
+                            continue;
+                        };
+                        let Some(steers) = value.get("steers").and_then(Value::as_array) else {
+                            continue;
+                        };
+                        pending = steers
+                            .iter()
+                            .filter_map(|steer| steer.as_str().map(str::to_owned))
+                            .collect();
+                    }
+                    SessionEntry::Message(entry) => {
+                        if let Message::User(user) = &entry.message {
+                            let text = user_message_text(&user.content);
+                            if let Some(at) = pending.iter().position(|queued| queued == &text) {
+                                pending.remove(at);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let count = pending.len();
+        for text in pending {
+            self.queue_admitted_steer(&text);
+        }
+        Ok(count)
+    }
+
+    /// `text` masked the way the loop masks a message before it reaches the agent and the
+    /// transcript: with the masking the chat's own agent holds, so the record's text is the text
+    /// the loop will append.
+    fn mask_for_transcript(&self, text: &str) -> String {
+        self.agent.mask_text(text)
+    }
+
+    /// The failed transcript write of this chat's session that no later write has made good.
+    pub fn transcript_write_error(&self) -> Option<String> {
+        self.session.borrow().write_error()
+    }
+
     /// Whether the active branch holds a user or assistant message, or a `bash_execution` run.
     pub fn has_conversation(&self) -> Result<bool> {
         self.session.borrow().has_conversation()

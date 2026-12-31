@@ -59,6 +59,8 @@ A lane stops taking sends when its turn ends and nothing will wake it, before it
 
 A steer the daemon accepts for a lane whose chat is not built yet is delivered, in the order sent, once the chat exists; it is admitted only at send, so a lower `daemon.maxQueuedSteers` or `daemon.maxQueuedSteerBytes` in the chat's own settings does not refuse it then.
 
+What `sent` promises, for `frank lane send` to a lane on this machine whose chat is built: the steer was queued and its masked text was recorded in the lane's session transcript: the command waits until the transcript writer has processed that record, and answers an error if the write failed, so a daemon that is killed or restarted before the lane's next model request does not lose it. A lane resumed from that transcript queues the steer again and delivers it exactly once; a steer that already appears as a user message after its record is not queued again. If the record's write fails, the command answers an error instead of `sent`, and the lane keeps the steer in memory as before. A steer accepted before the lane's chat is built, or forwarded to another machine, still answers `sent` from memory (the other machine's answer comes later as a notice), so those two are not yet covered by this promise.
+
 ## A lane that stops without yield
 
 A yield seat that stops with plain text instead of calling `yield` is nudged, unless its first stop already

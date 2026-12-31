@@ -195,6 +195,11 @@ impl LaneRuntime {
             .map(|axis| budget::grace_message(axis))
             .partition(|warning| queued.contains(warning));
         chat.clear_queued(&unread, &[]);
+        if !unread.is_empty()
+            && let Err(error) = chat.record_queued_steers()
+        {
+            eprintln!("frank-daemon: lane {lane}: steer record not refreshed after withdrawing a warning: {error}");
+        }
         if read.is_empty() || others {
             return;
         }

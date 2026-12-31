@@ -2120,6 +2120,15 @@ impl LaneRuntime {
                 )
                 .await?,
             );
+            // A steer the transcript records but no user message after the record carries was
+            // accepted and never drained: queue it again so this run delivers it once. It goes
+            // before `attach`, so steers sent while the chat was not built yet (newer) queue
+            // after the recorded ones.
+            if resume.is_some()
+                && let Err(error) = chat.recover_queued_steers()
+            {
+                eprintln!("frank-daemon: lane {lane}: recorded steers not recovered: {error:#}");
+            }
             self.attach(lane, Rc::clone(&chat));
             // A move made while the chat was built is on the row only.
             let (mut pinned, mut level) = (model.map(str::to_owned), *thinking);

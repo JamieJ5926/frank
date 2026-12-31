@@ -3437,17 +3437,39 @@ impl SessionManager {
         TranscriptWriter::global().sync();
     }
 
+    /// Whether the session's file has been written. A fresh session keeps its entries in memory
+    /// until its first conversation message, or until `persist_now` writes them.
+    pub fn is_flushed(&self) -> bool {
+        self.flushed
+    }
+
+    /// Writes a fresh session's file now, header and every buffered entry, even when no
+    /// conversation entry is among them yet, so a record that must outlive the process (a queued
+    /// steer) is on disk before its caller is told it was accepted. Later appends queue as usual.
+    /// Does nothing when the file is already written.
+    pub fn persist_now(&mut self) -> Result<()> {
+        if self.flushed {
+            return Ok(());
+        }
+        self.persist_with(true)
+    }
+
     /// Prepares the entry just pushed for writing: takes the lease and adopts a grown tail, or on
     /// the first write writes the header and all buffered entries. Later appends are queued by
     /// `append_last_entry` so the transcript write happens on the background writer thread. Until
     /// the session holds a user or assistant message or a `bash_execution` run, entries stay in
     /// memory and no file is created.
     fn persist(&mut self) -> Result<()> {
+        self.persist_with(false)
+    }
+
+    /// [`Self::persist`]; `force` writes the buffered entries even when none is a conversation entry.
+    fn persist_with(&mut self, force: bool) -> Result<()> {
         self.check_lease_owner()?;
         let Some(path) = self.file.as_deref().map(plain_path) else {
             return Ok(());
         };
-        if !self.flushed && !self.slots.iter().any(|slot| slot.head.kind.is_conversation()) { return Ok(()); }
+        if !force && !self.flushed && !self.slots.iter().any(|slot| slot.head.kind.is_conversation()) { return Ok(()); }
         if let Some(parent) = path.parent() {
             create_dir_all_private(parent)
                 .with_context(|| format!("creating session directory {}", parent.display()))?;

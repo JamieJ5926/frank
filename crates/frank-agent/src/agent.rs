@@ -566,6 +566,15 @@ impl Agent {
         }
     }
 
+    /// `text` masked with the secret masking this agent's own events go through, so a record
+    /// written ahead of the loop's append masks the same values it will.
+    pub fn mask_text(&self, text: &str) -> String {
+        match self.secrets.as_ref() {
+            Some(secrets) => secrets.obfuscate(text),
+            None => text.to_owned(),
+        }
+    }
+
     /// Lends the transcript's messages to `read` without copying (`state()` copies them). Call
     /// between runs: a run takes the transcript's messages while it runs.
     pub fn with_messages<R>(&self, read: impl FnOnce(&[Message]) -> R) -> R {

@@ -1204,7 +1204,7 @@ async fn serve<T: Transport>(
         }
         Op::LaneSend(commands::lane_send::LaneSend { lane, text }) => {
             let mark = write_mark(daemon);
-            match daemon.lanes().send(&lane, &text) {
+            match daemon.lanes().send_acked(&lane, &text).await {
                 Ok(()) => match stored(daemon, mark, std::slice::from_ref(&lane)).await {
                     Ok(()) => ServerMsg::LaneSent { id },
                     Err(error) => wire_error(Some(id), None, format!("the message was sent to {lane}, but {error}")),

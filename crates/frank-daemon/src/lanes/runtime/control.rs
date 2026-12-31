@@ -418,11 +418,49 @@ impl LaneRuntime {
         lane: &str,
         text: &str,
     ) -> Result<(), String> {
+        self.send_from_recorded(sender, lane, text).map(|_| ())
+    }
+
+    /// Steer a running lane like [`Self::send`] and wait until the steer is recorded in the lane's
+    /// session transcript, so a caller told the message was sent keeps it across a daemon kill. A
+    /// lane whose chat is not built yet has no transcript to record in: its steer stays in memory
+    /// as before, and the wait is only what the lane row's save already was.
+    pub async fn send_acked(self: &Rc<Self>, lane: &str, text: &str) -> Result<(), String> {
+        let Some((chat, record_error)) = self.send_from_recorded(None, lane, text)? else {
+            return Ok(());
+        };
+        if let Some(error) = record_error {
+            return Err(format!("the steer to {lane}: {error}"));
+        }
+        if !frank_session::session::store::transcript_written().await {
+            return Err(format!(
+                "the steer to {lane} is queued, but its transcript record was not written"
+            ));
+        }
+        match chat.transcript_write_error() {
+            Some(error) => Err(format!(
+                "the steer to {lane} is queued, but its transcript record failed: {error}"
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// [`Self::send_from`], returning the lane's chat when the steer went into it, so its transcript
+    /// record is the one a caller waits for, and the record's failure when the steer was queued but
+    /// its record was not written. Queue admission alone decides the result of the synchronous
+    /// send: a steer the chat accepted stays queued, and only the acknowledgement that waits on
+    /// the record (`send_acked`) reports a record failure to its caller.
+    fn send_from_recorded(
+        self: &Rc<Self>,
+        sender: Option<&str>,
+        lane: &str,
+        text: &str,
+    ) -> Result<Option<(Rc<Chat>, Option<String>)>, String> {
         if let Some(refusal) = pause_refusal(&self.daemon_dir) {
             return Err(refusal);
         }
         if let Some(sent) = self.forward_send(sender, lane, text) {
-            return sent;
+            return sent.map(|()| None);
         }
         // `None`: the text goes to the lane. `Some(true)`: a cancelled or failed hold, or a lane whose turn is
         // over while its run still settles or records a restart survivor's result: no turn reads the text, so
@@ -436,9 +474,9 @@ impl LaneRuntime {
         };
         match hold {
             Some(true) => {
-                let sent = Err(self.not_running(lane));
-                self.note_send(lane, text, &sent);
-                return sent;
+                let error = self.not_running(lane);
+                self.note_send(lane, text, &Err(error.clone()));
+                return Err(error);
             }
             // A wake runs before the text is queued, so a wake the daemon cannot start is the send's
             // error and the sender is not told a text was delivered that sits in no reader's buffer.
@@ -452,9 +490,19 @@ impl LaneRuntime {
             match live.get_mut(lane) {
                 Some(lane_live) => {
                     if let Some(chat) = &lane_live.chat {
+                        // The steer's transcript record is what makes the send durable: a resumed
+                        // lane re-queues what the record lists and the transcript lacks.
                         chat.steer(text)
-                            .map(|_| ())
                             .map_err(|refused| refused.to_string())
+                            .map(|_| {
+                                let record_error = chat.record_queued_steers().err().map(|error| {
+                                    format!("the steer is queued, but its transcript record failed: {error}")
+                                });
+                                if let Some(error) = &record_error {
+                                    eprintln!("frank-daemon: lane {lane}: {error}");
+                                }
+                                Some((Rc::clone(chat), record_error))
+                            })
                     } else {
                         self.pre_chat_steer(&lane_live.steer_host, text)
                             .and_then(|queued| {
@@ -474,12 +522,13 @@ impl LaneRuntime {
                                     .map(|()| lane_live.pending.push(queued))
                                     .map_err(|refused| refused.to_string())
                             })
+                            .map(|()| None)
                     }
                 }
                 None => Err(self.not_live(lane)),
             }
         };
-        self.note_send(lane, text, &sent);
+        self.note_send(lane, text, &sent.as_ref().map(|_| ()).map_err(Clone::clone));
         sent
     }
 
