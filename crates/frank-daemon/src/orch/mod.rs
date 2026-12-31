@@ -1020,8 +1020,12 @@ impl Orch {
         } else {
             "settled"
         };
-        *self.successor_cache.get_mut() = None;
-        // One instant for the settle: the day it counts toward and its `settled_at` both come from it.
+        // A settled lane with no session file stops standing in as the row a later lane continues from
+        // (`successor_map`); one with a session file is in the map before and after its settle, so the
+        // map is kept for the lanes still settling.
+        if self.lanes.get(lane).is_some_and(|entry| entry.transcript.is_none()) {
+            *self.successor_cache.get_mut() = None;
+        }
         let settled = SystemTime::now();
         // What the workflow check reads, owned: it runs off the loop.
         let mut checked = None;
@@ -1760,6 +1764,13 @@ impl Orch {
     /// a successor.
     pub fn successor_of(&self, lane: &str) -> Option<String> {
         self.successors().get(lane).cloned()
+    }
+
+    /// Whether a later roster row continues `lane`, the question `successors().contains_key(lane)`
+    /// answers, without building the whole map: one scan of the rows after it. A settle asks this of
+    /// every lane it ends, and while rows retire every settle the kept map is rebuilt.
+    pub fn has_successor(&self, lane: &str) -> bool {
+        successor_in(self.order.iter().filter_map(|id| self.lanes.get(id)), lane).is_some()
     }
 
     /// The successor of every lane that has one, keyed by lane id: the answer [`successor_of`] gives

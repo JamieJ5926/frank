@@ -3,7 +3,6 @@
 //! loop waits on none of it.
 
 use super::*;
-use crate::lanes::runtime::turn::project_landing;
 
 /// What [`LaneRuntime::start_facts`] read and wrote.
 pub(super) struct StartFacts {
@@ -85,6 +84,7 @@ impl LaneRuntime {
         cwd: &Path,
         workspace: Option<&LaneWorkspace>,
         review_seat: &str,
+        project: anyhow::Result<Option<(PathBuf, frank_settings::factory::FactorySettings)>>,
     ) -> impl FnOnce() -> Result<String, String> + Send + 'static + use<> {
         let (row_branch, top_level) = self
             .orch
@@ -121,7 +121,7 @@ impl LaneRuntime {
                 if task_settings.car_gated {
                     // No gate clause: the land car gates this head.
                 } else if !lands_by_script
-                    && let Some((_, factory)) = project_landing(&lane_dir)
+                    && let Some((_, factory)) = project
                         .map_err(|error| format!("reading the project's settings: {error:#}"))?
                 {
                     // A plain project that lands here is checked and reviewed by the daemon's own seat.

@@ -1490,10 +1490,14 @@ impl LaneRuntime {
         // The brief says where a write lane edits only now that the tree is allocated: a skeleton
         // cannot tell a lane's own worktree from a parent lane's, whose branch the lane would also
         // see. A read-only lane's skeleton already says it changes nothing.
-        let section = (rendered && write).then(|| {
-            let review_seat = &live.settings().get::<LanesSettings>().review_seat;
-            self.lane_section(&lane, agent.as_deref(), &cwd, workspace.as_ref(), review_seat)
-        });
+        let section = if rendered && write {
+            let review_seat = live.settings().get::<LanesSettings>().review_seat.clone();
+            let lane_dir = workspace.as_ref().map_or(cwd.as_path(), |workspace| workspace.cwd());
+            let project = self.project_landing(lane_dir).await;
+            Some(self.lane_section(&lane, agent.as_deref(), &cwd, workspace.as_ref(), &review_seat, project))
+        } else {
+            None
+        };
         // The last wait before the run's task exists. The two checks below come after it: an await between
         // them and the launch would let a cancel that lands there start the lane anyway.
         let (workspace, facts) = tokio::task::spawn_blocking(self.start_facts(&lane, workspace, write, section))

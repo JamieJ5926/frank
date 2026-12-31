@@ -1056,10 +1056,11 @@ async fn serve<T: Transport>(
                             .map(|entry| (entry.id().to_owned(), entry.job_summaries()))
                             .collect::<Vec<_>>()
                     });
-                    daemon.apply_settings_edits().await;
-                    let mut lanes = daemon
+                    let sessions = crate::lanes::agent_tree::sessions(daemon.registry());
+                    let ledgers = daemon.lanes().ledger_dirs();
+                    let (mut lanes, delivered) = daemon
                         .lanes()
-                        .rows(&crate::lanes::agent_tree::sessions(daemon.registry()))
+                        .list_rows(&sessions, Arc::clone(&daemon.process_settings), ledgers)
                         .await;
                     if let Some(sessions) = job_sessions {
                         lanes.extend(crate::lanes::agent_tree::job_rows(
@@ -1086,13 +1087,8 @@ async fn serve<T: Transport>(
                                 && !row.lane.contains('/')
                         });
                     }
-                    // Which settled lanes' results reached their launcher, by the ledgers, read off the serve thread.
-                    let ledgers = daemon.lanes().ledger_dirs();
-                    let delivered = crate::lanes::runtime::on_own_thread("frank-lanes-delivered", move || {
-                        crate::panel_reads::delivered_lanes(&ledgers)
-                    })
-                    .await
-                    .unwrap_or_default();
+                    // Which settled lanes' results reached their launcher, by the ledgers read with the list's
+                    // other disk inputs off the serve thread.
                     for row in &mut lanes {
                         row.delivered = row.state.is_settled() && delivered.contains(&row.lane);
                     }

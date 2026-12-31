@@ -153,6 +153,7 @@ impl LaneRuntime {
             windows: RefCell::new(BTreeMap::new()),
             usage_base: RefCell::new(BTreeMap::new()),
             hosts: RefCell::new(HashMap::new()),
+            host_sweep_at: Cell::new(std::time::Instant::now()),
             read_settings,
             host_loads: RefCell::new(HashMap::new()),
             ssh_polls: crate::ssh_polls::SshPolls::default(),
@@ -281,9 +282,14 @@ impl LaneRuntime {
         key: &HostKey,
     ) -> anyhow::Result<Option<(InputStamp, Arc<Shared>)>> {
         let poll = self.settings.reload().poll;
+        let sweep = self.host_sweep_at.get().elapsed() >= poll;
         let (keys, entry, due) = {
             let mut hosts = self.hosts.borrow_mut();
-            let keys = hosts.keys().cloned().collect::<Vec<HostKey>>();
+            let keys = if sweep {
+                hosts.keys().cloned().collect::<Vec<HostKey>>()
+            } else {
+                Vec::new()
+            };
             let entry = hosts.get(key).cloned();
             let due = entry.as_ref().is_some_and(|(_, _, checked)| checked.elapsed() >= poll);
             // Claim the walk before awaiting so a spawn that starts meanwhile sees a fresh entry.
@@ -292,6 +298,14 @@ impl LaneRuntime {
             }
             (keys, entry, due)
         };
+        if sweep {
+            self.host_sweep_at.set(Instant::now());
+        }
+        // A fresh entry with no sweep due answers here: no blocking task, no await, so a burst of lanes
+        // settling at once does not fill the blocking pool with cache lookups.
+        if !sweep && !due {
+            return Ok(entry.map(|(stamp, shared, _)| (stamp, shared)));
+        }
         let probe = entry.clone();
         let (dead, fresh) = tokio::task::spawn_blocking(move || {
             let dead: Vec<HostKey> = keys

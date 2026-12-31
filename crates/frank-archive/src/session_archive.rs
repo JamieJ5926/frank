@@ -85,7 +85,7 @@ use lane_run::{LaneInput, LaneRun, backfill_lane_facts, delete_left_behind_revie
 pub use lane_run::LaneRepair;
 use review::{backfill_lane_reports, backfill_ready_shas, backfill_review_runs, store_run_windows, write_granted_ids}; use verdicts::backfill_lane_verdicts; pub use verdicts::{ingest_lane_report, ingest_verdict_lane};
 pub use review::{HeadReviewBlocker, HeadReviewOutcome, HeadReviewUnresolved, ReviewIngestOutcome, full_sha, full_sha_in, head_has_review_row, head_review_blocker, head_review_blocker_donor, head_review_blocker_fallback, head_review_outcome, head_sha_of, ingest_review_lane, ingest_review_run, ingest_review_run_deadline, reported_head};
-pub use asks::{record_entry, record_one, repeat_siblings}; pub use lane_settle::mark_lane_settled;
+pub use asks::{record_entry, record_one, repeat_siblings}; pub use lane_settle::{SettledMark, mark_lane_settled, mark_lanes_settled};
 pub use review::{review_head, transcript_head, transcript_report};
 pub use search::{Hit, recall, recall_block, search, search_docs_under};
 use tool_rows::{answers_unseen_call, backfill_root_tool_rows, insert_tool_rows, mark_tool_indexed, stored_lane, tool_call_rows, transcripts_without_tool_rows, write_tool_rows};

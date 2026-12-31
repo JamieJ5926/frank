@@ -820,6 +820,10 @@ pub struct LaneRuntime {
     disk_short: Cell<bool>,
     /// One config generation per (cwd, profile, trust) across this daemon's lanes (`host_shared`).
     hosts: RefCell<HostGenerations>,
+    /// When the dead host-key sweep last ran (`cached_host_off_thread`): a lane worktree's key is dropped
+    /// when its directory is gone, and sweeping once per reload poll instead of on every lookup keeps a
+    /// burst of 1,000 lanes from stating every key of every lane on each lookup.
+    host_sweep_at: Cell<std::time::Instant>,
     /// The settings last read per directory, for a start while a settings file does not load.
     read_settings: ReadSettings,
     /// The host keys a lane is loading now, with the notify its waiters sleep on (`host_shared_off_thread`).

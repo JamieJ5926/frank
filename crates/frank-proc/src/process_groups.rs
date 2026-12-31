@@ -997,7 +997,7 @@ pub fn stop_lane_processes(scope: &str, lane: &str, grace: Duration) -> (Vec<Sto
     let process_marker = format!("{LANE_PROCESS_MARKER}={}", process_mark(scope, lane));
     let token = owner_token_path(scope, lane);
     let (stopped, table_complete) =
-        lane_descendants::collect(&marker, &scope_marker, &process_marker, &token);
+        lane_descendants::collect(scope, lane, &marker, &scope_marker, &process_marker, &token);
     if stopped.is_empty() {
         if table_complete {
             remove_owner_token(scope, lane);

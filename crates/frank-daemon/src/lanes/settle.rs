@@ -12,7 +12,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use frank_archive::claim_check::{GateLedger, GateOutcome, RefuseReason};
@@ -21,6 +21,7 @@ use frank_archive::session_archive::job_labels::{LabelInputs, label_ended_job};
 use frank_archive::session_archive::lane_facts::{
     self, GateStatus, LaneFacts, LandStatus, QueuedWrite, SettleReason,
 };
+use frank_fs::ordered_writer::OrderedWriter;
 use frank_lanes::children::{ENDED_WITHOUT_YIELD, ENDED_WITHOUT_YIELD_REPORT_KEPT, without_length_cut};
 use frank_proc::process_groups::{Pgid, kill_group, term_group};
 use frank_archive::session_archive;
@@ -52,7 +53,7 @@ pub fn keep_if_revivable(
             row.state,
             LaneState::Completed | LaneState::Failed | LaneState::Cancelled | LaneState::Budget
         )
-    }) && !orch.successors().contains_key(lane);
+    }) && !orch.has_successor(lane);
     if ended && orch.worktree_due(lane, std::time::SystemTime::now()) {
         let project = orch.lane(lane).and_then(|row| row.project.clone());
         retire_verify_scratch(scratch_root, lane, project.as_deref());
@@ -320,10 +321,23 @@ fn record_of(row: &Lane, state: LaneState) -> session_archive::LaneRecord {
     }
 }
 
-/// Held while one job is labelled: a restart or a cancel ends many lanes at once, and each reads whole transcripts.
-static LABELLING: Mutex<()> = Mutex::new(());
+/// The one thread that labels ended jobs, started on first use. A restart or a cancel ends many
+/// lanes at once, and each job reads whole transcripts, so the jobs run one at a time on one
+/// thread instead of each on a thread of its own.
+fn label_writer() -> Option<&'static OrderedWriter> {
+    static WRITER: OnceLock<Option<OrderedWriter>> = OnceLock::new();
+    WRITER
+        .get_or_init(|| {
+            OrderedWriter::start("frank-job-labels")
+                .inspect_err(|error| {
+                    eprintln!("frank-daemon: cannot start the job labels thread: {error}");
+                })
+                .ok()
+        })
+        .as_ref()
+}
 
-/// Labels the job `lane` once it ended, on a thread of its own that no settle waits for. `ending` is the state a settle
+/// Labels the job `lane` once it ended, on one thread that no settle waits for. `ending` is the state a settle
 /// is about to give a row that still says running: the lanes under it are read before that settle, which can retire them
 /// from the roster. A lane that is no job writes nothing. A daemon that stops before the write leaves it to the next
 /// archive pass, which labels every job whose lanes changed.
@@ -356,8 +370,11 @@ pub fn record_job_labels(
     let reviewer_seat = settings.get::<LanesSettings>().review_seat.clone();
     let trunk = frank_settings::land::trunk_ref(settings);
     let named = lane.to_owned();
-    let spawned = std::thread::Builder::new().name("frank-job-labels".to_owned()).spawn(move || {
-        let _one = LABELLING.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(writer) = label_writer() else {
+        eprintln!("frank-daemon: lane {lane} job labels: the labels thread could not start");
+        return;
+    };
+    let queued = writer.submit(move || {
         let labelled = index.path().and_then(|metrics_db| {
             let inputs = LabelInputs { metrics_db: &metrics_db, repos: &repos, trunk: Some(&trunk) };
             archive_write(&agent_dir, &search, |conn, _, _| {
@@ -374,8 +391,8 @@ pub fn record_job_labels(
             eprintln!("frank-daemon: lane {named} job labels: {error:#}");
         }
     });
-    if let Err(error) = spawned {
-        eprintln!("frank-daemon: lane {lane} job labels: {error}");
+    if queued.is_err() {
+        eprintln!("frank-daemon: lane {lane} job labels: the labels thread is gone");
     }
 }
 
@@ -441,12 +458,200 @@ fn started_ms_of(started_at: Option<u64>) -> Option<i64> {
     started_at.map(|secs| i64::try_from(secs.saturating_mul(1000)).unwrap_or(i64::MAX))
 }
 
+/// One lane's settle state on its way to the settle state writer thread.
+struct SettleStateWrite {
+    path: PathBuf,
+    busy_timeout_ms: u64,
+    lane: String,
+    transcript: PathBuf,
+    workspace: String,
+    state: LaneState,
+    started_ms: Option<i64>,
+    now_ms: i64,
+    verifier: bool,
+    record: session_archive::LaneRecord,
+    verifier_seat: String,
+    report_page_bytes: usize,
+    reply: tokio::sync::oneshot::Sender<Result<Option<String>, String>>,
+}
+
+/// Lanes one settle state transaction marks. A burst ends many lanes at once, and one commit (with its
+/// fsync) per batch of this size writes them all.
+const SETTLE_STATE_BATCH: usize = 128;
+
+/// The settle state writer of the archive at each path, started on first use. A restart or a cancel
+/// ends many lanes at once: in place of a task per lane on the blocking pool, each contending for
+/// the archive's write lock, one thread per archive opens it once and marks the lanes in batches,
+/// in the order they settled.
+static SETTLE_STATE_WRITERS: OnceLock<
+    std::sync::Mutex<Vec<(PathBuf, tokio::sync::mpsc::UnboundedSender<SettleStateWrite>)>>,
+> = OnceLock::new();
+
+/// The sender of the settle state writer for the archive at `path`, starting the thread if needed.
+fn settle_state_sender(path: &Path) -> Option<tokio::sync::mpsc::UnboundedSender<SettleStateWrite>> {
+    let mut writers = SETTLE_STATE_WRITERS
+        .get_or_init(|| std::sync::Mutex::new(Vec::new()))
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if let Some((_, sender)) = writers.iter().find(|(known, _)| known == path) {
+        return Some(sender.clone());
+    }
+    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+    let owned = path.to_path_buf();
+    match std::thread::Builder::new()
+        .name("frank-settle-state".to_owned())
+        .spawn(move || run_settle_state_writer(owned, receiver))
+    {
+        Ok(_) => {
+            writers.push((path.to_path_buf(), sender.clone()));
+            Some(sender)
+        }
+        Err(error) => {
+            eprintln!("frank-daemon: cannot start the settle state thread: {error}");
+            None
+        }
+    }
+}
+
+/// The writer's loop: drain what is queued (up to [`SETTLE_STATE_BATCH`]), mark the plain lanes in one
+/// transaction on the kept connection, and write a verifier lane through the verdict ingest in arrival
+/// order. A locked archive keeps the batch and retries until its budget runs out.
+fn run_settle_state_writer(path: PathBuf, mut receiver: tokio::sync::mpsc::UnboundedReceiver<SettleStateWrite>) {
+    while let Some(first) = receiver.blocking_recv() {
+        let mut batch = vec![first];
+        while batch.len() < SETTLE_STATE_BATCH {
+            match receiver.try_recv() {
+                Ok(item) => batch.push(item),
+                Err(_) => break,
+            }
+        }
+        let mut plain: Vec<SettleStateWrite> = Vec::new();
+        for item in batch {
+            if item.verifier {
+                flush_settle_states(&path, &mut plain);
+                write_verifier_state(item);
+            } else {
+                plain.push(item);
+            }
+        }
+        flush_settle_states(&path, &mut plain);
+    }
+}
+
+/// Marks every plain lane in `items` settled in one transaction, then writes each one's report from
+/// its final transcript (`session_archive::ingest_lane_report`), and answers each. A lane whose report
+/// write finds the archive locked fails the whole attempt so [`archive_write_kept`] retries the batch.
+fn flush_settle_states(path: &Path, items: &mut Vec<SettleStateWrite>) {
+    if items.is_empty() {
+        return;
+    }
+    let batch = std::mem::take(items);
+    let busy_timeout_ms = batch[0].busy_timeout_ms;
+    let transcripts: Vec<String> = batch
+        .iter()
+        .map(|item| item.transcript.to_string_lossy().into_owned())
+        .collect();
+    let marks: Vec<session_archive::SettledMark<'_>> = batch
+        .iter()
+        .zip(&transcripts)
+        .map(|(item, transcript)| session_archive::SettledMark {
+            lane: &item.lane,
+            transcript,
+            workspace: &item.workspace,
+            state: item.state.as_str(),
+            started_ms: item.started_ms,
+            settled_ms: item.now_ms,
+        })
+        .collect();
+    let written = archive_write_kept(path, busy_timeout_ms, |conn, _, recap| {
+        session_archive::mark_lanes_settled(conn, &marks)?;
+        let mut outcomes: Vec<anyhow::Result<()>> = Vec::with_capacity(batch.len());
+        for item in &batch {
+            recap(conn)?;
+            let outcome = session_archive::ingest_lane_report(
+                conn,
+                &item.lane,
+                &item.transcript,
+                Some(&item.record),
+                item.report_page_bytes,
+            );
+            match outcome {
+                Err(error)
+                    if session_archive::LostCause::of_error(&error)
+                        == Some(session_archive::LostCause::DatabaseLock) =>
+                {
+                    return Err(error);
+                }
+                other => outcomes.push(other),
+            }
+        }
+        Ok(outcomes)
+    });
+    match written {
+        Ok(outcomes) => {
+            for (item, outcome) in batch.into_iter().zip(outcomes) {
+                let _ = item.reply.send(outcome.map(|()| None).map_err(|error| format!("{error:#}")));
+            }
+        }
+        Err(error) => {
+            let message = format!("{error:#}");
+            for item in batch {
+                let _ = item.reply.send(Err(message.clone()));
+            }
+        }
+    }
+}
+
+/// Marks a verifier lane settled and writes its verdict row and report onto the archive.
+fn write_verifier_state(item: SettleStateWrite) {
+    let SettleStateWrite {
+        path,
+        busy_timeout_ms,
+        lane,
+        transcript,
+        workspace,
+        state,
+        started_ms,
+        now_ms,
+        verifier: _,
+        record,
+        verifier_seat,
+        report_page_bytes,
+        reply,
+    } = item;
+    let written = archive_write_kept(&path, busy_timeout_ms, |conn, _, recap| {
+        recap(conn)?;
+        session_archive::mark_lane_settled(
+            conn,
+            &lane,
+            &transcript.to_string_lossy(),
+            &workspace,
+            state.as_str(),
+            started_ms,
+            now_ms,
+        )?;
+        recap(conn)?;
+        session_archive::ingest_verdict_lane(
+            conn,
+            &lane,
+            &transcript,
+            Some(&record),
+            &verifier_seat,
+            frank_tools_lanes::tools::task::brief_check::playbook_of,
+            report_page_bytes,
+        )
+    });
+    let _ = reply.send(written.map_err(|error| format!("{error:#}")));
+}
+
 /// Writes the state a lane settled with onto its `lane_runs` row, for every seat: the archive pass
 /// refreshes that row only on its interval, so until then it would read `running`. A lane with no
 /// transcript has no row the pass could refresh from; the pass writes it from the lane's record.
 /// Every settled lane gets its `lane_runs.report` written here from its final transcript
 /// (`session_archive::ingest_lane_report`). A verifier lane also gets its `verdict` row
-/// (`session_archive::ingest_verdict_lane`), and a PASS head is queued on its own thread.
+/// (`session_archive::ingest_verdict_lane`), and a PASS head is queued on its own thread. The
+/// write runs on the settle state thread ([`settle_state_sender`]), and the settle still waits for
+/// its result.
 pub async fn record_settle_state(
     orch: &Rc<RefCell<Orch>>,
     agent_dir: PathBuf,
@@ -465,53 +670,47 @@ pub async fn record_settle_state(
     // The main checkout first: the queue scripts are looked up from it.
     let repo_dir = row.project.clone().or_else(|| row.cwd.clone());
     let named = lane.clone();
-    let written = tokio::task::spawn_blocking(move || {
-        let written = archive_write(&agent_dir, &search, |conn, _, recap| {
-            recap(conn)?;
-            session_archive::mark_lane_settled(
-                conn,
-                &lane,
-                &transcript.to_string_lossy(),
-                &workspace,
-                state.as_str(),
-                started_ms,
-                now_ms,
-            )?;
-            if !verifier {
-                recap(conn)?;
-                session_archive::ingest_lane_report(
-                    conn,
-                    &lane,
-                    &transcript,
-                    Some(&record),
-                    lanes.report_page_bytes,
-                )?;
-                return Ok(None);
-            }
-            recap(conn)?;
-            session_archive::ingest_verdict_lane(
-                conn,
-                &lane,
-                &transcript,
-                Some(&record),
-                &lanes.verifier_seat,
-                frank_tools_lanes::tools::task::brief_check::playbook_of,
-                lanes.report_page_bytes,
-            )
-        });
-        if let Ok(Some(sha)) = &written
-            && let Some(cwd) = repo_dir
-        {
-            let sha = sha.clone();
-            std::thread::spawn(move || session_archive::queue_ready_head(&agent_dir, &cwd, &sha));
+    let path = match session_archive::archive_path(&agent_dir, search.archive_path.as_deref()) {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("frank-daemon: lane {lane} settle state: {error:#}");
+            return;
         }
-        written
-    })
-    .await;
-    match written {
-        Ok(Ok(_)) => {}
-        Ok(Err(error)) => eprintln!("frank-daemon: lane {named} settle state: {error:#}"),
-        Err(error) => eprintln!("frank-daemon: settle state writer did not finish: {error}"),
+    };
+    let Some(sender) = settle_state_sender(&path) else {
+        eprintln!("frank-daemon: lane {lane} settle state: the settle state thread could not start");
+        return;
+    };
+    let (reply, ack) = tokio::sync::oneshot::channel();
+    let item = SettleStateWrite {
+        path,
+        busy_timeout_ms: search.archive_busy_timeout_ms,
+        lane,
+        transcript,
+        workspace,
+        state,
+        started_ms,
+        now_ms,
+        verifier,
+        record,
+        verifier_seat: lanes.verifier_seat.clone(),
+        report_page_bytes: lanes.report_page_bytes,
+        reply,
+    };
+    if sender.send(item).is_err() {
+        eprintln!("frank-daemon: lane {named} settle state writer did not finish");
+        return;
+    }
+    match ack.await {
+        Ok(Ok(sha)) => {
+            if let Some(sha) = sha
+                && let Some(cwd) = repo_dir
+            {
+                std::thread::spawn(move || session_archive::queue_ready_head(&agent_dir, &cwd, &sha));
+            }
+        }
+        Ok(Err(error)) => eprintln!("frank-daemon: lane {named} settle state: {error}"),
+        Err(_) => eprintln!("frank-daemon: lane {named} settle state writer did not finish"),
     }
 }
 
@@ -598,6 +797,75 @@ fn archive_write<T>(
                 return Err(error)
             }
             Err(error) => {
+                let Some(sleep) = BUDGET
+                    .checked_sub(started.elapsed())
+                    .and_then(|left| left.checked_sub(Duration::from_millis(100)))
+                    .filter(|left| !left.is_zero())
+                else {
+                    return Err(error);
+                };
+                std::thread::sleep(sleep.min(backoff));
+                backoff = (backoff * 2).min(MAX_BACKOFF);
+            }
+        }
+    }
+}
+
+// The settle state writer thread's open connection to the archive, kept between batches. Opening the
+// archive runs its pragmas and schema checks, tens of milliseconds per lane; at 1,000 lanes ending at
+// once that open, not the write, was the settle's wait. Only the one settle state thread calls this.
+// (`archive_write_kept` below explains the budget and retry it shares with `archive_write`.)
+thread_local! {
+    static SETTLE_STATE_CONN: std::cell::RefCell<Option<(PathBuf, session_archive::Connection)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// [`archive_write`] on this thread's kept connection (see [`SETTLE_STATE_CONN`]), with the same budget,
+/// re-capped busy timeout and retry on a locked archive. A locked or failed attempt drops the connection
+/// so the next attempt opens the archive afresh.
+fn archive_write_kept<T>(
+    path: &Path,
+    busy_timeout_ms: u64,
+    write: impl Fn(&session_archive::Connection, Instant, &dyn Fn(&session_archive::Connection) -> anyhow::Result<()>) -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    const BUDGET: Duration = Duration::from_secs(120);
+    const FIRST_BACKOFF: Duration = Duration::from_millis(250);
+    const MAX_BACKOFF: Duration = Duration::from_secs(5);
+    let started = Instant::now();
+    let deadline = started + BUDGET;
+    let mut backoff = FIRST_BACKOFF;
+    loop {
+        let remaining = BUDGET.saturating_sub(started.elapsed());
+        let busy_timeout_ms = busy_timeout_ms.min(u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX));
+        let recapped = |conn: &session_archive::Connection| -> anyhow::Result<()> {
+            let left = BUDGET.saturating_sub(started.elapsed());
+            let ms = busy_timeout_ms.min(u64::try_from(left.as_millis()).unwrap_or(u64::MAX));
+            conn.busy_timeout(Duration::from_millis(ms.min(i32::MAX as u64)))?;
+            Ok(())
+        };
+        let attempt = SETTLE_STATE_CONN.with(|held| -> anyhow::Result<T> {
+            let mut slot = held.borrow_mut();
+            if !matches!(slot.as_ref(), Some((open, _)) if open == path) {
+                *slot = None;
+                *slot = Some((path.to_path_buf(), session_archive::open(path, busy_timeout_ms)?));
+            }
+            let Some((_, conn)) = slot.as_ref() else {
+                anyhow::bail!("the settle state archive connection was not opened");
+            };
+            conn.busy_timeout(Duration::from_millis(busy_timeout_ms.min(i32::MAX as u64)))?;
+            write(conn, deadline, &recapped)
+        });
+        match attempt {
+            Ok(outcome) => return Ok(outcome),
+            Err(error)
+                if session_archive::LostCause::of_error(&error)
+                    != Some(session_archive::LostCause::DatabaseLock) =>
+            {
+                SETTLE_STATE_CONN.with(|held| *held.borrow_mut() = None);
+                return Err(error);
+            }
+            Err(error) => {
+                SETTLE_STATE_CONN.with(|held| *held.borrow_mut() = None);
                 let Some(sleep) = BUDGET
                     .checked_sub(started.elapsed())
                     .and_then(|left| left.checked_sub(Duration::from_millis(100)))

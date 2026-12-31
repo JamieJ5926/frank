@@ -31,62 +31,69 @@ pub(super) async fn sweep_lane(scope: String, lane: String, grace: Duration) -> 
         .unwrap_or(true)
 }
 
-/// The project `cwd` belongs to, when it lands here: its main checkout and that checkout's factory settings,
-/// when the factory is on with a check command. The settings are read from the main checkout, never the
-/// lane's worktree, so a lane cannot change the check that judges it. Blocking: the caller runs it off the
-/// daemon's thread or where it already blocks.
-pub(super) fn project_landing(cwd: &Path) -> anyhow::Result<Option<(PathBuf, frank_settings::factory::FactorySettings)>> {
-    let checkout = frank_fs::git_worktree::linked_worktree(cwd).map_or_else(|| cwd.to_path_buf(), |linked| linked.main);
-    let setup = Setup::read_in(checkout.clone(), None)?;
-    for warning in &setup.loaded.warnings {
-        eprintln!("frank-daemon: {warning}");
-    }
-    let factory = setup.loaded.settings.get::<frank_settings::factory::FactorySettings>();
-    Ok(factory.lands_here().then(|| (checkout, factory.clone())))
+/// The main checkout of the repository `cwd` runs in, or `cwd` itself outside a repository. The settings a
+/// lane's repository decides for it are read there, never from the lane's worktree, so a lane cannot change
+/// the check that judges it.
+pub(super) fn project_checkout(cwd: &Path) -> PathBuf {
+    frank_fs::git_worktree::linked_worktree(cwd).map_or_else(|| cwd.to_path_buf(), |linked| linked.main)
 }
 
-/// The `frank land` a plain project's READY head lands by, when `project_landing` finds the project lands
-/// here. `None` when the project does not land here, or its settings or the `frank` binary do not load.
-async fn project_lander(cwd: &Path) -> Option<frank_settings::task::ProjectLander> {
-    let cwd = cwd.to_path_buf();
-    let found = tokio::task::spawn_blocking(move || -> anyhow::Result<Option<frank_settings::task::ProjectLander>> {
-        let Some((checkout, _)) = project_landing(&cwd)? else {
-            return Ok(None);
+impl LaneRuntime {
+    /// The project `cwd` belongs to, when it lands here: its main checkout and that checkout's factory
+    /// settings, when the factory is on with a check command. The settings come from the runtime's cache of
+    /// the checkout's host generation (one read for every lane of the repository, re-read when a settings
+    /// file moves), so 1,000 lanes settling at once do not each read and parse them.
+    pub(super) async fn project_landing(
+        &self,
+        cwd: &Path,
+    ) -> anyhow::Result<Option<(PathBuf, frank_settings::factory::FactorySettings)>> {
+        let checkout = project_checkout(cwd);
+        let (_, shared) = self.host_shared_off_thread(&checkout, None, None).await?;
+        let generation = shared.generation();
+        let factory = generation.settings().get::<frank_settings::factory::FactorySettings>();
+        Ok(factory.lands_here().then(|| (checkout, factory.clone())))
+    }
+
+    /// The `frank land` a plain project's READY head lands by, when `project_landing` finds the project lands
+    /// here. `None` when the project does not land here, or its settings or the `frank` binary do not load.
+    async fn project_lander(&self, cwd: &Path) -> Option<frank_settings::task::ProjectLander> {
+        let checkout = match self.project_landing(cwd).await {
+            Ok(Some((checkout, _))) => checkout,
+            Ok(None) => return None,
+            Err(error) => {
+                eprintln!("frank-daemon: the project's settings did not load, so its READY head cannot land by frank land: {error:#}");
+                return None;
+            }
         };
-        Ok(Some(frank_settings::task::ProjectLander {
-            frank: frank_path::frank_binary()?,
-            checkout,
-        }))
-    })
-    .await
-    .map_err(anyhow::Error::from)
-    .and_then(|found| found);
-    match found {
-        Ok(project) => project,
-        Err(error) => {
-            eprintln!("frank-daemon: the project's settings did not load, so its READY head cannot land by frank land: {error:#}");
-            None
+        let found = tokio::task::spawn_blocking(move || -> anyhow::Result<frank_settings::task::ProjectLander> {
+            Ok(frank_settings::task::ProjectLander {
+                frank: frank_path::frank_binary()?,
+                checkout,
+            })
+        })
+        .await
+        .map_err(anyhow::Error::from)
+        .and_then(|found| found);
+        match found {
+            Ok(project) => Some(project),
+            Err(error) => {
+                eprintln!("frank-daemon: the project's settings did not load, so its READY head cannot land by frank land: {error:#}");
+                None
+            }
         }
     }
-}
 
-/// Whether the project `cwd` belongs to lands here onto a branch: its factory is on with a check command and
-/// `factory.finish` is not `pullRequest`, so its work stays on this machine. Read from the main checkout, as
-/// `project_lander` reads it. A settings file that does not load is logged and reads as not so: the lane branch
-/// is pushed as usual.
-async fn project_lands_on_branch(cwd: &Path) -> bool {
-    let cwd = cwd.to_path_buf();
-    let found = tokio::task::spawn_blocking(move || -> anyhow::Result<bool> {
-        Ok(project_landing(&cwd)?.is_some_and(|(_, factory)| factory.finish != "pullRequest"))
-    })
-    .await
-    .map_err(anyhow::Error::from)
-    .and_then(|found| found);
-    match found {
-        Ok(lands) => lands,
-        Err(error) => {
-            eprintln!("frank-daemon: the project's settings did not load, so its lane branch is pushed as usual: {error:#}");
-            false
+    /// Whether the project `cwd` belongs to lands here onto a branch: its factory is on with a check command and
+    /// `factory.finish` is not `pullRequest`, so its work stays on this machine. Read from the main checkout, as
+    /// `project_lander` reads it. A settings file that does not load is logged and reads as not so: the lane branch
+    /// is pushed as usual.
+    async fn project_lands_on_branch(&self, cwd: &Path) -> bool {
+        match self.project_landing(cwd).await {
+            Ok(found) => found.is_some_and(|(_, factory)| factory.finish != "pullRequest"),
+            Err(error) => {
+                eprintln!("frank-daemon: the project's settings did not load, so its lane branch is pushed as usual: {error:#}");
+                false
+            }
         }
     }
 }
@@ -904,7 +911,7 @@ impl LaneRuntime {
         // `tools.approvalMode`) never pushes either.
         let push_on_settle = self.settings.get::<LanesSettings>().push_on_settle
             && approval_mode.unwrap_or(self.settings.get::<ToolsSettings>().approval_mode) != frank_types::ApprovalMode::Project
-            && !(self.settings.get::<TaskSettings>().land_script.is_empty() && project_lands_on_branch(&cwd).await);
+            && !(self.settings.get::<TaskSettings>().land_script.is_empty() && self.project_lands_on_branch(&cwd).await);
         let mut landing: Option<land::Landing> = None;
         if matches!(outcome, LaneOutcome::Completed)
             && !carried
@@ -934,7 +941,7 @@ impl LaneRuntime {
             // `task.carGated` is project-settable: the lane's own repository's value decides.
             scripts.car_gated = lane_task.as_ref().is_some_and(|task| task.car_gated);
             if scripts.lander.is_empty() {
-                scripts.project = project_lander(&cwd).await;
+                scripts.project = self.project_lander(&cwd).await;
             }
             // The brief of a lane its project lands names the seat that reviews its commit, so the hold counts
             // that seat whatever `lanes.reviewSeat` was when the daemon started or is now.

@@ -108,9 +108,99 @@ impl LaneRuntime {
         registry.sessions(roster.iter().map(|lane| (lane.parent.as_deref().or(lane.session.as_deref()), lane.state)))
     }
 
+    /// Every lane in admission order, as the wire rows, with the `delivered` mark read off the
+    /// ledgers. The disk reads a list needs (the pending process settings edit, the build slots, the
+    /// running lanes' process loads and the delivered ledgers) all run on one thread: while lanes
+    /// end in a burst, the one runtime thread serves a thousand settle tasks, so an answer that
+    /// hands work off once waits for that thread once instead of once per read.
+    pub(crate) async fn list_rows(
+        &self,
+        sessions: &[agent_tree::Session],
+        apply: Arc<crate::panel_reads::ProcessSettings>,
+        ledgers: BTreeSet<PathBuf>,
+    ) -> (Vec<LaneRow>, HashSet<String>) {
+        let running = self
+            .orch
+            .borrow()
+            .roster()
+            .iter()
+            .any(|lane| lane.state == LaneState::Running && lane.remote.is_none());
+        let slot_dir = self.slot_dir();
+        let queue_dir = self.slot_queue_dir();
+        let compile = self.settings.get::<LanesSettings>().compile_commands.clone();
+        let poll_secs = self.settings.get::<frank_settings::panel::PanelSettings>().process_poll_secs;
+        let cache = Arc::clone(&self.process_table);
+        let (slots, sums, delivered) = on_own_thread("frank-lanes-read", move || {
+            apply.apply_edits();
+            let slots = Slots::read(slot_dir.as_deref(), queue_dir.as_deref());
+            let sums = if running {
+                lane_loads(
+                    &frank_proc::process_groups::group_owners(),
+                    &process_table_cached(&cache, poll_secs),
+                    &compile,
+                )
+            } else {
+                BTreeMap::new()
+            };
+            let delivered = crate::panel_reads::delivered_lanes(&ledgers);
+            (slots, sums, delivered)
+        })
+        .await
+        .unwrap_or_default();
+        let rows = self.rows_with(sessions, &slots, &sums);
+        (rows, delivered)
+    }
+
     /// Every lane in admission order, as the wire rows.
     pub async fn rows(&self, sessions: &[agent_tree::Session]) -> Vec<LaneRow> {
         let slots = self.slots().await;
+        let running = self
+            .orch
+            .borrow()
+            .roster()
+            .iter()
+            .any(|lane| lane.state == LaneState::Running && lane.remote.is_none());
+        let sums = self.sample_loads(running).await;
+        self.rows_with(sessions, &slots, &sums)
+    }
+
+    /// The process loads of the lanes, when `running` says a local lane is running. A remote lane's
+    /// children run on the peer daemon, so the local ps sees none of them and the row keeps the
+    /// dashes. The read runs off the daemon thread: ps on that thread would stop every session, the
+    /// way git is kept off it.
+    async fn sample_loads(&self, running: bool) -> BTreeMap<String, Load> {
+        if !running {
+            return BTreeMap::new();
+        }
+        let compile = self
+            .settings
+            .get::<LanesSettings>()
+            .compile_commands
+            .clone();
+        let poll_secs = self
+            .settings
+            .get::<frank_settings::panel::PanelSettings>()
+            .process_poll_secs;
+        let cache = Arc::clone(&self.process_table);
+        on_own_thread("frank-lanes-loads", move || {
+            lane_loads(
+                &frank_proc::process_groups::group_owners(),
+                &process_table_cached(&cache, poll_secs),
+                &compile,
+            )
+        })
+        .await
+        .unwrap_or_default()
+    }
+
+    /// [`LaneRuntime::list_rows`] with the disk reads already taken: the roster's rows from the build
+    /// slots `slots` and the process loads `sums`, with the peers' lanes after them.
+    fn rows_with(
+        &self,
+        sessions: &[agent_tree::Session],
+        slots: &Slots,
+        sums: &BTreeMap<String, Load>,
+    ) -> Vec<LaneRow> {
         let (mut rows, review_heads) = {
             let orch = self.orch.borrow();
             let counts = self.counts.borrow();
@@ -121,7 +211,7 @@ impl LaneRuntime {
                     &counts,
                     &live_thinking,
                     sessions,
-                    &slots,
+                    slots,
                     self.host(),
                     self.settings.get::<LanesSettings>().stall_secs,
                     self.settings.get::<LanesSettings>().big_request_bytes,
@@ -133,10 +223,6 @@ impl LaneRuntime {
                     .collect::<std::collections::HashMap<String, String>>(),
             )
         };
-        let running = rows
-            .iter()
-            .any(|row| row.state == LaneState::Running && row.remote.is_none());
-        let sums = self.sample_loads(running).await;
         let lanes_running = rows
             .iter()
             .filter(|r| r.state == LaneState::Running && r.remote.is_none())
@@ -171,35 +257,6 @@ impl LaneRuntime {
         rows.extend(self.peer_lanes());
         rows.extend(self.peer_children());
         rows
-    }
-
-    /// The process loads of the lanes, when `running` says a local lane is running. A remote lane's
-    /// children run on the peer daemon, so the local ps sees none of them and the row keeps the
-    /// dashes. The read runs off the daemon thread: ps on that thread would stop every session, the
-    /// way git is kept off it.
-    async fn sample_loads(&self, running: bool) -> BTreeMap<String, Load> {
-        if !running {
-            return BTreeMap::new();
-        }
-        let compile = self
-            .settings
-            .get::<LanesSettings>()
-            .compile_commands
-            .clone();
-        let poll_secs = self
-            .settings
-            .get::<frank_settings::panel::PanelSettings>()
-            .process_poll_secs;
-        let cache = Arc::clone(&self.process_table);
-        on_own_thread("frank-lanes-loads", move || {
-            lane_loads(
-                &frank_proc::process_groups::group_owners(),
-                &process_table_cached(&cache, poll_secs),
-                &compile,
-            )
-        })
-        .await
-        .unwrap_or_default()
     }
 
     /// The folders whose children ledger can name a settled roster lane: the one its transcript sits in, which is
