@@ -1,5 +1,6 @@
 use super::*;
 use super::route::step_stamp;
+use super::setup::emit_warning;
 use super::spend::SpendGate;
 use frank_ai::cache::CacheRetention;
 use frank_ai::call::subscription_login;
@@ -22,6 +23,14 @@ fn changed_results(before: &[Message], after: &[Message]) -> Vec<PrunedResult> {
         .filter(|(old, new)| old != new)
         .filter_map(|(_, new)| PrunedResult::of(new))
         .collect()
+}
+
+/// Whether the provider refused the call for quota or a rate limit, which an automatic compaction answers
+/// with an extractive summary.
+fn is_limit(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<ProviderError>()
+        .is_some_and(|failure| matches!(failure.code, FailureCode::Quota | FailureCode::RateLimited))
 }
 
 const HANDOFF_LIMIT_PROMPT: &str =
@@ -97,12 +106,15 @@ fn cache_ttl_ms(row: &ModelRow, account: Option<&AccountRow>, retention: Option<
 }
 
 impl SummaryRoute {
+    /// Whether both routes send to one model, on whatever account.
+    fn same_model(&self, other: &Self) -> bool {
+        let (mine, theirs) = (&self.row.model, &other.row.model);
+        mine.provider == theirs.provider && mine.id == theirs.id && mine.api == theirs.api
+    }
+
     /// Whether both routes send to one model on one account, so what one caches the other reads.
     fn shares_cache_with(&self, other: &Self) -> bool {
-        let (mine, theirs) = (&self.row.model, &other.row.model);
-        mine.provider == theirs.provider
-            && mine.id == theirs.id
-            && mine.api == theirs.api
+        self.same_model(other)
             && self.account.as_ref().map(|account| &account.label)
                 == other.account.as_ref().map(|account| &account.label)
     }
@@ -1253,6 +1265,8 @@ impl Chat {
             .limit_wait(std::time::Duration::from_millis(retry.max_delay_ms));
         // Rate-limit waits this summary has made, across its routes, as a turn's model call counts them.
         let mut parks = 0;
+        // Whether the summary model left behind for the chat's own was refused for a limit.
+        let mut limit_refused = false;
         let running = Compacting::start(&self.next_turn);
         let outcome = loop {
             let mut calls = Vec::new();
@@ -1291,26 +1305,46 @@ impl Chat {
             if route.failover(&error) {
                 continue;
             }
-            let Some(failure) = error
+            let limited = error
                 .downcast_ref::<ProviderError>()
-                .filter(|failure| automatic && failure.code == FailureCode::RateLimited)
-            else {
-                break Err(error);
-            };
-            // A stated wait longer than one retry delay is not sat out: the extractive summary below is
-            // written at once.
-            let can_retry = failure.is_retryable()
-                && failure.retry_after.is_none_or(|wait| wait.as_millis() <= u128::from(retry.max_delay_ms))
-                && retry.allows(parks + 1)
-                && retry.allows_episode(parks);
-            if route.failover_rate_limited(failure, !can_retry) {
+                .filter(|failure| automatic && failure.code == FailureCode::RateLimited);
+            // A stated wait longer than one retry delay is not sat out: the chat's own model or the
+            // extractive summary below takes over at once.
+            let can_retry = limited.is_some_and(|failure| {
+                failure.is_retryable()
+                    && failure.retry_after.is_none_or(|wait| wait.as_millis() <= u128::from(retry.max_delay_ms))
+                    && retry.allows(parks + 1)
+                    && retry.allows_episode(parks)
+            });
+            if let Some(failure) = limited
+                && route.failover_rate_limited(failure, !can_retry)
+            {
                 continue;
             }
             if !can_retry {
+                // A configured summary model that has failed for good hands the summary to the chat's
+                // own model, once. An unconfigured summary and a handoff run on the chat's live route.
+                // A cancel and a spent day cap end it here; the cancel is read after the await.
+                if !Rc::ptr_eq(&route.route, &self.route)
+                    && !route.same_model(&turn_route)
+                    && spend.refusal().await.is_none()
+                    && !cancel.is_cancelled()
+                {
+                    let why = format!("{} failed: {error:#}", route.row.model.key());
+                    if let Some(own) = self.own_model_route(&turn_route, &why) {
+                        own.route
+                            .borrow_mut()
+                            .limit_wait(std::time::Duration::from_millis(retry.max_delay_ms));
+                        limit_refused = is_limit(&error);
+                        route = own;
+                        parks = 0;
+                        continue;
+                    }
+                }
                 break Err(error);
             }
             parks += 1;
-            let delay = delay_before(&retry, parks, failure.retry_after);
+            let delay = delay_before(&retry, parks, limited.and_then(|failure| failure.retry_after));
             let cancelled = tokio::select! {
                 () = tokio::time::sleep(delay) => false,
                 () = cancel.cancelled() => true,
@@ -1325,13 +1359,7 @@ impl Chat {
         // The notice an extractive summary written in place of a refused one is told with.
         let mut fallback_note = None;
         let outcome = match outcome {
-            Err(error)
-                if automatic
-                    && !cancel.is_cancelled()
-                    && error.downcast_ref::<ProviderError>().is_some_and(|failure| {
-                        matches!(failure.code, FailureCode::Quota | FailureCode::RateLimited)
-                    }) =>
-            {
+            Err(error) if automatic && !cancel.is_cancelled() && (limit_refused || is_limit(&error)) => {
                 fallback_note = Some(format!(
                     "frank: warning: provider {} refused the compaction summary call, so an extractive summary was written instead: {error:#}",
                     route.row.model.provider
@@ -1541,8 +1569,9 @@ impl Chat {
     }
 
     /// The route a compaction's `llm` summary runs on: `compaction.summaryModel` for a root chat,
-    /// `compaction.laneSummaryModel` for a lane. Empty keeps it silent; a selector that cannot
-    /// take effect is refused. A lane's handoff keeps the session route, so `new_context` never switches model.
+    /// `compaction.laneSummaryModel` for a lane. Empty keeps it silent; a model that cannot route gives
+    /// way to the chat's own, and one set beside a non-`llm` `compaction.summary` is refused. A lane's
+    /// handoff keeps the session route, so `new_context` never switches model.
     fn compaction_route(&self, settings: &CompactionSettings, handoff: bool) -> Result<SummaryRoute, CompactError> {
         let session = self.summary_route();
         let (key, model) = match (self.lane_seat().is_some(), handoff) {
@@ -1577,9 +1606,24 @@ impl Chat {
                 return Ok(route);
             }
         }
-        self.summary_model_route(selector).map_err(|error| CompactError::Failed(format!(
-            "{key} \"{selector}\" unusable for the summary: {error:#}; refusing another model."
-        )))
+        self.summary_model_route(selector).or_else(|error| {
+            let why = format!("{key} \"{selector}\" unusable for the summary: {error:#}");
+            self.own_model_route(&session, &why)
+                .ok_or_else(|| CompactError::Failed(why))
+        })
+    }
+
+    /// The chat's own model as a summary-only route, taken when the configured summary model failed
+    /// for `why`: no chain steps, so the chat's route never moves. `None` when it cannot route either.
+    fn own_model_route(&self, chat: &SummaryRoute, why: &str) -> Option<SummaryRoute> {
+        let account = chat.account.as_ref().map(|account| account.label.as_str());
+        let own = self.summary_row_route(chat.row.clone(), account).ok()?;
+        emit_warning(&format!(
+            "frank: compaction summary falls back to the chat's own model {}: {}",
+            own.row.model.key(),
+            why.replace(['\r', '\n'], " ")
+        ));
+        Some(own)
     }
 
     /// The route `selector` names, built the way `memory_route` builds one: the alias expands, the

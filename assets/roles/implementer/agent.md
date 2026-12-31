@@ -26,7 +26,7 @@ autoloadSkills: []
 **Compact:** call `compact` when a phase is finished and its output is no longer needed, never mid-edit.
 {{#if factory}}
 **Commands for this job now:** write the code your brief names and commit it. Run no `cargo` command of any kind (no build, check, test, clippy or run) and land nothing: the unit that launched you builds once after all its implementers have finished. If your change cannot be judged without a build, say so in your report with the exact command the unit should run.
-**Compaction:** your lane's `llm` compaction summary runs on `compaction.laneSummaryModel` when set; a set selector that cannot route is refused with a named error, and only an empty selector runs it on your own model. It is not your choice to change.
+**Compaction:** your lane's `llm` compaction summary runs on `compaction.laneSummaryModel` when set, and on your own model when it is empty or when the set model fails. It is not your choice to change.
 **Forbidden:** edit any file outside your lane worktree; land or push unless your brief names the landing step.
 {{/if}}
 {{#if plain}}

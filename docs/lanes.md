@@ -498,7 +498,7 @@ instead; a held primary logs that same `model kept` form once per episode as
 `model kept <provider/id>: primary <provider/id> still held: <reasons>`. A manual `frank lane model`
 swap logs `frank: lane <lane>: model swap <from> -> <to>: manual swap`. A move made by the summary of a
 manual `/compact`, `/handoff` or `/tree` is written with the next request. A summary that runs on its own
-model (`compaction.summaryModel`, `compaction.laneSummaryModel`) has its own route, whose moves are not recorded.
+model (`compaction.summaryModel`, `compaction.laneSummaryModel`) has its own route, whose moves are not recorded; when it fails and the lane's own model writes the summary instead, that one move is logged ([compaction.md](compaction.md#when-the-configured-model-fails)).
 
 A running lane also takes its seat's fallback list and level at its next model request, when either changes,
 whether or not the first model changed. Its model and account stay as they are; the list decides only what

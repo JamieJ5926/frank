@@ -68,6 +68,9 @@ pub struct CompactionDetails {
     /// Why a `serialized` summary did not take the cached route: the first condition that refused it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,
+    /// The model that wrote the summary, as `provider/id`. `None` for an extractive one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 /// What `compact` summarises. `prepare` builds it from the branch without calling the model.
@@ -535,6 +538,7 @@ pub async fn compact(
             modified_files: lists.modified,
             route: Some(route.to_owned()),
             refused: refused.map(str::to_owned),
+            model: (!extractive).then(|| request.endpoint.row.model.key().to_string()),
         },
     })
 }
@@ -692,6 +696,7 @@ pub async fn handoff(
             modified_files: lists.modified,
             route: Some("serialized".to_owned()),
             refused: Some("handoff".to_owned()),
+            model: Some(row.key().to_string()),
         },
     })
 }
