@@ -591,6 +591,20 @@ fn open_archive(agent_dir: &Path) -> anyhow::Result<Option<session_archive::Conn
     Ok(Some(conn))
 }
 
+/// The archive's messages of the session file `session_file`, in order, for a transcript the disk no longer holds;
+/// empty when the archive holds none or is absent. Read-only.
+pub fn archived_rows(agent_dir: &Path, session_file: &str) -> anyhow::Result<Vec<session_archive::SessionRow>> {
+    let Some(conn) = open_archive(agent_dir)? else {
+        return Ok(Vec::new());
+    };
+    let rows = session_archive::session_rows(&conn, session_file)?;
+    // A transcript the archive first indexed while compressed is filed under its `.zst` name.
+    if rows.is_empty() && !session_file.ends_with(".zst") {
+        return Ok(session_archive::session_rows(&conn, &format!("{session_file}.zst"))?);
+    }
+    Ok(rows)
+}
+
 /// `text` as a SQL string literal.
 fn literal(text: &str) -> String {
     format!("'{}'", text.replace('\'', "''"))

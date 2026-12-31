@@ -528,10 +528,10 @@ pub(crate) struct LaneSessions {
     newline: String,
     /// The send key's label, passed to the chat painter.
     send_key: String,
-    /// The hint row under the chats: the send, back and scroll keys, from the chat's keymap.
-    hint: String,
-    /// The hint row while the view does not hold the keys: back and scroll alone.
-    unheld_hint: String,
+    /// The scroll keys of the hint row, from the chat's keymap; the back cue is added only when Escape closes the view.
+    scroll_hint: String,
+    /// The interrupt key's label, the back cue's key.
+    back_key: String,
     /// The chat's resolved key bindings, so a tile answers the keys the main chat binds.
     keys: ChatKeys,
     /// Whether `tui.vimMode` is on, so each tile's input takes vim keys.
@@ -957,9 +957,8 @@ impl LaneSessions {
         let poll = Duration::from_millis(look.theme.spinner_interval_ms.max(1));
         let copy_done = look.theme.copy_selection_done_notice.clone();
         let copy_failed = look.theme.copy_failed_notice.clone();
-        let unheld_hint = format!(
-            "{} back · {} scroll",
-            prefs.keys.label(Action::Interrupt),
+        let scroll_hint = format!(
+            "{} scroll",
             ChatKeys::pair(
                 &prefs.keys.label(Action::PanelNextRow),
                 &prefs.keys.label(Action::PanelPrevRow),
@@ -973,8 +972,8 @@ impl LaneSessions {
             interrupt: prefs.keys.label(Action::Interrupt),
             newline: prefs.keys.label(Action::Newline),
             send_key: prefs.keys.label(Action::Send),
-            hint: format!("{} send · {unheld_hint}", prefs.keys.label(Action::Send)),
-            unheld_hint,
+            scroll_hint,
+            back_key: prefs.keys.label(Action::Interrupt),
             keys: prefs.keys,
             vim_mode: prefs.vim_mode,
             expand_thinking: prefs.expand_thinking,
@@ -1117,6 +1116,15 @@ impl LaneSessions {
         };
         tile.message = attach(&mut tile, &self.archive);
         tile
+    }
+
+    /// Whether Escape in this tile's composer goes to a visible list or a Vim draft, not to closing the view. The same
+    /// order `key` uses: a list on screen takes it first, and a Vim draft keeps it while the composer is not empty.
+    fn escape_takes(&self, tile: &Tile) -> bool {
+        let draft = tile.chat.input.lines().iter().any(|line| !line.is_empty());
+        let vim = tile.chat.input.vim_view();
+        let vim_takes = vim.mode != frank_tui_chat::chat::vim::VimMode::Normal || !vim.pending.is_empty();
+        matches!(tile.chat.overlay, Overlay::Complete { .. }) || (self.vim_mode && draft && vim_takes)
     }
 
     /// Whether the lane composer holds the keys, rather than the main chat or the split Agents tree.
@@ -2379,12 +2387,19 @@ impl AgentDetail for LaneSessions {
             );
             painted(tile, *column, viewport);
         }
-        let hint = if self.copied.is_some() {
-            &self.copy_done
-        } else if holds_keys {
-            &self.hint
+        // Escape closes the view only when no list or Vim draft in the focused composer takes it first.
+        let back = if self.tiles.get(self.focus).is_some_and(|tile| self.escape_takes(tile)) {
+            String::new()
         } else {
-            &self.unheld_hint
+            format!("{} back · ", self.back_key)
+        };
+        let keys = format!("{back}{}", self.scroll_hint);
+        let hint = if self.copied.is_some() {
+            self.copy_done.clone()
+        } else if holds_keys {
+            format!("{} send · {keys}", self.send_key)
+        } else {
+            keys
         };
         frame.render_widget(
             Paragraph::new(hint.as_str()).style(Style::default().add_modifier(Modifier::DIM)),

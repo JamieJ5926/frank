@@ -350,20 +350,23 @@ fn one(
         roster.by_id.get(id).copied().ok_or_else(|| {
             Refusal::Missing("That agent is not in the list any more.".to_owned())
         })?;
+    let ended = lane.state.is_settled();
     let (story, problem) = if roster.replaced_by.contains_key(id) {
         // The retry continues the same transcript.
         (Story::default(), None)
     } else {
-        match roster.transcripts.get(id).map(|path| story(path)) {
-            Some(Ok(story)) => (story, None),
-            Some(Err(error)) if error.kind() != io::ErrorKind::NotFound => (
-                Story::default(),
-                Some(format!("Its steps could not be read: {}.", error.kind())),
-            ),
-            _ => (Story::default(), None),
+        match roster.transcripts.get(id) {
+            Some(path) => match story(path) {
+                Ok(story) => (story, None),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => archived(portal, path, ended),
+                Err(error) => (
+                    Story::default(),
+                    Some(format!("Its steps could not be read: {}.", error.kind())),
+                ),
+            },
+            None => (Story::default(), None),
         }
     };
-    let ended = lane.state.is_settled();
     let mut steps = if story.list.is_empty() {
         let last = story.calls.len().saturating_sub(1);
         story
@@ -472,6 +475,42 @@ fn story(path: &Path) -> io::Result<Story> {
     }
     story.offset += whole as u64;
     Ok(story.clone())
+}
+
+/// The steps of a transcript file that is gone, from the messages the archive holds for it. Read-only.
+fn archived(portal: &Portal, path: &Path, ended: bool) -> (Story, Option<String>) {
+    match frank_panel_tabs::portal::posts::archived_rows(&portal.agent_dir, &path.to_string_lossy()) {
+        Ok(rows) if rows.is_empty() => {
+            let problem = ended.then(|| "No steps are stored for this agent.".to_owned());
+            (Story::default(), problem)
+        }
+        Ok(rows) => {
+            let mut story = Story::default();
+            for row in rows {
+                match row.role.as_str() {
+                    "user" => {}
+                    "assistant" => {
+                        let text = row.text.trim();
+                        if !text.is_empty() {
+                            text.clone_into(&mut story.said);
+                        }
+                    }
+                    // A tool row's text is its output: the step is the command it ran.
+                    _ => {
+                        if let Some(command) = row.command.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+                            story.calls.push(command.to_owned());
+                        }
+                    }
+                }
+            }
+            (story, None)
+        }
+        Err(_) if !ended => (Story::default(), None),
+        Err(error) => (
+            Story::default(),
+            Some(format!("Its stored steps could not be read: {error:#}.")),
+        ),
+    }
 }
 
 /// The message a session line holds, `None` for any other kind of line.

@@ -681,7 +681,7 @@ button.ag:hover, button.ag[aria-expanded="true"] { background: var(--raise); }
   .role .lbl { display: inline; color: var(--label); }
   .meters li { grid-template-columns: 8ch minmax(40px, 1fr) 12ch; }
   .r-bar input, .r-bar select, .postbox input { font-size: 16px; min-height: 48px; }
-  .r-bar select { flex: 1; }
+  .r-bar select { flex: 1; min-width: 0; }
   .gallery { display: flex; overflow-x: auto; }
   .gallery button { flex: 0 0 70%; }
   .gallery img { height: 150px; }

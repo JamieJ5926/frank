@@ -3045,6 +3045,10 @@ impl super::Ui<'_> {
             if focused && !tree && frank_sidebar::focus_agents_list_from_chat() {
                 return true;
             }
+            // A file scan still running on the main input ends with the view: its list must not open after it closes.
+            if matches!(self.state.overlay, Overlay::Scanning { drawer: false, .. }) {
+                self.state.cancel_scan();
+            }
             frank_sidebar::lane_detail::close();
             self.release_lane_view_keys();
             return true;
