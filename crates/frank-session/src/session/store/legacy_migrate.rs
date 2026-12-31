@@ -7,11 +7,12 @@ use super::*;
 /// lines that were skipped, the byte offset of a torn last line when there is one, and whether the
 /// last line ended in a newline. The line text is dropped with the parse: no reader of a parsed
 /// file wants it back, and keeping it cost a copy of the whole file per open.
-pub(super) struct ParsedFile {
+pub(super) struct ParsedFile<E = (SessionEntry, Option<Span>)> {
     pub(super) header: SessionHeader,
-    /// Each entry with the span of its line, `None` when the bytes parsed are not the file's
-    /// content (a migration the file was not rewritten with).
-    pub(super) entries: Vec<(SessionEntry, Option<Span>)>,
+    /// Each entry as the parser mapped it. By default this is the entry with the span of its line,
+    /// `None` when the bytes parsed are not the file's content (a migration the file was not
+    /// rewritten with).
+    pub(super) entries: Vec<E>,
     pub(super) tombstones: Vec<Tombstone>,
     pub(super) torn_at: Option<u64>,
     pub(super) terminated: bool,

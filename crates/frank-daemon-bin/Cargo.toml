@@ -14,7 +14,12 @@ test = false
 [lints]
 workspace = true
 
+[features]
+# Heap profile of the process (`FRANK_DHAT_OUT` names the output file); off in every shipped build.
+dhat-heap = ["dep:dhat"]
+
 [dependencies]
+dhat = { version = "0.3", optional = true }
 frank-build-stamp = { path = "../frank-build-stamp" }
 frank-daemon = { path = "../frank-daemon" }
 frank-daemon-control = { path = "../frank-daemon-control" }

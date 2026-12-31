@@ -7,6 +7,18 @@ use crate::session::store_caps::{COMPRESSED_SUFFIX, read_transcript};
 use std::io::{self, BufRead as _, BufReader, Read as _};
 use std::os::unix::fs::FileExt as _;
 
+/// Parses full entries for callers that need their bodies.
+pub(super) fn parse_file(
+    path: &Path,
+    lenient: bool,
+    rewrite: bool,
+    leased: bool,
+) -> Result<ParsedFile> {
+    parse_file_as(path, lenient, rewrite, leased, |entry, span, _| {
+        Some((entry, span))
+    })
+}
+
 /// Migrates a pi session file older than version 3 to version 3, so the caller parses the
 /// migrated bytes; a file already at the current version comes back unchanged. Pi's
 /// `migrateToCurrentVersion` runs the same steps in memory on every load
@@ -16,13 +28,18 @@ use std::os::unix::fs::FileExt as _;
 /// `lenient` skips foreign preamble lines before the header; strict parsing fails on them.
 /// `leased` says the caller already holds the write lease on `path`.
 /// A plain file no migration applies to is parsed as a stream (`parse_plain`); the rest are read
-/// whole.
-pub(super) fn parse_file(
+/// whole. `map` runs on each parsed entry in the worker that parsed its line, before that worker
+/// reads the next line, so a caller that keeps less than the entry drops its body with the line.
+fn parse_file_as<T: Send, F>(
     path: &Path,
     lenient: bool,
     rewrite: bool,
     leased: bool,
-) -> Result<ParsedFile> {
+    map: F,
+) -> Result<ParsedFile<T>>
+where
+    F: Fn(SessionEntry, Option<Span>, &mut ModelPool) -> Option<T> + Sync,
+{
     // A FIFO, socket or device blocks the read until a writer appears, holding the serve task.
     if fs::metadata(path).is_ok_and(|meta| !meta.is_file()) {
         bail!("session path {} is not a regular file", path.display());
@@ -30,7 +47,7 @@ pub(super) fn parse_file(
     // A compressed transcript is never rewritten in place, and its bytes are not the file's
     // content, so no span locates into it.
     let compressed = path.to_string_lossy().ends_with(COMPRESSED_SUFFIX);
-    if !compressed && let Some(parsed) = parse_plain(path, lenient)? {
+    if !compressed && let Some(parsed) = parse_plain(path, lenient, &map)? {
         return Ok(parsed);
     }
     let bytes = read_transcript(path)
@@ -89,8 +106,12 @@ pub(super) fn parse_file(
     // decodes to replacement characters and would push every later offset past its real position.
     let body = &bytes[body_offset..];
     let workers = parse_workers(bytes.len() as u64);
-    let parsed: Vec<(usize, Vec<LineParse>)> = if workers == 1 {
-        vec![(body_index, parse_body_lines(body, body_offset as u64))]
+    let map = &map;
+    let parsed: Vec<(usize, Vec<LineParse<T>>)> = if workers == 1 {
+        vec![(
+            body_index,
+            parse_body_lines(body, body_offset as u64, on_disk, map),
+        )]
     } else {
         // Each chunk ends just after a `\n`: a line cut between two workers would parse as two
         // torn halves, so no line may span a chunk boundary.
@@ -106,7 +127,7 @@ pub(super) fn parse_file(
             let handles: Vec<_> = jobs
                 .into_iter()
                 .map(|(chunk, index, offset)| {
-                    scope.spawn(move || (index, parse_body_lines(chunk, offset)))
+                    scope.spawn(move || (index, parse_body_lines(chunk, offset, on_disk, map)))
                 })
                 .collect();
             handles
@@ -123,18 +144,17 @@ pub(super) fn parse_file(
     // Nothing borrows the file buffer past the join: each torn line's raw text came from its
     // worker, so the merge below frees the buffer before it builds the entries.
     drop(bytes);
-    Ok(assemble_file(header, parsed, terminated, on_disk))
+    Ok(assemble_file(header, parsed, terminated))
 }
 
 /// The parsed file from its body parts, in file order. A part pairs its lines with the number of
 /// segments before it in the file. A torn line numbers its segments from its part's first one, so
-/// its file line is that number plus the pairing. An entry keeps its span only when `on_disk`.
-fn assemble_file(
+/// its file line is that number plus the pairing. Each entry is already mapped by its worker.
+fn assemble_file<T>(
     header: SessionHeader,
-    parts: Vec<(usize, Vec<LineParse>)>,
+    parts: Vec<(usize, Vec<LineParse<T>>)>,
     terminated: bool,
-    on_disk: bool,
-) -> ParsedFile {
+) -> ParsedFile<T> {
     let line_count: usize = parts.iter().map(|(_, lines)| lines.len()).sum();
     let mut entries = Vec::with_capacity(line_count);
     let mut tombstones = Vec::new();
@@ -142,16 +162,7 @@ fn assemble_file(
     for (base, lines) in parts {
         for line in lines {
             match line {
-                LineParse::Entry {
-                    entry,
-                    start,
-                    len,
-                    terminated,
-                    seq_digits,
-                } => {
-                    let span = on_disk.then(|| line_span(start, len, terminated, seq_digits));
-                    entries.push((*entry, span));
-                }
+                LineParse::Entry(entry) => entries.push(entry),
                 LineParse::Torn {
                     line: number,
                     start,
@@ -197,7 +208,10 @@ fn assemble_file(
 /// runs to wherever the file ends when it is read, as a whole read would. `None` when the file
 /// cannot be opened or stat'd, is empty, or is a pi file a migration applies to; `parse_file`'s
 /// whole-buffer path then reads it.
-fn parse_plain(path: &Path, lenient: bool) -> Result<Option<ParsedFile>> {
+fn parse_plain<T: Send, F>(path: &Path, lenient: bool, map: &F) -> Result<Option<ParsedFile<T>>>
+where
+    F: Fn(SessionEntry, Option<Span>, &mut ModelPool) -> Option<T> + Sync,
+{
     let Ok(file) = File::open(path) else {
         return Ok(None);
     };
@@ -222,17 +236,17 @@ fn parse_plain(path: &Path, lenient: bool) -> Result<Option<ParsedFile>> {
         Some((_, end)) => *end = None,
         None => ranges.push((scan.body_start, None)),
     }
-    let parsed: Vec<(Vec<LineParse>, usize, Option<bool>)> = if workers == 1 {
+    let parsed: Vec<(Vec<LineParse<T>>, usize, Option<bool>)> = if workers == 1 {
         ranges
             .iter()
-            .map(|&(start, end)| parse_range(path, &file, start, end))
+            .map(|&(start, end)| parse_range(path, &file, start, end, map))
             .collect::<Result<Vec<_>>>()?
     } else {
         let file = &file;
         std::thread::scope(|scope| {
             let handles: Vec<_> = ranges
                 .iter()
-                .map(|&(start, end)| scope.spawn(move || parse_range(path, file, start, end)))
+                .map(|&(start, end)| scope.spawn(move || parse_range(path, file, start, end, map)))
                 .collect();
             handles
                 .into_iter()
@@ -253,7 +267,7 @@ fn parse_plain(path: &Path, lenient: bool) -> Result<Option<ParsedFile>> {
         base += segments;
         terminated = last_terminated.unwrap_or(terminated);
     }
-    Ok(Some(assemble_file(scan.header, parts, terminated, true)))
+    Ok(Some(assemble_file(scan.header, parts, terminated)))
 }
 
 /// Reads bytes `[pos, end)` of `file` with positional reads. A positional read moves no cursor, so
@@ -434,13 +448,18 @@ fn line_end_from(file: &File, at: u64, len: u64) -> io::Result<u64> {
 /// the body's end. Lines are numbered from the range's first segment. Returns the lines, the number
 /// of segments in the range, blank ones included, and whether the last segment ends in a newline,
 /// `None` when the range held no bytes.
-fn parse_range(
+fn parse_range<T, F>(
     path: &Path,
     file: &File,
     start: u64,
     end: Option<u64>,
-) -> Result<(Vec<LineParse>, usize, Option<bool>)> {
+    map: &F,
+) -> Result<(Vec<LineParse<T>>, usize, Option<bool>)>
+where
+    F: Fn(SessionEntry, Option<Span>, &mut ModelPool) -> Option<T>,
+{
     let mut reader = BufReader::new(RangeReader::new(file, start, end));
+    let mut models = ModelPool::new();
     let mut lines = Vec::new();
     let mut segment = Vec::new();
     let mut offset = start;
@@ -457,7 +476,14 @@ fn parse_range(
             break;
         }
         segments += 1;
-        lines.extend(parse_segment(&segment, offset, segments));
+        lines.extend(parse_segment(
+            &segment,
+            offset,
+            segments,
+            true,
+            map,
+            &mut models,
+        ));
         offset += read as u64;
         last_terminated = Some(segment.ends_with(b"\n"));
     }
@@ -480,15 +506,10 @@ fn line_span(start: u64, len: u64, terminated: bool, seq_digits: u8) -> Span {
     }
 }
 
-/// A non-blank body line as its worker parsed it. `len` is the whole segment, newline included.
-enum LineParse {
-    Entry {
-        entry: Box<SessionEntry>,
-        start: u64,
-        len: u64,
-        terminated: bool,
-        seq_digits: u8,
-    },
+/// A non-blank body line as its worker mapped it: the entry the caller kept, or a torn line.
+/// `len` is the whole segment, newline included.
+enum LineParse<T> {
+    Entry(T),
     Torn {
         line: usize,
         start: u64,
@@ -499,8 +520,19 @@ enum LineParse {
 }
 
 /// Parses one segment, a line with its newline when it has one, which begins at byte `start` of the
-/// file and is line `number` of the unit it belongs to. `None` for a blank line.
-fn parse_segment(segment: &[u8], start: u64, number: usize) -> Option<LineParse> {
+/// file and is line `number` of the unit it belongs to. `None` for a blank line and for an entry
+/// `map` drops. The entry's span locates its line in the file when `on_disk`.
+fn parse_segment<T, F>(
+    segment: &[u8],
+    start: u64,
+    number: usize,
+    on_disk: bool,
+    map: &F,
+    models: &mut ModelPool,
+) -> Option<LineParse<T>>
+where
+    F: Fn(SessionEntry, Option<Span>, &mut ModelPool) -> Option<T>,
+{
     let len = segment.len() as u64;
     let terminated = segment.ends_with(b"\n");
     // Decoded once and kept untrimmed: a torn line uses this decode as its raw text, newline
@@ -511,14 +543,13 @@ fn parse_segment(segment: &[u8], start: u64, number: usize) -> Option<LineParse>
         return None;
     }
     Some(match parse_entry(text) {
-        Ok(entry) => LineParse::Entry {
-            entry: Box::new(entry),
-            start,
-            len,
-            terminated,
+        Ok(entry) => {
             // Read the tail from the span's text: the segment without its newline.
-            seq_digits: super::sink::seq_digits(decoded.strip_suffix('\n').unwrap_or(&*decoded)),
-        },
+            let seq_digits =
+                super::sink::seq_digits(decoded.strip_suffix('\n').unwrap_or(&*decoded));
+            let span = on_disk.then(|| line_span(start, len, terminated, seq_digits));
+            LineParse::Entry(map(entry, span, models)?)
+        }
         Err(_) => LineParse::Torn {
             line: number,
             start,
@@ -530,13 +561,30 @@ fn parse_segment(segment: &[u8], start: u64, number: usize) -> Option<LineParse>
 }
 
 /// Parses the whole lines of `chunk`, which begins at byte `offset` of the file. Lines are numbered
-/// from 1 within the chunk; the caller adds the segments that precede the chunk.
-fn parse_body_lines(chunk: &[u8], mut offset: u64) -> Vec<LineParse> {
+/// from 1 within the chunk; the caller adds the segments that precede the chunk. The chunk's worker
+/// owns one model pool, so the replies it parses share their models.
+fn parse_body_lines<T, F>(
+    chunk: &[u8],
+    mut offset: u64,
+    on_disk: bool,
+    map: &F,
+) -> Vec<LineParse<T>>
+where
+    F: Fn(SessionEntry, Option<Span>, &mut ModelPool) -> Option<T>,
+{
+    let mut models = ModelPool::new();
     let mut lines = Vec::new();
     for (at, segment) in chunk.split_inclusive(|byte| *byte == b'\n').enumerate() {
         let start = offset;
         offset += segment.len() as u64;
-        lines.extend(parse_segment(segment, start, at + 1));
+        lines.extend(parse_segment(
+            segment,
+            start,
+            at + 1,
+            on_disk,
+            map,
+            &mut models,
+        ));
     }
     lines
 }
@@ -610,16 +658,20 @@ pub(crate) fn read_appended(file: &File, from: u64) -> io::Result<(Vec<SessionEn
     let mut segment = Vec::new();
     let mut entries = Vec::new();
     let mut end = from;
+    let mut models = ModelPool::new();
+    let keep = |entry: SessionEntry, _: Option<Span>, _: &mut ModelPool| {
+        (!SessionManager::is_session_marker(&entry)).then_some(entry)
+    };
     loop {
         segment.clear();
         let read = reader.read_until(b'\n', &mut segment)?;
         if segment.last() != Some(&b'\n') {
             return Ok((entries, end));
         }
-        if let Some(LineParse::Entry { entry, .. }) = parse_segment(&segment, end, 1)
-            && !SessionManager::is_session_marker(&entry)
+        if let Some(LineParse::Entry(entry)) =
+            parse_segment(&segment, end, 1, false, &keep, &mut models)
         {
-            entries.push(*entry);
+            entries.push(entry);
         }
         end += read as u64;
     }
@@ -636,21 +688,25 @@ pub(crate) fn read_appended(file: &File, from: u64) -> io::Result<(Vec<SessionEn
 /// never read back: reading it cost a second full parse of every line per open (an earlier issue), and
 /// the reference implementation and old Frank all read the ordinal from the entry they already parsed or from its
 /// position (pi `session-manager.ts:1108-1123@746d995`, old Frank `frank_session/src/store.rs:630`).
-type LoadedFile = (
-    SessionHeader,
-    Vec<(SessionEntry, Option<Span>)>,
-    Vec<Tombstone>,
-);
+type LoadedFile = (SessionHeader, Vec<Slot>, Vec<Tombstone>);
+
+/// The slot a parsed line becomes in a load, built in the worker that parsed the line. A session
+/// marker is no slot: a load drops it.
+fn slot_from_line(entry: SessionEntry, span: Option<Span>, models: &mut ModelPool) -> Option<Slot> {
+    if SessionManager::is_session_marker(&entry) {
+        None
+    } else {
+        Some(Slot::new(entry, span, models))
+    }
+}
 
 pub(super) fn load_file(path: &Path, leased: bool) -> Result<LoadedFile> {
-    let mut parsed = parse_file(path, false, true, leased)?;
+    let mut parsed = parse_file_as(path, false, true, leased, slot_from_line)?;
     let cut = repair_end(path, parsed.torn_at, parsed.terminated)?;
     for tombstone in &mut parsed.tombstones {
         tombstone.cut = cut && parsed.torn_at == Some(tombstone.start);
     }
-    let mut entries = parsed.entries;
-    entries.retain(|(entry, _)| !SessionManager::is_session_marker(entry));
-    Ok((parsed.header, entries, parsed.tombstones))
+    Ok((parsed.header, parsed.entries, parsed.tombstones))
 }
 
 /// Cuts a torn last line off at `torn_at`, or ends an unterminated parseable one with a newline.
@@ -684,8 +740,9 @@ fn repair_torn(mut file: File, offset: u64) -> io::Result<bool> {
     if segment.is_empty() || segment.ends_with(b"\n") {
         return Ok(false);
     }
+    let keep = |_: SessionEntry, _: Option<Span>, _: &mut ModelPool| Some(());
     let torn = matches!(
-        parse_segment(&segment, offset, 1),
+        parse_segment(&segment, offset, 1, false, &keep, &mut ModelPool::new()),
         Some(LineParse::Torn { .. })
     );
     if torn {
@@ -698,14 +755,10 @@ fn repair_torn(mut file: File, offset: u64) -> io::Result<bool> {
     Ok(torn)
 }
 
-/// The entries after the line at `anchor`, reading the file from `anchor.offset` only, with the
-/// same end repair as `load_file`. `None` when the file does not hold the entry `anchor_id` as a
-/// whole line at `anchor` (rewritten, shrunk or misplaced), so the caller loads the whole file.
-pub(super) fn load_tail(
-    path: &Path,
-    anchor: Span,
-    anchor_id: &str,
-) -> Result<Option<Vec<(SessionEntry, Option<Span>)>>> {
+/// The slots of the entries after the line at `anchor`, reading the file from `anchor.offset` only,
+/// with the same end repair as `load_file`. `None` when the file does not hold the entry `anchor_id`
+/// as a whole line at `anchor` (rewritten, shrunk or misplaced), so the caller loads the whole file.
+pub(super) fn load_tail(path: &Path, anchor: Span, anchor_id: &str) -> Result<Option<Vec<Slot>>> {
     // A missing or non-regular path is left to the full load, which reads or refuses it.
     if !fs::metadata(path).is_ok_and(|meta| meta.is_file()) {
         return Ok(None);
@@ -726,21 +779,17 @@ pub(super) fn load_tail(
     if !anchored.is_ok_and(|entry| entry.id() == anchor_id) {
         return Ok(None);
     }
-    let mut entries = Vec::new();
+    let mut slots = Vec::new();
     let mut torn_at = None;
-    for line in parse_body_lines(&buf[len + 1..], anchor.offset + anchor.len + 1) {
+    let lines = parse_body_lines(
+        &buf[len + 1..],
+        anchor.offset + anchor.len + 1,
+        true,
+        &slot_from_line,
+    );
+    for line in lines {
         match line {
-            LineParse::Entry {
-                entry,
-                start,
-                len,
-                terminated,
-                seq_digits,
-            } => {
-                if !SessionManager::is_session_marker(&entry) {
-                    entries.push((*entry, Some(line_span(start, len, terminated, seq_digits))));
-                }
-            }
+            LineParse::Entry(slot) => slots.push(slot),
             LineParse::Torn {
                 start,
                 terminated: false,
@@ -750,5 +799,5 @@ pub(super) fn load_tail(
         }
     }
     repair_end(path, torn_at, buf.ends_with(b"\n"))?;
-    Ok(Some(entries))
+    Ok(Some(slots))
 }

@@ -9,8 +9,16 @@ use std::process::ExitCode;
 
 use frank_build_stamp::BUILD_ID;
 
+#[cfg(feature = "dhat-heap")]
+mod heap_profile;
+#[cfg(feature = "dhat-heap")]
+use dhat as _;
+
 fn main() -> ExitCode {
-    // First: a hidden Landlock-wrapper argv runs here and never returns.
+    // The first statement: the profile covers the whole process and is written when main returns.
+    #[cfg(feature = "dhat-heap")]
+    let _heap_profile = heap_profile::start();
+    // A hidden Landlock-wrapper argv runs here and never returns.
     frank_runtime::init_landlock_exec();
     // A hidden exec-helper argv runs here and never returns.
     frank_daemon::init_exec_helper();
@@ -57,6 +65,10 @@ fn main() -> ExitCode {
         frank_daemon_control::daemon_spawn::arm_reload_deadline(&paths);
     }
     let code = frank_daemon::run_from_args(&args);
+    // The profile is written when its guard drops, and dhat reports a failed write on stderr only, so
+    // the guard goes while the log still relays fd 2.
+    #[cfg(feature = "dhat-heap")]
+    drop(_heap_profile);
     // Dropping the log flushes stdout, closes the pipe and joins the relay, so the last line is on
     // disk before the process leaves.
     drop(log);

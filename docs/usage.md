@@ -319,6 +319,16 @@ The advisor is a second model that reviews each completed turn of the root chat 
 
 An example checklist file, `WATCHDOG.md`, lists numbered checks. Take check 3, "Wrong tool": a `bash` call that runs `cat`. The review reads the transcript that holds that call, and it could return a note such as `Check 3: bash ran cat; use the read tool.` The chat then sends `<advisory>` with that note to the agent, which runs another turn and uses the read tool. This shows the mechanism; it is not a recorded run.
 
+## Memory attribution
+
+`tools/mem-attribute.py --scenario S1|S2 [--lanes N] [--runs N] --binary <dhat build> [--out TSV] [--root DIR]` drives tools/agent-cost-ramp.sh on a dhat-heap build and prints one ranked table of footprint dirty bytes per subsystem for the daemon and its frank children. Each subsystem row is the dhat live heap at the process's global peak grouped by its first `frank_<crate>::` frame. The table also has tokio stacks, allocator-held dirty, non-heap dirty, allocator-held reclaimable pages and residual rows, which sum to the footprint dirty total. `--root` must be under `/tmp`.
+
+`tools/mem-attribute.py --dhat FILE [--dhat FILE ...] --pid PID [--out TSV]` prints the same table for one running daemon pid, from the profile file and `footprint -j`, without a ramp. Only dhat files whose recorded pid is `PID` are read (no match exits non-zero), and the footprint is that same pid's entry in the document. A daemon writes its profile only at exit, when its pid is gone, so `--footprint FILE` takes a `footprint -j` JSON saved from that pid while it ran instead of reading the footprint now.
+
+The dhat build is `CARGO_TARGET_DIR=<scratch> tools/build-slot.sh <unit> cargo build -p frank-cli -p frank-daemon-bin --features frank-cli/scripted,frank-daemon-bin/dhat-heap`. The feature is off by default and in no test or release build. `FRANK_DHAT_OUT` names the profile file, and the process id is appended to it. A daemon writes its profile when it returns from main, which a stop whose drain settles does. A stop that hands its lanes to the next start, a drain that times out, a second stop signal, or SIGKILL exits without writing it.
+
+S3, S4 and S5 print `unsupported:<scenario> <reason>` and exit 2.
+
 ## ACP (`frank acp`)
 
 `frank acp` serves the Agent Client Protocol over stdio. `initialize` advertises:

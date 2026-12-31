@@ -1298,13 +1298,7 @@ impl SessionManager {
             rehydrate_for_append(path)?;
         }
         let mut manager = if path.exists() {
-            let (header, entries, tombstones) = load_file(path, lease.is_some())?;
-            let len = entries.len();
-            let mut models = ModelPool::new();
-            let slots = slots_of(
-                entries.into_iter().map(|(entry, span)| Slot::new(entry, span, &mut models)),
-                len,
-            );
+            let (header, slots, tombstones) = load_file(path, lease.is_some())?;
             let mut manager = SessionManager::new(Some(path.to_path_buf()), true, header, slots);
             manager.tombstones = tombstones;
             manager
@@ -2848,30 +2842,38 @@ impl SessionManager {
         })
     }
 
-    /// Every conversation message on the branch, root to leaf, cloned. Compaction is ignored, so this
-    /// is the full history, not what the model sees.
-    pub fn branch_messages(&self) -> Result<Vec<Message>> {
-        Ok(self
-            .entries_of_kinds(true, |kind| matches!(kind, Kind::Message(_)))?
-            .iter()
-            .filter_map(|entry| match &**entry {
-                SessionEntry::Message(entry) => Some(entry.message.clone()),
-                _ => None,
-            })
-            .collect())
+    /// The conversation messages on the active branch whose kind `wanted` accepts, root to leaf. Each
+    /// wanted body is read through one file handle for the whole walk, and its message is moved out
+    /// of the body when the body was read from disk (cloned when it is resident). No list of whole
+    /// entries is built first, so only the messages themselves are held.
+    fn branch_message_bodies(&self, wanted: impl Fn(Kind) -> bool) -> Result<Vec<Message>> {
+        let mut file = None;
+        let mut messages = Vec::new();
+        for index in self.branch_slots(None) {
+            if !wanted(self.slots[index].head.kind) {
+                continue;
+            }
+            match self.body_with(index, &mut file)? {
+                Cow::Borrowed(SessionEntry::Message(entry)) => messages.push(entry.message.clone()),
+                Cow::Owned(SessionEntry::Message(entry)) => messages.push(entry.message),
+                _ => {}
+            }
+        }
+        Ok(messages)
     }
 
-    /// The conversation messages on the branch whose role is one of `roles`, root to leaf, cloned.
+    /// Every conversation message on the branch, root to leaf. Compaction is ignored, so this is the
+    /// full history, not what the model sees.
+    pub fn branch_messages(&self) -> Result<Vec<Message>> {
+        self.branch_message_bodies(|kind| matches!(kind, Kind::Message(_)))
+    }
+
+    /// The conversation messages on the branch whose role is one of `roles`, root to leaf.
     /// Messages of other roles are never read from disk.
     pub fn branch_messages_roles(&self, roles: &[Role]) -> Result<Vec<Message>> {
-        Ok(self
-            .entries_of_kinds(true, |kind| matches!(kind, Kind::Message(role) if roles.contains(&role)))?
-            .iter()
-            .filter_map(|entry| match &**entry {
-                SessionEntry::Message(entry) => Some(entry.message.clone()),
-                _ => None,
-            })
-            .collect())
+        self.branch_message_bodies(
+            |kind| matches!(kind, Kind::Message(role) if roles.contains(&role)),
+        )
     }
 
     /// Whether the active branch holds a conversation message of `role`, read from the heads: no body
@@ -3509,7 +3511,7 @@ impl SessionManager {
     }
 
     /// Adopts entries a temp writer appended past this manager's settled slots, in file order, without moving the leaf: a pending slot keeps its selected parent (re-parenting onto the disk tip would switch branches), and with no pending slot the leaf stays the selected entry, never the last file row.
-    pub(super) fn adopt_file_tail(&mut self, path: &Path) -> Result<()> { self.flush_transcript(); let tail = self.slots.iter().rev().find_map(|slot| Some((slot.span?, &*slot.head.id))).map(|(span, id)| load_tail(path, span, id)).transpose()?.flatten(); let loaded = match tail { Some(tail) => tail, None => load_file(path, true)?.1 }; let pending = self.slots.last().is_some_and(|slot| slot.span.is_none()).then(|| self.slots.pop()).flatten(); let selected = pending.as_ref().map(|slot| slot.head.parent_id.as_deref().map(str::to_owned)).unwrap_or_else(|| self.leaf_id.clone()); let settled = self.slots.len(); let mut leaf = if pending.is_some() { selected.clone() } else { self.leaf_id.clone() }; let fresh: Vec<_> = loaded.into_iter().filter(|(entry, _)| !self.by_id.contains_key(entry.id())).collect(); let tail_end = fresh.last().and_then(|(_, span)| span.as_ref().map(|s| s.offset + s.len + 1)); self.next_seq = (settled + fresh.len() + usize::from(pending.is_some())) as u64; let mut models = ModelPool::new(); for (entry, span) in fresh { let slot = Slot::new(entry, span, &mut models); self.by_id.insert(Arc::clone(&slot.head.id), self.slots.len()); self.slots.push(slot); } let end = tail_end.unwrap_or(self.file_end).max(std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)); if tail_end.is_some() || end > self.file_end { self.file_end = end; self.reset_writer(path, end); } if let Some(mut pending_slot) = pending { pending_slot.head.parent_id = selected.as_deref().map(Arc::from); let pid = pending_slot.head.id.to_string(); self.by_id.insert(Arc::clone(&pending_slot.head.id), self.slots.len()); self.slots.push(pending_slot); leaf = Some(pid); } self.leaf_id = leaf; *self.views.borrow_mut() = Default::default(); Ok(()) }
+    pub(super) fn adopt_file_tail(&mut self, path: &Path) -> Result<()> { self.flush_transcript(); let tail = self.slots.iter().rev().find_map(|slot| Some((slot.span?, &*slot.head.id))).map(|(span, id)| load_tail(path, span, id)).transpose()?.flatten(); let loaded = match tail { Some(tail) => tail, None => load_file(path, true)?.1 }; let pending = self.slots.last().is_some_and(|slot| slot.span.is_none()).then(|| self.slots.pop()).flatten(); let selected = pending.as_ref().map(|slot| slot.head.parent_id.as_deref().map(str::to_owned)).unwrap_or_else(|| self.leaf_id.clone()); let settled = self.slots.len(); let mut leaf = if pending.is_some() { selected.clone() } else { self.leaf_id.clone() }; let fresh: Vec<_> = loaded.into_iter().filter(|slot| !self.by_id.contains_key(&*slot.head.id)).collect(); let tail_end = fresh.last().and_then(|slot| slot.span.as_ref().map(|s| s.offset + s.len + 1)); self.next_seq = (settled + fresh.len() + usize::from(pending.is_some())) as u64; for slot in fresh { self.by_id.insert(Arc::clone(&slot.head.id), self.slots.len()); self.slots.push(slot); } let end = tail_end.unwrap_or(self.file_end).max(std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)); if tail_end.is_some() || end > self.file_end { self.file_end = end; self.reset_writer(path, end); } if let Some(mut pending_slot) = pending { pending_slot.head.parent_id = selected.as_deref().map(Arc::from); let pid = pending_slot.head.id.to_string(); self.by_id.insert(Arc::clone(&pending_slot.head.id), self.slots.len()); self.slots.push(pending_slot); leaf = Some(pid); } self.leaf_id = leaf; *self.views.borrow_mut() = Default::default(); Ok(()) }
     /// Adopts the file tail past this manager's settled end, when grown; a no-op otherwise. The leaf never moves.
     pub(super) fn adopt_file_tail_if_grown(&mut self) -> Result<()> { let Some(path) = self.file.clone() else { return Ok(()); }; self.flush_transcript(); if std::fs::metadata(&plain_path(&path)).map(|m| m.len()).unwrap_or(0) <= self.file_end { return Ok(()); } self.adopt_file_tail(&plain_path(&path)) }
 
