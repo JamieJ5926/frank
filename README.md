@@ -32,7 +32,7 @@ Frank runs one cycle: it sends the conversation to a model, runs the tools (acti
 
 ### Download
 
-The [latest release](https://github.com/JamieJ5926/frank/releases/latest) has ready-made programs for macOS on Apple silicon and for Linux x86_64 with glibc 2.39 or newer (Ubuntu 24.04 or newer, for example). On any other system, [build from source](#build-from-source). You need `curl` and `tar`; you do not need Rust or a C compiler.
+The [latest release](https://github.com/JamieJ5926/frank/releases/latest) has ready-made programs for macOS on Apple silicon and for Linux x86_64 with glibc 2.39 or newer (Ubuntu 24.04 or newer, for example). On any other system, [build from source](#build-from-source). You need `curl` and `tar`; you do not need Rust or a C compiler. A stock Ubuntu 24.04 has no `curl`: `sudo apt-get update && sudo apt-get install -y curl ca-certificates` (as root in a container, leave out `sudo`) adds it.
 
 macOS on Apple silicon:
 
@@ -115,7 +115,7 @@ If `frank` is not found, open a new terminal first: the installer adds `~/.local
    ```
 
    It prints `Hello from a scripted reply.` It needs both `--model scripted/scripted-1` and `FRANK_SCRIPTED_REPLIES_FILE`. Without the model, Frank ignores the file and uses your own account, so with no account it stops with the line in step 2. Without the file, the scripted model has nothing to answer with and the run fails. The format of the file is in [docs/first-start.md](docs/first-start.md#a-first-reply-with-no-account-scripted-model).
-4. **Second chat.** Run `frank` in another terminal from a different folder (in the same folder it reopens your last chat), or type `/new` in the chat for a fresh session in the same window.
+4. **Second chat.** Run `frank` in another terminal from a different folder (in the same folder it reopens your last chat; with no account and no key set up, it shows the sign-in screen first), or type `/new` in the chat for a fresh session in the same window.
 5. **Helper agent.** In an interactive chat, ask in plain words, for example: hand the search for X to another agent. The model starts the helper with its task tool when it decides to; `frank -p` cannot.
 
 Next, read [docs/first-start.md](docs/first-start.md), [docs/usage.md](docs/usage.md) and [docs/how-frank-works.md](docs/how-frank-works.md). What Frank sends, and where, is in [docs/privacy.md](docs/privacy.md). The full index is [docs/index.md](docs/index.md).

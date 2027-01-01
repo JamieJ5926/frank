@@ -10,7 +10,7 @@ The quickest install downloads the [latest release](https://github.com/JamieJ592
 - `frank-darwin-arm64.tar.gz`: macOS on Apple silicon only.
 - `frank-linux-x86_64.tar.gz`: Linux x86_64 with glibc 2.39 or newer (it is built on Ubuntu 24.04).
 
-On any other system (an Intel Mac, arm64 Linux, an older glibc), [build from source](#build-from-source). The download needs `curl` and `tar`, and no Rust or C compiler.
+On any other system (an Intel Mac, arm64 Linux, an older glibc), [build from source](#build-from-source). The download needs `curl` and `tar`, and no Rust or C compiler. A stock Ubuntu 24.04 has no `curl`: `sudo apt-get update && sudo apt-get install -y curl ca-certificates` (as root in a container, leave out `sudo`) adds it.
 
 macOS on Apple silicon:
 
@@ -56,7 +56,7 @@ One line installs Frank from a clone on a Mac or Linux user account. Run it from
 tools/install.sh && ~/.local/bin/frank
 ```
 
-The last command opens Frank in a terminal. With no terminal (ssh without `-t`, a CI job, `docker run` without `-t`) the installer still finishes, then `~/.local/bin/frank` stops with `entering the terminal: No such device` and exit 1. Use the scripted first answer in [A first reply with no account](first-start.md#a-first-reply-with-no-account-scripted-model) instead, and run it as `~/.local/bin/frank` (the fresh shell has no `PATH` entry for `frank` yet).
+The last command opens Frank in a terminal. With no terminal (ssh without `-t`, a CI job, `docker run` without `-t`) the installer still finishes, then `~/.local/bin/frank` stops with `the chat needs a terminal; for a run without one, use frank -p "..."`. Use the scripted first answer in [A first reply with no account](first-start.md#a-first-reply-with-no-account-scripted-model) instead, and run it as `~/.local/bin/frank` (the fresh shell has no `PATH` entry for `frank` yet).
 
 On a new install, `frank doctor` exits 1 until you sign in or set up a key: its `credentials` row reads `fail  0 accounts: ...` with `fix: frank login`.
 
@@ -83,7 +83,7 @@ These are for a build from source; a [download](#ready-made-downloads) needs onl
 
 ## What install.sh puts where
 
-The default prefix is `~/.local/bin`. `tools/install.sh --prefix DIR` installs somewhere else. A `--prefix` install does not [seed](#seeding) the agent folder, so on a new account bare `frank` then stops with a `prompt text preamble.md` error. Seed it with a second run that names the same folder (add `--prebuilt <pair-dir>` if you installed from a pair directory):
+The default prefix is `~/.local/bin`. `tools/install.sh --prefix DIR` installs somewhere else. A `--prefix` install does not [seed](#seeding) the agent folder, so run a second time with `--seed-only` before the first chat (add `--prebuilt <pair-dir>` if you installed from a pair directory):
 
 ```sh
 tools/install.sh --prefix DIR --seed-only
